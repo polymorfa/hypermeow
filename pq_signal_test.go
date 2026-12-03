@@ -321,6 +321,7 @@ func TestPQPreKeyUploadStaysOffWithoutGates(t *testing.T) {
 		"no kyber store":    func(cli *Client) { cli.Store.KyberPreKeys = nil },
 		"signal disabled":   func(cli *Client) { cli.DisabledFeatures.Signal = true },
 		"messenger session": func(cli *Client) { cli.MessengerConfig = &MessengerConfig{} },
+		"remote keys":       func(cli *Client) { cli.Store.RemoteKeys = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cli, _ := newPQUploadClient(t, PQSignalGates{KeysUpload: true, OneToOneMessages: true})
