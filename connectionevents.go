@@ -199,6 +199,10 @@ func (cli *Client) handleConnectSuccess(ctx context.Context, node *waBinary.Node
 				cli.Log.Debugf("Prekey count after upload: %d", sc)
 			}
 		}
+		// WAWebRegisterPassiveTasks runs the PQ upload after the classic one.
+		if err := cli.uploadPQPreKeys(ctx); err != nil {
+			cli.Log.Warnf("Failed to upload PQ prekeys: %v", err)
+		}
 		// WhatsApp Web sends `passive: false` in the login payload itself
 		// (WAWebGetClientPayloadForLogin.js:14-19) and never sends this IQ.
 		// A client that logs in passive and then immediately asks to become

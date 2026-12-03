@@ -76,6 +76,7 @@ func (cli *Client) uploadPreKeys(ctx context.Context, initialUpload bool) {
 		return
 	}
 	cli.Log.Infof("Uploading %d new prekeys to server", len(preKeys))
+	cli.resetPQMigration(ctx)
 	_, err = cli.sendIQ(ctx, infoQuery{
 		Namespace: "encrypt",
 		Type:      "set",
@@ -100,9 +101,16 @@ func (cli *Client) uploadPreKeys(ctx context.Context, initialUpload bool) {
 	}
 	cli.lastPreKeyUpload = time.Now()
 	cli.PreKeysUploaded.Set()
+	if err = cli.uploadPQPreKeys(ctx); err != nil {
+		cli.Log.Warnf("Failed to upload PQ prekeys after classic prekeys: %v", err)
+	}
 }
 
 func (cli *Client) fetchPreKeysNoError(ctx context.Context, retryDevices []types.JID) map[types.JID]*prekey.Bundle {
+	return cli.fetchPreKeysNoErrorPQ(ctx, retryDevices, false)
+}
+
+func (cli *Client) fetchPreKeysNoErrorPQ(ctx context.Context, retryDevices []types.JID, pqSupport bool) map[types.JID]*prekey.Bundle {
 	if len(retryDevices) == 0 {
 		return nil
 	}
@@ -116,7 +124,7 @@ func (cli *Client) fetchPreKeysNoError(ctx context.Context, retryDevices []types
 		}
 		return bundles
 	}
-	bundlesResp, err := cli.fetchPreKeys(ctx, retryDevices)
+	bundlesResp, err := cli.fetchPreKeysPQ(ctx, retryDevices, pqSupport)
 	if err != nil {
 		cli.Log.Warnf("Failed to fetch prekeys for %v with no existing session: %v", retryDevices, err)
 		return nil
@@ -188,6 +196,12 @@ func (cli *Client) fetchPreKeysWithIdentityNoError(ctx context.Context, devices 
 }
 
 func (cli *Client) fetchPreKeys(ctx context.Context, users []types.JID) (map[types.JID]preKeyResp, error) {
+	return cli.fetchPreKeysPQ(ctx, users, false)
+}
+
+// fetchPreKeysPQ sets pqsupport="true" like WASmaxPreKeysFetchKeyBundlesRPC
+// when a PQ session may be created from the returned bundles.
+func (cli *Client) fetchPreKeysPQ(ctx context.Context, users []types.JID, pqSupport bool) (map[types.JID]preKeyResp, error) {
 	requests := make([]waBinary.Node, len(users))
 	for i, user := range users {
 		requests[i].Tag = "user"
@@ -196,12 +210,17 @@ func (cli *Client) fetchPreKeys(ctx context.Context, users []types.JID) (map[typ
 			"reason": "identity",
 		}
 	}
+	var keyAttrs waBinary.Attrs
+	if pqSupport {
+		keyAttrs = waBinary.Attrs{"pqsupport": "true"}
+	}
 	resp, err := cli.sendIQ(ctx, infoQuery{
 		Namespace: "encrypt",
 		Type:      "get",
 		To:        types.ServerJID,
 		Content: []waBinary.Node{{
 			Tag:     "key",
+			Attrs:   keyAttrs,
 			Content: requests,
 		}},
 	})
@@ -306,6 +325,7 @@ func nodeToPreKeyBundle(deviceID uint32, node waBinary.Node) (*prekey.Bundle, er
 			nil, ecc.NewDjbECPublicKey(*signedPreKey.Pub), *signedPreKey.Signature,
 			identity.NewKey(ecc.NewDjbECPublicKey(identityKeyPub)))
 	}
+	addKyberPreKeyToBundle(bundle, keysNode)
 
 	return bundle, nil
 }
