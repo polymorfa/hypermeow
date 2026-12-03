@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add post-quantum (PQXDH) Signal for 1:1 chats, matching WhatsApp Web. `Client.GetPQSignalGates` supplies the served `pq_keys_upload`, `pq_1on1_message_enabled`, `pq_batch_upload_size` and `pq_max_keys_on_server` values; without it, nothing changes on the wire. When enabled, the client uploads signed ML-KEM-1024 prekeys and a last-resort key, replenishes them on `<pq_count>`, requests PQ bundles for 1:1 chat fanouts to LID devices, keeps PQ sessions beside classic ones (`store.WithPQSession`), marks PQ ciphertexts with `session_type="pq"` and adds `<pqkey>` to 1:1 retry receipts. Groups, sender keys, status, peer and bot messages stay classic. Incoming PQ messages decrypt whenever a matching Kyber key exists. `Client.EnsurePQPreKeys` runs the upload on demand. Shadow, remote-key and Messenger clients stay classic. SQL-backed stores upgrade to schema version 22, which adds `whatsmeow_kyber_pre_keys` and `whatsmeow_kyber_state`; custom stores opt in by implementing `store.KyberPreKeyStore`.
 - Add call-link guest registration and login with one-call in-memory Signal stores.
 
 - Opt-in concurrent WebSocket connections through `SocketConfig.RaceURLs`, with asynchronous loser cleanup and support for native and JS/WASM builds. See [connection options](README.md#connection-options).

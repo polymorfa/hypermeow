@@ -13,11 +13,12 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	"github.com/polymorfa/libsignal-protocol-go/ecc"
+
 	"github.com/polymorfa/hypermeow/proto/waAdv"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/store/sqlstore"
 	"github.com/polymorfa/hypermeow/types"
-	"github.com/polymorfa/libsignal-protocol-go/ecc"
 )
 
 func newKyberTestDevice(t *testing.T) (*sqlstore.Container, *store.Device) {
