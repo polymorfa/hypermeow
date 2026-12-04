@@ -400,6 +400,43 @@ func TestPQPreKeyUploadKeepsKeysWhenOutcomeUnknown(t *testing.T) {
 	})
 }
 
+// A SET with an unknown outcome is resent with the same keys, so repeated
+// timeouts or server errors do not keep generating and storing new keys.
+func TestPQPreKeySetRetryReusesRetainedKeys(t *testing.T) {
+	ctx := context.Background()
+	cli, kyber := newPQUploadClient(t, PQSignalGates{KeysUpload: true, BatchUploadSize: 2, MaxKeysOnServer: 4})
+	failSET := 2
+	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		if _, isSET := node.GetOptionalChildByTag("pq_last_resort_key"); isSET && failSET > 0 {
+			failSET--
+			resp := iqError(node)
+			resp.Content = []waBinary.Node{{Tag: "error", Attrs: waBinary.Attrs{"code": "503", "text": "service-unavailable"}}}
+			return resp
+		}
+		return iqResult(node)
+	})
+	for range 2 {
+		if err := cli.EnsurePQPreKeys(ctx); err == nil {
+			t.Fatal("failed SET reported success")
+		}
+	}
+	if err := cli.EnsurePQPreKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var lastResortIDs []uint32
+	for _, iq := range sent.iqs() {
+		if node, ok := iq.GetOptionalChildByTag("pq_last_resort_key"); ok {
+			lastResortIDs = append(lastResortIDs, kyberNodeID(t, node))
+		}
+	}
+	if !slices.Equal(lastResortIDs, []uint32{5, 5, 5}) {
+		t.Fatalf("SET last-resort IDs = %v, want the same key each time", lastResortIDs)
+	}
+	if !kyber.migrated || !slices.Equal(kyber.ids(), []uint32{1, 2, 3, 4, 5}) {
+		t.Fatalf("migrated=%v ids=%v", kyber.migrated, kyber.ids())
+	}
+}
+
 // If the uploaded keys cannot be marked, the migration flag stays off so the
 // next call uploads again, rather than a migrated device with no uploaded
 // last-resort key for retry receipts.

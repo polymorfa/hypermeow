@@ -159,8 +159,11 @@ type Client struct {
 	uploadPreKeysLock   sync.Mutex
 	lastPreKeyUpload    time.Time
 	uploadPQPreKeysLock sync.Mutex
-	preKeyDigestLock    sync.Mutex
-	PreKeysUploaded     *exsync.Event
+	// pendingPQSet is a PQ SET with an unknown outcome, reused by the next
+	// attempt. Guarded by uploadPQPreKeysLock.
+	pendingPQSet     *pendingPQSet
+	preKeyDigestLock sync.Mutex
+	PreKeysUploaded  *exsync.Event
 
 	mediaConnCache *MediaConn
 	mediaConnLock  sync.RWMutex

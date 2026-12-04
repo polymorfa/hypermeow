@@ -5,6 +5,7 @@
 package whatsmeow
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -113,21 +114,12 @@ func (cli *Client) uploadPQPreKeys(ctx context.Context) error {
 		return nil
 	}
 	maxKeys, batch := gates.maxKeysOnServer(), gates.batchUploadSize()
-	start, err := kyber.ReserveKyberPreKeyIDs(ctx, maxKeys+1)
-	if err != nil {
-		return fmt.Errorf("failed to reserve kyber prekey IDs: %w", err)
-	}
-	lastResort, err := cli.Store.GenerateKyberPreKey(store.KyberPreKeyIDAt(start, maxKeys), true)
+	set, err := cli.preparePQSet(ctx, maxKeys, batch)
 	if err != nil {
 		return err
 	}
-	first, err := cli.generateKyberPreKeys(start, 0, min(batch, maxKeys))
-	if err != nil {
-		return err
-	}
-	if err = kyber.PutKyberPreKeys(ctx, append([]*store.KyberPreKey{lastResort}, first...)); err != nil {
-		return fmt.Errorf("failed to store kyber prekeys: %w", err)
-	}
+	cli.pendingPQSet = nil
+	start, lastResort, first := set.start, set.lastResort, set.first
 	setNode, err := pqPreKeySetContent(lastResort, first)
 	if err == nil {
 		_, err = cli.sendIQ(ctx, infoQuery{
@@ -140,6 +132,8 @@ func (cli *Client) uploadPQPreKeys(ctx context.Context) error {
 	if err != nil {
 		if pqUploadRejected(err) {
 			cli.removeKyberPreKeys(ctx, append([]*store.KyberPreKey{lastResort}, first...))
+		} else {
+			cli.pendingPQSet = set
 		}
 		return fmt.Errorf("failed to upload PQ prekeys: %w", err)
 	}
@@ -163,6 +157,55 @@ func (cli *Client) uploadPQPreKeys(ctx context.Context) error {
 	}
 	cli.Log.Infof("Uploaded %d PQ prekeys and a last-resort key", uploaded)
 	return nil
+}
+
+// pendingPQSet is the content of one PQ SET: the reserved ID range, the
+// last-resort key and the first one-time batch.
+type pendingPQSet struct {
+	start, maxKeys, batch uint32
+	lastResort            *store.KyberPreKey
+	first                 []*store.KyberPreKey
+}
+
+// preparePQSet returns the keys for a PQ SET. After a SET whose outcome is
+// unknown it resends the same keys, as WAPQUploadPreKeysProtocol retries the
+// same request, so repeated timeouts do not pile up private keys. It
+// generates a new set when there is none, the gates changed, or a retained
+// key is gone or marked uploaded.
+func (cli *Client) preparePQSet(ctx context.Context, maxKeys, batch uint32) (*pendingPQSet, error) {
+	kyber := cli.Store.KyberPreKeys
+	if p := cli.pendingPQSet; p != nil && p.maxKeys == maxKeys && p.batch == batch {
+		reusable := true
+		for _, key := range append([]*store.KyberPreKey{p.lastResort}, p.first...) {
+			stored, err := kyber.GetKyberPreKey(ctx, key.KeyID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to load kyber prekey %d: %w", key.KeyID, err)
+			}
+			if stored == nil || stored.Uploaded || !bytes.Equal(stored.Seed, key.Seed) {
+				reusable = false
+				break
+			}
+		}
+		if reusable {
+			return p, nil
+		}
+	}
+	start, err := kyber.ReserveKyberPreKeyIDs(ctx, maxKeys+1)
+	if err != nil {
+		return nil, fmt.Errorf("failed to reserve kyber prekey IDs: %w", err)
+	}
+	lastResort, err := cli.Store.GenerateKyberPreKey(store.KyberPreKeyIDAt(start, maxKeys), true)
+	if err != nil {
+		return nil, err
+	}
+	first, err := cli.generateKyberPreKeys(start, 0, min(batch, maxKeys))
+	if err != nil {
+		return nil, err
+	}
+	if err = kyber.PutKyberPreKeys(ctx, append([]*store.KyberPreKey{lastResort}, first...)); err != nil {
+		return nil, fmt.Errorf("failed to store kyber prekeys: %w", err)
+	}
+	return &pendingPQSet{start: start, maxKeys: maxKeys, batch: batch, lastResort: lastResort, first: first}, nil
 }
 
 // replenishPQPreKeys answers a <pq_count> low-key notification by adding one
