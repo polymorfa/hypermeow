@@ -341,6 +341,10 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 			cli.Log.Warnf("No LID found for %s", info.Sender)
 		}
 	}
+	dmCtx := ctx
+	if hasPQSessionType(node) {
+		dmCtx = store.WithPQSession(ctx)
+	}
 	var recognizedStanza, protobufFailed bool
 	for _, child := range children {
 		if child.Tag != "enc" {
@@ -356,7 +360,7 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 		var ciphertextHash *[32]byte
 		var err error
 		if encType == "pkmsg" || encType == "msg" {
-			decrypted, ciphertextHash, err = cli.decryptDM(ctx, &child, senderEncryptionJID, encType == "pkmsg", info.Timestamp)
+			decrypted, ciphertextHash, err = cli.decryptDM(dmCtx, &child, senderEncryptionJID, encType == "pkmsg", info.Timestamp)
 			containsDirectMsg = true
 		} else if info.IsGroup && encType == "skmsg" {
 			decrypted, ciphertextHash, err = cli.decryptGroupMsg(ctx, &child, senderEncryptionJID, info.Chat, info.Timestamp)
@@ -511,6 +515,10 @@ func (cli *Client) clearUntrustedIdentity(ctx context.Context, target types.JID)
 	err = cli.Store.Sessions.DeleteSession(ctx, target.SignalAddress().String())
 	if err != nil {
 		return fmt.Errorf("failed to delete session: %w", err)
+	}
+	err = cli.Store.Sessions.DeleteSession(ctx, store.PQSessionAddress(target.SignalAddress().String()))
+	if err != nil {
+		return fmt.Errorf("failed to delete post-quantum session: %w", err)
 	}
 	go cli.dispatchEvent(&events.IdentityChange{JID: target, Timestamp: time.Now(), Implicit: true})
 	return nil

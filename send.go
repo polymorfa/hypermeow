@@ -34,6 +34,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waAICommon"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -290,7 +291,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 			}
 
 			var participantNodes []waBinary.Node
-			participantNodes, _, err = cli.encryptMessageForDevices(ctx, []types.JID{req.InlineBotJID}, resp.ID, messagePlaintext, nil, waBinary.Attrs{})
+			participantNodes, _, err = cli.encryptMessageForDevices(ctx, []types.JID{req.InlineBotJID}, resp.ID, messagePlaintext, nil, waBinary.Attrs{}, false)
 			if err != nil {
 				return
 			}
@@ -1212,8 +1213,9 @@ func (cli *Client) prepareMessageNode(
 	}
 
 	start = time.Now()
+	usePQ := (to.Server == types.DefaultUserServer || to.Server == types.HiddenUserServer) && !to.IsBot() && cli.pqSessionsEnabled()
 	participantNodes, includeIdentity, err := cli.encryptMessageForDevices(
-		ctx, allDevices, id, plaintext, dsmPlaintext, encAttrs,
+		ctx, allDevices, id, plaintext, dsmPlaintext, encAttrs, usePQ,
 	)
 	timings.PeerEncrypt = time.Since(start)
 	if err != nil {
@@ -1276,6 +1278,7 @@ func (cli *Client) encryptMessageForDevices(
 	id string,
 	msgPlaintext, dsmPlaintext []byte,
 	encAttrs waBinary.Attrs,
+	usePQ bool,
 ) ([]waBinary.Node, bool, error) {
 	ownJID := cli.getOwnID()
 	ownLID := cli.getOwnLID()
@@ -1296,6 +1299,7 @@ func (cli *Client) encryptMessageForDevices(
 	encryptionIdentities := make(map[types.JID]types.JID, len(allDevices))
 	sessionAddressToJID := make(map[string]types.JID, len(allDevices))
 	sessionAddresses := make([]string, 0, len(allDevices))
+	pqDevices := make(map[types.JID]bool)
 	for _, jid := range allDevices {
 		if jid == ownJID || jid == ownLID {
 			continue
@@ -1312,6 +1316,10 @@ func (cli *Client) encryptMessageForDevices(
 		addr := encryptionIdentity.SignalAddress().String()
 		sessionAddresses = append(sessionAddresses, addr)
 		sessionAddressToJID[addr] = jid
+		if usePQ && canUsePQSession(encryptionIdentity) {
+			pqDevices[jid] = true
+			sessionAddresses = append(sessionAddresses, store.PQSessionAddress(addr))
+		}
 	}
 
 	existingSessions, ctx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
@@ -1319,12 +1327,20 @@ func (cli *Client) encryptMessageForDevices(
 		return nil, false, fmt.Errorf("failed to prefetch sessions: %w", err)
 	}
 	var retryDevices []types.JID
+	var fetchPQ bool
 	for addr, exists := range existingSessions {
-		if !exists {
-			retryDevices = append(retryDevices, sessionAddressToJID[addr])
+		jid, ok := sessionAddressToJID[addr]
+		if exists || !ok {
+			continue
+		} else if pqDevices[jid] {
+			if existingSessions[store.PQSessionAddress(addr)] {
+				continue
+			}
+			fetchPQ = true
 		}
+		retryDevices = append(retryDevices, jid)
 	}
-	bundles := cli.fetchPreKeysNoError(ctx, retryDevices)
+	bundles := cli.fetchPreKeysNoError(ctx, retryDevices, fetchPQ)
 
 	for _, jid := range allDevices {
 		plaintext := msgPlaintext
@@ -1334,8 +1350,16 @@ func (cli *Client) encryptMessageForDevices(
 		if (jid.User == ownJID.User || jid.User == ownLID.User) && dsmPlaintext != nil {
 			plaintext = dsmPlaintext
 		}
+		deviceCtx := ctx
+		if pqDevices[jid] {
+			// Existing post-quantum sessions are always used, new ones are only created if the device has a kyber prekey.
+			addr := encryptionIdentities[jid].SignalAddress().String()
+			if existingSessions[store.PQSessionAddress(addr)] || (!existingSessions[addr] && bundleHasKyberPreKey(bundles[jid])) {
+				deviceCtx = store.WithPQSession(ctx)
+			}
+		}
 		encrypted, isPreKey, err := cli.encryptMessageForDeviceAndWrap(
-			ctx, plaintext, jid, encryptionIdentities[jid], bundles[jid], encAttrs, existingSessions,
+			deviceCtx, plaintext, jid, encryptionIdentities[jid], bundles[jid], encAttrs, existingSessions,
 		)
 		if err != nil {
 			// TODO return these errors if it's a fatal one (like context cancellation or database)
@@ -1389,22 +1413,16 @@ func (cli *Client) encryptMessageForDevice(
 	existingSessions map[string]bool,
 ) (*waBinary.Node, bool, error) {
 	builder := session.NewBuilderFromSignal(cli.Store, to.SignalAddress(), pbSerializer)
+	if !store.IsPQSession(ctx) {
+		bundle = classicBundle(bundle)
+	}
 	if bundle != nil {
-		cli.Log.Debugf("Processing prekey bundle for %s", to)
-		err := builder.ProcessBundle(ctx, bundle)
-		if cli.AutoTrustIdentity && errors.Is(err, signalerror.ErrUntrustedIdentity) {
-			cli.Log.Warnf("Got %v error while trying to process prekey bundle for %s, clearing stored identity and retrying", err, to)
-			err = cli.clearUntrustedIdentity(ctx, to)
-			if err != nil {
-				return nil, false, fmt.Errorf("failed to clear untrusted identity: %w", err)
-			}
-			err = builder.ProcessBundle(ctx, bundle)
-		}
+		err := cli.processPreKeyBundle(ctx, builder, to, bundle)
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to process prekey bundle: %w", err)
+			return nil, false, err
 		}
 	} else {
-		sessionExists, checked := existingSessions[to.SignalAddress().String()]
+		sessionExists, checked := existingSessions[store.SessionAddress(ctx, to.SignalAddress())]
 		if !checked {
 			var err error
 			sessionExists, err = cli.Store.ContainsSession(ctx, to.SignalAddress())
@@ -1429,12 +1447,33 @@ func (cli *Client) encryptMessageForDevice(
 	if ciphertext.Type() == protocol.PREKEY_TYPE {
 		encAttrs["type"] = "pkmsg"
 	}
+	serialized := ciphertext.Serialize()
+	if serialized[0]>>4 == protocol.PQXDHVersion {
+		encAttrs["session_type"] = "pq"
+	}
 	maps.Copy(encAttrs, extraAttrs)
 
 	includeDeviceIdentity := encAttrs["type"] == "pkmsg" && cli.MessengerConfig == nil
 	return &waBinary.Node{
 		Tag:     "enc",
 		Attrs:   encAttrs,
-		Content: ciphertext.Serialize(),
+		Content: serialized,
 	}, includeDeviceIdentity, nil
+}
+
+func (cli *Client) processPreKeyBundle(ctx context.Context, builder *session.Builder, to types.JID, bundle *prekey.Bundle) error {
+	cli.Log.Debugf("Processing prekey bundle for %s", to)
+	err := builder.ProcessBundle(ctx, bundle)
+	if cli.AutoTrustIdentity && errors.Is(err, signalerror.ErrUntrustedIdentity) {
+		cli.Log.Warnf("Got %v error while trying to process prekey bundle for %s, clearing stored identity and retrying", err, to)
+		err = cli.clearUntrustedIdentity(ctx, to)
+		if err != nil {
+			return fmt.Errorf("failed to clear untrusted identity: %w", err)
+		}
+		err = builder.ProcessBundle(ctx, bundle)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to process prekey bundle: %w", err)
+	}
+	return nil
 }

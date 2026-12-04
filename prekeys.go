@@ -100,11 +100,11 @@ func (cli *Client) uploadPreKeys(ctx context.Context, initialUpload bool) {
 	cli.PreKeysUploaded.Set()
 }
 
-func (cli *Client) fetchPreKeysNoError(ctx context.Context, retryDevices []types.JID) map[types.JID]*prekey.Bundle {
+func (cli *Client) fetchPreKeysNoError(ctx context.Context, retryDevices []types.JID, pqSupport bool) map[types.JID]*prekey.Bundle {
 	if len(retryDevices) == 0 {
 		return nil
 	}
-	bundlesResp, err := cli.fetchPreKeys(ctx, retryDevices)
+	bundlesResp, err := cli.fetchPreKeys(ctx, retryDevices, pqSupport)
 	if err != nil {
 		cli.Log.Warnf("Failed to fetch prekeys for %v with no existing session: %v", retryDevices, err)
 		return nil
@@ -126,7 +126,7 @@ type preKeyResp struct {
 	err    error
 }
 
-func (cli *Client) fetchPreKeys(ctx context.Context, users []types.JID) (map[types.JID]preKeyResp, error) {
+func (cli *Client) fetchPreKeys(ctx context.Context, users []types.JID, pqSupport bool) (map[types.JID]preKeyResp, error) {
 	requests := make([]waBinary.Node, len(users))
 	for i, user := range users {
 		requests[i].Tag = "user"
@@ -135,14 +135,18 @@ func (cli *Client) fetchPreKeys(ctx context.Context, users []types.JID) (map[typ
 			"reason": "identity",
 		}
 	}
+	keyNode := waBinary.Node{
+		Tag:     "key",
+		Content: requests,
+	}
+	if pqSupport {
+		keyNode.Attrs = waBinary.Attrs{"pqsupport": "true"}
+	}
 	resp, err := cli.sendIQ(ctx, infoQuery{
 		Namespace: "encrypt",
 		Type:      "get",
 		To:        types.ServerJID,
-		Content: []waBinary.Node{{
-			Tag:     "key",
-			Content: requests,
-		}},
+		Content:   []waBinary.Node{keyNode},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to send prekey request: %w", err)
@@ -230,6 +234,11 @@ func nodeToPreKeyBundle(deviceID uint32, node waBinary.Node) (*prekey.Bundle, er
 		bundle = prekey.NewBundle(registrationID, deviceID, optional.NewEmptyUint32(), signedPreKey.KeyID,
 			nil, ecc.NewDjbECPublicKey(*signedPreKey.Pub), *signedPreKey.Signature,
 			identity.NewKey(ecc.NewDjbECPublicKey(identityKeyPub)))
+	}
+	if kyberNode, ok := keysNode.GetOptionalChildByTag("pqkey"); ok {
+		addKyberPreKeyToBundle(bundle, kyberNode)
+	} else if kyberNode, ok = keysNode.GetOptionalChildByTag("pq"); ok {
+		addKyberPreKeyToBundle(bundle, kyberNode)
 	}
 
 	return bundle, nil

@@ -20,6 +20,7 @@ import (
 	"go.mau.fi/libsignal/groups"
 	"go.mau.fi/libsignal/keys/prekey"
 	"go.mau.fi/libsignal/protocol"
+	"go.mau.fi/libsignal/session"
 	"google.golang.org/protobuf/proto"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -28,6 +29,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
 	"go.mau.fi/whatsmeow/proto/waMsgTransport"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -313,7 +315,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	} else if reason, recreate := cli.shouldRecreateSession(ctx, retryCount, receipt.Sender); recreate {
 		cli.Log.Debugf("Fetching prekeys for %s for handling retry receipt with no prekey bundle because %s", receipt.Sender, reason)
 		var keys map[types.JID]preKeyResp
-		keys, err = cli.fetchPreKeys(ctx, []types.JID{receipt.Sender})
+		keys, err = cli.fetchPreKeys(ctx, []types.JID{receipt.Sender}, false)
 		if err != nil {
 			return err
 		}
@@ -350,7 +352,15 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 				encryptionIdentity = lidForPN
 			}
 		}
-		encrypted, includeDeviceIdentity, err = cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, bundle, encAttrs, nil)
+		encryptCtx := ctx
+		if !receipt.IsGroup && cli.pqSessionsEnabled() && cli.isOneToOneRetry(node) && canUsePQSession(encryptionIdentity) {
+			encryptCtx, err = cli.preparePQRetrySession(ctx, encryptionIdentity, bundle, hasKeys)
+			if err != nil {
+				return fmt.Errorf("failed to prepare sessions for retry: %w", err)
+			}
+			bundle = nil
+		}
+		encrypted, includeDeviceIdentity, err = cli.encryptMessageForDevice(encryptCtx, plaintext, encryptionIdentity, bundle, encAttrs, nil)
 	} else {
 		encrypted, err = cli.encryptMessageForDeviceV3(ctx, &waMsgTransport.MessageTransport_Payload{
 			ApplicationPayload: &waCommon.SubProtocol{
@@ -528,15 +538,20 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 			cli.Log.Errorf("Failed to marshal account info: %v", err)
 			return
 		} else {
+			keys := []waBinary.Node{
+				{Tag: "type", Content: []byte{ecc.DjbType}},
+				{Tag: "identity", Content: cli.Store.IdentityKey.Pub[:]},
+				preKeyToNode(key),
+				preKeyToNode(cli.Store.SignedPreKey),
+			}
+			if cli.isOneToOneRetry(node) {
+				if kyberKey, ok := cli.getKyberLastResortKeyNode(ctx); ok {
+					keys = append(keys, kyberKey)
+				}
+			}
 			payload.Content = append(payload.GetChildren(), waBinary.Node{
-				Tag: "keys",
-				Content: []waBinary.Node{
-					{Tag: "type", Content: []byte{ecc.DjbType}},
-					{Tag: "identity", Content: cli.Store.IdentityKey.Pub[:]},
-					preKeyToNode(key),
-					preKeyToNode(cli.Store.SignedPreKey),
-					{Tag: "device-identity", Content: deviceIdentity},
-				},
+				Tag:     "keys",
+				Content: append(keys, waBinary.Node{Tag: "device-identity", Content: deviceIdentity}),
 			})
 		}
 	}
@@ -544,4 +559,49 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 	if err != nil {
 		cli.Log.Errorf("Failed to send retry receipt for %s: %v", id, err)
 	}
+}
+
+// isOneToOneRetry returns whether a retry receipt is to or from another user in a one-to-one chat.
+func (cli *Client) isOneToOneRetry(node *waBinary.Node) bool {
+	from, ok := node.Attrs["from"].(types.JID)
+	if !ok || (from.Server != types.DefaultUserServer && from.Server != types.HiddenUserServer) || from.IsBot() {
+		return false
+	}
+	return from.User != cli.getOwnID().User && from.User != cli.getOwnLID().User
+}
+
+// preparePQRetrySession processes the prekey bundle for a retry in a one-to-one chat
+// and returns the context to encrypt the retried message with.
+//
+// The bundle always replaces the classic session. A bundle from the retry receipt also replaces
+// the post-quantum session, which is the only way an existing post-quantum session is replaced.
+// The post-quantum session is used if one exists after that.
+func (cli *Client) preparePQRetrySession(ctx context.Context, to types.JID, bundle *prekey.Bundle, bundleFromReceipt bool) (context.Context, error) {
+	pqCtx := store.WithPQSession(ctx)
+	if bundle != nil {
+		builder := session.NewBuilderFromSignal(cli.Store, to.SignalAddress(), pbSerializer)
+		err := cli.processPreKeyBundle(ctx, builder, to, classicBundle(bundle))
+		if err != nil {
+			return nil, err
+		}
+		if bundleFromReceipt {
+			err = cli.Store.Sessions.DeleteSession(ctx, store.PQSessionAddress(to.SignalAddress().String()))
+			if err != nil {
+				return nil, fmt.Errorf("failed to delete post-quantum session: %w", err)
+			}
+			if bundleHasKyberPreKey(bundle) {
+				err = cli.processPreKeyBundle(pqCtx, builder, to, bundle)
+				if err != nil {
+					cli.Log.Warnf("Failed to create post-quantum session with %s from retry receipt: %v", to, err)
+				}
+			}
+		}
+	}
+	hasPQSession, err := cli.Store.ContainsSession(pqCtx, to.SignalAddress())
+	if err != nil {
+		return nil, err
+	} else if hasPQSession {
+		return pqCtx, nil
+	}
+	return ctx, nil
 }

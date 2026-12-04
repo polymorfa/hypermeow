@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.mau.fi/libsignal/keys/prekey"
+	"go.mau.fi/libsignal/session"
 
 	"go.mau.fi/whatsmeow/appstate"
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -571,12 +572,12 @@ func (int *DangerousInternalClient) UploadPreKeys(ctx context.Context, initialUp
 	int.c.uploadPreKeys(ctx, initialUpload)
 }
 
-func (int *DangerousInternalClient) FetchPreKeysNoError(ctx context.Context, retryDevices []types.JID) map[types.JID]*prekey.Bundle {
-	return int.c.fetchPreKeysNoError(ctx, retryDevices)
+func (int *DangerousInternalClient) FetchPreKeysNoError(ctx context.Context, retryDevices []types.JID, pqSupport bool) map[types.JID]*prekey.Bundle {
+	return int.c.fetchPreKeysNoError(ctx, retryDevices, pqSupport)
 }
 
-func (int *DangerousInternalClient) FetchPreKeys(ctx context.Context, users []types.JID) (map[types.JID]preKeyResp, error) {
-	return int.c.fetchPreKeys(ctx, users)
+func (int *DangerousInternalClient) FetchPreKeys(ctx context.Context, users []types.JID, pqSupport bool) (map[types.JID]preKeyResp, error) {
+	return int.c.fetchPreKeys(ctx, users, pqSupport)
 }
 
 func (int *DangerousInternalClient) HandleChatState(ctx context.Context, node *waBinary.Node) {
@@ -711,6 +712,14 @@ func (int *DangerousInternalClient) SendRetryReceipt(ctx context.Context, node *
 	int.c.sendRetryReceipt(ctx, node, info, forceIncludeIdentity)
 }
 
+func (int *DangerousInternalClient) IsOneToOneRetry(node *waBinary.Node) bool {
+	return int.c.isOneToOneRetry(node)
+}
+
+func (int *DangerousInternalClient) PreparePQRetrySession(ctx context.Context, to types.JID, bundle *prekey.Bundle, bundleFromReceipt bool) (context.Context, error) {
+	return int.c.preparePQRetrySession(ctx, to, bundle, bundleFromReceipt)
+}
+
 func (int *DangerousInternalClient) SendNewsletter(ctx context.Context, to types.JID, id types.MessageID, message *waE2E.Message, mediaID string, timings *MessageDebugTimings) ([]byte, error) {
 	return int.c.sendNewsletter(ctx, to, id, message, mediaID, timings)
 }
@@ -743,8 +752,8 @@ func (int *DangerousInternalClient) MakeDeviceIdentityNode() waBinary.Node {
 	return int.c.makeDeviceIdentityNode()
 }
 
-func (int *DangerousInternalClient) EncryptMessageForDevices(ctx context.Context, allDevices []types.JID, id string, msgPlaintext, dsmPlaintext []byte, encAttrs waBinary.Attrs) ([]waBinary.Node, bool, error) {
-	return int.c.encryptMessageForDevices(ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs)
+func (int *DangerousInternalClient) EncryptMessageForDevices(ctx context.Context, allDevices []types.JID, id string, msgPlaintext, dsmPlaintext []byte, encAttrs waBinary.Attrs, usePQ bool) ([]waBinary.Node, bool, error) {
+	return int.c.encryptMessageForDevices(ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, usePQ)
 }
 
 func (int *DangerousInternalClient) EncryptMessageForDeviceAndWrap(ctx context.Context, plaintext []byte, wireIdentity, encryptionIdentity types.JID, bundle *prekey.Bundle, encAttrs waBinary.Attrs, existingSessions map[string]bool) (*waBinary.Node, bool, error) {
@@ -753,6 +762,10 @@ func (int *DangerousInternalClient) EncryptMessageForDeviceAndWrap(ctx context.C
 
 func (int *DangerousInternalClient) EncryptMessageForDevice(ctx context.Context, plaintext []byte, to types.JID, bundle *prekey.Bundle, extraAttrs waBinary.Attrs, existingSessions map[string]bool) (*waBinary.Node, bool, error) {
 	return int.c.encryptMessageForDevice(ctx, plaintext, to, bundle, extraAttrs, existingSessions)
+}
+
+func (int *DangerousInternalClient) ProcessPreKeyBundle(ctx context.Context, builder *session.Builder, to types.JID, bundle *prekey.Bundle) error {
+	return int.c.processPreKeyBundle(ctx, builder, to, bundle)
 }
 
 func (int *DangerousInternalClient) SendGroupV3(ctx context.Context, to, ownID types.JID, id types.MessageID, messageApp []byte, msgAttrs messageAttrs, frankingTag []byte, timings *MessageDebugTimings) (string, []byte, error) {

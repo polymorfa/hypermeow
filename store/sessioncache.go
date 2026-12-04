@@ -20,6 +20,7 @@ type contextKey int
 
 const (
 	contextKeySessionCache contextKey = iota
+	contextKeyPQSession
 )
 
 type sessionCacheEntry struct {

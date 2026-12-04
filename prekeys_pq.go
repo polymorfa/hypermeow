@@ -9,11 +9,13 @@ package whatsmeow
 import (
 	"bytes"
 	"context"
+	"crypto/mlkem"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
 
+	"go.mau.fi/libsignal/keys/prekey"
 	"go.mau.fi/libsignal/state/record"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -33,6 +35,10 @@ type kyberPreKeySet struct {
 
 func (cli *Client) pqPreKeysEnabled() bool {
 	return cli.EnablePQPreKeys && cli.MessengerConfig == nil && cli.Store.KyberPreKeys != nil
+}
+
+func (cli *Client) pqSessionsEnabled() bool {
+	return cli.EnablePQSessions && cli.pqPreKeysEnabled()
 }
 
 func kyberPreKeyID(start, offset uint32) uint32 {
@@ -265,4 +271,63 @@ func kyberPreKeysToListNode(keys []*record.KyberPreKey) (waBinary.Node, error) {
 		}
 	}
 	return waBinary.Node{Tag: "pq_list", Content: nodes}, nil
+}
+
+// getKyberLastResortKeyNode returns the last resort key to include in retry receipts to one-to-one chats.
+func (cli *Client) getKyberLastResortKeyNode(ctx context.Context) (waBinary.Node, bool) {
+	if !cli.pqSessionsEnabled() {
+		return waBinary.Node{}, false
+	} else if migrated, err := cli.Store.KyberPreKeys.GetKyberPreKeysMigrated(ctx); err != nil || !migrated {
+		return waBinary.Node{}, false
+	}
+	key, err := cli.Store.KyberPreKeys.GetLatestKyberLastResortKey(ctx)
+	if err != nil {
+		cli.Log.Warnf("Failed to get kyber last resort key for retry receipt: %v", err)
+		return waBinary.Node{}, false
+	} else if key == nil {
+		return waBinary.Node{}, false
+	}
+	node, err := kyberPreKeyToNode("pqkey", key)
+	if err != nil {
+		cli.Log.Warnf("Failed to encode kyber last resort key for retry receipt: %v", err)
+		return waBinary.Node{}, false
+	}
+	return node, true
+}
+
+func addKyberPreKeyToBundle(bundle *prekey.Bundle, node waBinary.Node) {
+	id, _ := node.GetChildByTag("id").Content.([]byte)
+	pub, _ := node.GetChildByTag("value").Content.([]byte)
+	sig, _ := node.GetChildByTag("signature").Content.([]byte)
+	if len(id) == 3 && len(pub) == mlkem.EncapsulationKeySize1024 && len(sig) == 64 {
+		bundle.SetKyberPreKey(binary.BigEndian.Uint32(append([]byte{0}, id...)), pub, sig)
+	}
+}
+
+func bundleHasKyberPreKey(bundle *prekey.Bundle) bool {
+	return bundle != nil && len(bundle.KyberPreKeyPublic()) > 0
+}
+
+func classicBundle(bundle *prekey.Bundle) *prekey.Bundle {
+	if !bundleHasKyberPreKey(bundle) {
+		return bundle
+	}
+	return prekey.NewBundle(
+		bundle.RegistrationID(), bundle.DeviceID(), bundle.PreKeyID(), bundle.SignedPreKeyID(),
+		bundle.PreKey(), bundle.SignedPreKey(), bundle.SignedPreKeySignature(), bundle.IdentityKey(),
+	)
+}
+
+// canUsePQSession returns whether a post-quantum session may be used with the given device in a one-to-one chat.
+func canUsePQSession(encryptionIdentity types.JID) bool {
+	return encryptionIdentity.Server == types.HiddenUserServer && !encryptionIdentity.IsBot()
+}
+
+func hasPQSessionType(node *waBinary.Node) bool {
+	for _, child := range node.GetChildren() {
+		if child.Tag == "enc" && child.AttrGetter().OptionalString("session_type") == "pq" {
+			return true
+		}
+	}
+	return false
 }

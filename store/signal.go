@@ -24,6 +24,30 @@ var SignalProtobufSerializer = serialize.NewProtoBufSerializer()
 var _ store.SignalProtocol = (*Device)(nil)
 var _ store.KyberPreKey = (*Device)(nil)
 
+// WithPQSession makes the Signal store use the post-quantum session of each address instead of the classic one.
+func WithPQSession(ctx context.Context) context.Context {
+	return context.WithValue(ctx, contextKeyPQSession, true)
+}
+
+func IsPQSession(ctx context.Context) bool {
+	pq, _ := ctx.Value(contextKeyPQSession).(bool)
+	return pq
+}
+
+// PQSessionAddress returns the session store address of the post-quantum session with the given address.
+func PQSessionAddress(address string) string {
+	return address + "_pq"
+}
+
+// SessionAddress returns the session store address for the given Signal address,
+// taking into account whether the context selects the post-quantum session.
+func SessionAddress(ctx context.Context, address *protocol.SignalAddress) string {
+	if IsPQSession(ctx) {
+		return PQSessionAddress(address.String())
+	}
+	return address.String()
+}
+
 func (device *Device) GetIdentityKeyPair() *identity.KeyPair {
 	return identity.NewKeyPair(
 		identity.NewKey(ecc.NewDjbECPublicKey(*device.IdentityKey.Pub)),
@@ -112,7 +136,7 @@ func (device *Device) ContainsPreKey(ctx context.Context, preKeyID uint32) (bool
 }
 
 func (device *Device) LoadSession(ctx context.Context, address *protocol.SignalAddress) (*record.Session, error) {
-	addrString := address.String()
+	addrString := SessionAddress(ctx, address)
 	if sess := getCachedSession(ctx, addrString); sess != nil {
 		return sess, nil
 	}
@@ -136,7 +160,7 @@ func (device *Device) GetSubDeviceSessions(ctx context.Context, name string) ([]
 }
 
 func (device *Device) StoreSession(ctx context.Context, address *protocol.SignalAddress, record *record.Session) error {
-	addrString := address.String()
+	addrString := SessionAddress(ctx, address)
 	if putCachedSession(ctx, addrString, record) {
 		return nil
 	}
@@ -149,7 +173,7 @@ func (device *Device) StoreSession(ctx context.Context, address *protocol.Signal
 }
 
 func (device *Device) ContainsSession(ctx context.Context, remoteAddress *protocol.SignalAddress) (bool, error) {
-	addrString := remoteAddress.String()
+	addrString := SessionAddress(ctx, remoteAddress)
 	hasSession, err := device.Sessions.HasSession(ctx, addrString)
 	if err != nil {
 		return false, fmt.Errorf("failed to check if store has session for %s: %w", addrString, err)

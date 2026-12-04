@@ -190,6 +190,9 @@ type Client struct {
 	// Should post-quantum (Kyber) prekeys be uploaded? Incoming post-quantum sessions
 	// are always accepted if the prekey they use is in the store.
 	EnablePQPreKeys bool
+	// Should post-quantum sessions be used for one-to-one chats with devices that support them?
+	// This only has an effect if EnablePQPreKeys is also set.
+	EnablePQSessions bool
 
 	// Should SubscribePresence return an error if no privacy token is stored for the user?
 	ErrorOnSubscribePresenceWithoutToken bool

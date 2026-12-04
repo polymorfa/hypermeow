@@ -555,7 +555,7 @@ func (cli *Client) encryptMessageForDevicesV3(
 			retryDevices = append(retryDevices, sessionAddressToJID[addr])
 		}
 	}
-	bundles := cli.fetchPreKeysNoError(ctx, retryDevices)
+	bundles := cli.fetchPreKeysNoError(ctx, retryDevices, false)
 
 	for _, jid := range allDevices {
 		if jid == ownID {
