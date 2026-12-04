@@ -13,6 +13,7 @@ import (
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/types"
+	waLog "github.com/polymorfa/hypermeow/util/log"
 )
 
 //type MediaConnIP struct {
@@ -20,10 +21,30 @@ import (
 //	IP6 net.IP
 //}
 
-// MediaConnHost represents a single host to download media from.
+// MediaConnHost represents a single media host from the media_conn response.
 type MediaConnHost struct {
 	Hostname string
 	//IPs      []MediaConnIP
+
+	// Fallback is true when the server marks the host with type="fallback".
+	Fallback bool
+	// FallbackHostname is the host's own fallback from its fallback_hostname attribute.
+	FallbackHostname string
+	// UploadTypes lists the MMS types the host accepts for upload. Empty means every type.
+	UploadTypes []string
+}
+
+// SupportsUpload reports whether the host accepts uploads of the given MMS type, such as "document".
+func (host MediaConnHost) SupportsUpload(mmsType string) bool {
+	if len(host.UploadTypes) == 0 {
+		return true
+	}
+	for _, uploadType := range host.UploadTypes {
+		if uploadType == mmsType {
+			return true
+		}
+	}
+	return false
 }
 
 // MediaConn contains a list of WhatsApp servers from which attachments can be downloaded from.
@@ -80,7 +101,13 @@ func (cli *Client) queryMediaConn(ctx context.Context) (*MediaConn, error) {
 	} else if len(resp.GetChildren()) == 0 || resp.GetChildren()[0].Tag != "media_conn" {
 		return nil, fmt.Errorf("failed to query media connections: unexpected child tag")
 	}
-	respMC := resp.GetChildren()[0]
+	return parseMediaConn(resp.GetChildren()[0], cli.Log)
+}
+
+// parseMediaConn reads the media_conn element. Host types, fallback hostnames and
+// upload rules follow WAMediaConnParser.js:15-48 and WAWebQueryMediaConnsJob.js:33-50
+// in whatsapp-1057172481: a host without an upload list accepts every type.
+func parseMediaConn(respMC waBinary.Node, log waLog.Logger) (*MediaConn, error) {
 	var mc MediaConn
 	ag := respMC.AttrGetter()
 	mc.FetchedAt = time.Now()
@@ -93,16 +120,24 @@ func (cli *Client) queryMediaConn(ctx context.Context) (*MediaConn, error) {
 	}
 	for _, child := range respMC.GetChildren() {
 		if child.Tag != "host" {
-			cli.Log.Warnf("Unexpected child in media_conn element: %s", &child)
+			log.Warnf("Unexpected child in media_conn element: %s", &child)
 			continue
 		}
 		cag := child.AttrGetter()
-		mc.Hosts = append(mc.Hosts, MediaConnHost{
-			Hostname: cag.String("hostname"),
-		})
-		if !cag.OK() {
-			return nil, fmt.Errorf("failed to parse media connection host: %+v", ag.Errors)
+		host := MediaConnHost{
+			Hostname:         cag.String("hostname"),
+			Fallback:         cag.OptionalString("type") == "fallback",
+			FallbackHostname: cag.OptionalString("fallback_hostname"),
 		}
+		if !cag.OK() {
+			return nil, fmt.Errorf("failed to parse media connection host: %+v", cag.Errors)
+		}
+		if upload, ok := child.GetOptionalChildByTag("upload"); ok {
+			for _, uploadType := range upload.GetChildren() {
+				host.UploadTypes = append(host.UploadTypes, uploadType.Tag)
+			}
+		}
+		mc.Hosts = append(mc.Hosts, host)
 	}
 	return &mc, nil
 }
