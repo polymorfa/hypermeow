@@ -503,6 +503,14 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 		cli.Log.Warnf("Not sending any more retry receipts for %s", id)
 		return
 	}
+	if retryCount >= 3 && cli.MessengerConfig == nil && cli.preKeyDigestLock.TryLock() {
+		go func() {
+			defer cli.preKeyDigestLock.Unlock()
+			if err := cli.validatePreKeyDigest(context.WithoutCancel(ctx)); err != nil {
+				cli.Log.Warnf("Failed to validate prekey digest: %v", err)
+			}
+		}()
+	}
 	if retryCount == 1 {
 		if cli.SynchronousAck {
 			cli.immediateRequestMessageFromPhone(ctx, info)

@@ -8,6 +8,7 @@ package whatsmeow
 import (
 	"context"
 	"encoding/json"
+	"hash"
 	"io"
 	"net/http"
 	"time"
@@ -578,6 +579,18 @@ func (int *DangerousInternalClient) FetchPreKeysNoError(ctx context.Context, ret
 
 func (int *DangerousInternalClient) FetchPreKeys(ctx context.Context, users []types.JID, pqSupport bool) (map[types.JID]preKeyResp, error) {
 	return int.c.fetchPreKeys(ctx, users, pqSupport)
+}
+
+func (int *DangerousInternalClient) ValidatePreKeyDigest(ctx context.Context) error {
+	return int.c.validatePreKeyDigest(ctx)
+}
+
+func (int *DangerousInternalClient) ComparePreKeyDigest(ctx context.Context, digest waBinary.Node) (string, error) {
+	return int.c.comparePreKeyDigest(ctx, digest)
+}
+
+func (int *DangerousInternalClient) HashKyberPreKeyDigest(ctx context.Context, h hash.Hash, digest waBinary.Node) (string, error) {
+	return int.c.hashKyberPreKeyDigest(ctx, h, digest)
 }
 
 func (int *DangerousInternalClient) HandleChatState(ctx context.Context, node *waBinary.Node) {

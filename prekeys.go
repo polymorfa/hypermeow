@@ -7,14 +7,20 @@
 package whatsmeow
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"hash"
+	"slices"
 	"time"
 
 	"go.mau.fi/libsignal/ecc"
 	"go.mau.fi/libsignal/keys/identity"
 	"go.mau.fi/libsignal/keys/prekey"
+	"go.mau.fi/libsignal/state/record"
 	"go.mau.fi/libsignal/util/optional"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -288,4 +294,161 @@ func preKeysToNodes(prekeys []*keys.PreKey) []waBinary.Node {
 		nodes[i] = preKeyToNode(key)
 	}
 	return nodes
+}
+
+func digestKeyID(node waBinary.Node) (uint32, bool) {
+	id, ok := node.GetChildByTag("id").Content.([]byte)
+	if !ok || len(id) != 3 {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(append([]byte{0}, id...)), true
+}
+
+func digestKeyIDList(node waBinary.Node) ([]uint32, bool) {
+	ids := make([]uint32, 0, len(node.GetChildren()))
+	for _, child := range node.GetChildrenByTag("id") {
+		id, ok := child.Content.([]byte)
+		if !ok || len(id) != 3 {
+			return nil, false
+		}
+		ids = append(ids, binary.BigEndian.Uint32(append([]byte{0}, id...)))
+	}
+	return ids, true
+}
+
+// validatePreKeyDigest compares the server's digest of the uploaded prekeys with the local keys,
+// and uploads new prekeys if they don't match.
+func (cli *Client) validatePreKeyDigest(ctx context.Context) error {
+	resp, err := cli.sendIQ(ctx, infoQuery{
+		Namespace: "encrypt",
+		Type:      iqGet,
+		To:        types.ServerJID,
+		Content:   []waBinary.Node{{Tag: "digest"}},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to get prekey digest: %w", err)
+	}
+	digest, ok := resp.GetOptionalChildByTag("digest")
+	if !ok {
+		return &ElementMissingError{Tag: "digest", In: "prekey digest response"}
+	}
+	mismatch, err := cli.comparePreKeyDigest(ctx, digest)
+	if err != nil {
+		return err
+	} else if mismatch == "" {
+		return nil
+	}
+	cli.Log.Warnf("Prekey digest mismatch (%s), uploading new prekeys", mismatch)
+	cli.uploadPreKeysLock.Lock()
+	// The server having enough prekeys doesn't fix a mismatch, so don't skip the upload if one was done recently.
+	cli.lastPreKeyUpload = time.Time{}
+	cli.uploadPreKeysLock.Unlock()
+	cli.uploadPreKeys(ctx, false)
+	return cli.uploadKyberPreKeys(ctx)
+}
+
+func (cli *Client) comparePreKeyDigest(ctx context.Context, digest waBinary.Node) (string, error) {
+	regIDBytes, ok := digest.GetChildByTag("registration").Content.([]byte)
+	if !ok || len(regIDBytes) != 4 {
+		return "", fmt.Errorf("invalid registration ID in prekey digest")
+	}
+	preKeyIDs, ok := digestKeyIDList(digest.GetChildByTag("list"))
+	if !ok {
+		return "", fmt.Errorf("invalid prekey list in prekey digest")
+	}
+	signedPreKeyID, ok := digestKeyID(digest.GetChildByTag("skey"))
+	if !ok {
+		return "", fmt.Errorf("invalid signed prekey ID in prekey digest")
+	}
+	expectedHash, _ := digest.GetChildByTag("hash").Content.([]byte)
+	var h hash.Hash
+	switch len(expectedHash) {
+	case sha1.Size:
+		h = sha1.New()
+	case sha256.Size:
+		h = sha256.New()
+	default:
+		return "", fmt.Errorf("invalid hash length %d in prekey digest", len(expectedHash))
+	}
+	if binary.BigEndian.Uint32(regIDBytes) != cli.Store.RegistrationID {
+		return "registration ID mismatch", nil
+	} else if signedPreKeyID != cli.Store.SignedPreKey.KeyID {
+		return "signed prekey ID mismatch", nil
+	}
+	h.Write(cli.Store.IdentityKey.Pub[:])
+	h.Write(cli.Store.SignedPreKey.Pub[:])
+	h.Write(cli.Store.SignedPreKey.Signature[:])
+	for _, id := range preKeyIDs {
+		key, err := cli.Store.PreKeys.GetPreKey(ctx, id)
+		if err != nil {
+			return "", fmt.Errorf("failed to get prekey %d: %w", id, err)
+		} else if key == nil {
+			return fmt.Sprintf("unknown prekey %d", id), nil
+		}
+		h.Write(key.Pub[:])
+	}
+	if len(expectedHash) == sha256.Size {
+		mismatch, err := cli.hashKyberPreKeyDigest(ctx, h, digest)
+		if err != nil || mismatch != "" {
+			return mismatch, err
+		}
+	}
+	if !bytes.Equal(h.Sum(nil), expectedHash) {
+		return "hash mismatch", nil
+	}
+	return "", nil
+}
+
+func (cli *Client) hashKyberPreKeyDigest(ctx context.Context, h hash.Hash, digest waBinary.Node) (string, error) {
+	getKey := func(id uint32, lastResort bool) (*record.KyberPreKey, error) {
+		if !cli.pqPreKeysEnabled() {
+			return nil, nil
+		}
+		key, err := cli.Store.KyberPreKeys.GetKyberPreKey(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get kyber prekey %d: %w", id, err)
+		} else if key == nil || key.LastResort != lastResort {
+			return nil, nil
+		}
+		return key, nil
+	}
+	if lastResortNode, ok := digest.GetOptionalChildByTag("pq_last_resort_key"); ok {
+		if id, ok := digestKeyID(lastResortNode); ok {
+			key, err := getKey(id, true)
+			if err != nil {
+				return "", err
+			} else if key == nil {
+				return fmt.Sprintf("unknown kyber last resort key %d", id), nil
+			}
+			pub, err := key.PublicKey()
+			if err != nil {
+				return "", err
+			}
+			h.Write(pub)
+			h.Write(key.Signature)
+		}
+	}
+	listNode, ok := digest.GetOptionalChildByTag("pq_list")
+	if !ok {
+		return "", nil
+	}
+	ids, ok := digestKeyIDList(listNode)
+	if !ok {
+		return "", nil
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		key, err := getKey(id, false)
+		if err != nil {
+			return "", err
+		} else if key == nil {
+			return fmt.Sprintf("unknown kyber prekey %d", id), nil
+		}
+		pub, err := key.PublicKey()
+		if err != nil {
+			return "", err
+		}
+		h.Write(pub)
+	}
+	return "", nil
 }
