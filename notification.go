@@ -26,7 +26,14 @@ import (
 func (cli *Client) handleEncryptNotification(ctx context.Context, node *waBinary.Node) {
 	from := node.AttrGetter().JID("from")
 	if from == types.ServerJID {
-		count := node.GetChildByTag("count")
+		count, ok := node.GetOptionalChildByTag("count")
+		if _, hasPQCount := node.GetOptionalChildByTag("pq_count"); !ok && hasPQCount {
+			cli.Log.Infof("Got kyber prekey count from server: %s", node)
+			if err := cli.replenishKyberPreKeys(ctx); err != nil {
+				cli.Log.Errorf("Failed to upload kyber prekeys: %v", err)
+			}
+			return
+		}
 		ag := count.AttrGetter()
 		otksLeft := ag.Int("value")
 		if !ag.OK() {
@@ -36,6 +43,9 @@ func (cli *Client) handleEncryptNotification(ctx context.Context, node *waBinary
 		cli.Log.Infof("Got prekey count from server: %s", node)
 		if otksLeft < MinPreKeyCount {
 			cli.uploadPreKeys(ctx, false)
+			if err := cli.uploadKyberPreKeys(ctx); err != nil {
+				cli.Log.Errorf("Failed to upload kyber prekeys: %v", err)
+			}
 		}
 	} else if _, ok := node.GetOptionalChildByTag("identity"); ok {
 		cli.Log.Debugf("Got identity change for %s: %s, deleting all identities/sessions for that number", from, node)

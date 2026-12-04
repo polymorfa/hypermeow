@@ -203,6 +203,9 @@ func (cli *Client) handleConnectSuccess(ctx context.Context, node *waBinary.Node
 		}
 		cli.dispatchEvent(&events.Connected{})
 		cli.closeSocketWaitChan()
+		if err = cli.uploadKyberPreKeys(ctx); err != nil {
+			cli.Log.Errorf("Failed to upload kyber prekeys: %v", err)
+		}
 		if cli.UnifiedSessionInterval > 0 {
 			cli.sendUnifiedSession(true)
 		}

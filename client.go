@@ -113,9 +113,10 @@ type Client struct {
 	ManualHistorySyncDownload       bool
 	DisableManualHistorySyncReceipt bool
 
-	uploadPreKeysLock sync.Mutex
-	lastPreKeyUpload  time.Time
-	PreKeysUploaded   *exsync.Event
+	uploadPreKeysLock   sync.Mutex
+	lastPreKeyUpload    time.Time
+	pendingKyberPreKeys *kyberPreKeySet
+	PreKeysUploaded     *exsync.Event
 
 	mediaConnCache *MediaConn
 	mediaConnLock  sync.Mutex
@@ -185,6 +186,10 @@ type Client struct {
 	// sessions will be removed on untrusted identity errors, and an events.IdentityChange will be dispatched.
 	// If false, decrypting a message from untrusted devices will fail.
 	AutoTrustIdentity bool
+
+	// Should post-quantum (Kyber) prekeys be uploaded? Incoming post-quantum sessions
+	// are always accepted if the prekey they use is in the store.
+	EnablePQPreKeys bool
 
 	// Should SubscribePresence return an error if no privacy token is stored for the user?
 	ErrorOnSubscribePresenceWithoutToken bool
