@@ -159,6 +159,7 @@ type Client struct {
 	uploadPreKeysLock   sync.Mutex
 	lastPreKeyUpload    time.Time
 	uploadPQPreKeysLock sync.Mutex
+	preKeyDigestLock    sync.Mutex
 	PreKeysUploaded     *exsync.Event
 
 	mediaConnCache *MediaConn

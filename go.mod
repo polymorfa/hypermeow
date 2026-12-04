@@ -15,7 +15,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/google/uuid v1.6.0
 	github.com/mattn/go-sqlite3 v1.14.52
-	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20261203232245-89496245a0c8
+	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20261204015102-25299891239c
 	github.com/rs/zerolog v1.35.1
 	go.mau.fi/util v0.11.0
 	golang.org/x/crypto v0.58.0

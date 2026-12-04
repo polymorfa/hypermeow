@@ -568,6 +568,7 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 		cli.Log.Warnf("Not sending any more retry receipts for %s", id)
 		return
 	}
+	cli.validatePreKeyDigestForRetry(ctx, retryCount)
 	if retryCount == 1 {
 		if cli.SynchronousAck {
 			cli.immediateRequestMessageFromPhone(ctx, info)
