@@ -82,7 +82,7 @@ func (cli *Client) ValidatePreKeyDigest(ctx context.Context) (PreKeyDigestResult
 	}
 	if result != PreKeyDigestOK {
 		cli.Log.Warnf("Prekey digest comparison failed (%s), uploading new prekeys", result)
-		cli.uploadPreKeys(ctx, false)
+		cli.uploadPreKeysWith(ctx, preKeyUploadOptions{repair: true})
 	}
 	return result, nil
 }

@@ -48,6 +48,22 @@ func (cli *Client) getServerPreKeyCount(ctx context.Context) (int, error) {
 }
 
 func (cli *Client) uploadPreKeys(ctx context.Context, initialUpload bool) {
+	cli.uploadPreKeysWith(ctx, preKeyUploadOptions{initial: initialUpload})
+}
+
+type preKeyUploadOptions struct {
+	// initial uploads the larger first-login set.
+	initial bool
+	// repair skips the recent-upload check: a prekey digest mismatch is not
+	// fixed by the server holding enough keys.
+	repair bool
+	// skipPQ leaves the post-quantum follow-up to the caller, so the connect
+	// path can run it after the client reports itself connected.
+	skipPQ bool
+}
+
+func (cli *Client) uploadPreKeysWith(ctx context.Context, opts preKeyUploadOptions) {
+	initialUpload := opts.initial
 	if cli.isShadow() {
 		return
 	}
@@ -57,7 +73,7 @@ func (cli *Client) uploadPreKeys(ctx context.Context, initialUpload bool) {
 	}
 	cli.uploadPreKeysLock.Lock()
 	defer cli.uploadPreKeysLock.Unlock()
-	if cli.lastPreKeyUpload.Add(10 * time.Minute).After(time.Now()) {
+	if !opts.repair && cli.lastPreKeyUpload.Add(10*time.Minute).After(time.Now()) {
 		sc, _ := cli.getServerPreKeyCount(ctx)
 		if sc >= WantedPreKeyCount {
 			cli.Log.Debugf("Canceling prekey upload request due to likely race condition")
@@ -76,7 +92,10 @@ func (cli *Client) uploadPreKeys(ctx context.Context, initialUpload bool) {
 		return
 	}
 	cli.Log.Infof("Uploading %d new prekeys to server", len(preKeys))
-	cli.resetPQMigration(ctx)
+	if err = cli.resetPQMigration(ctx); err != nil {
+		cli.Log.Errorf("Not uploading prekeys: %v", err)
+		return
+	}
 	_, err = cli.sendIQ(ctx, infoQuery{
 		Namespace: "encrypt",
 		Type:      "set",
@@ -101,6 +120,9 @@ func (cli *Client) uploadPreKeys(ctx context.Context, initialUpload bool) {
 	}
 	cli.lastPreKeyUpload = time.Now()
 	cli.PreKeysUploaded.Set()
+	if opts.skipPQ {
+		return
+	}
 	if err = cli.uploadPQPreKeys(ctx); err != nil {
 		cli.Log.Warnf("Failed to upload PQ prekeys after classic prekeys: %v", err)
 	}

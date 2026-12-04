@@ -19,7 +19,11 @@ import (
 var _ store.KyberPreKeyStore = (*SQLStore)(nil)
 
 const (
-	getKyberStateQuery  = `SELECT next_key_id, migrated FROM whatsmeow_kyber_state WHERE jid=$1`
+	getKyberStateQuery    = `SELECT next_key_id, migrated FROM whatsmeow_kyber_state WHERE jid=$1`
+	ensureKyberStateQuery = `
+		INSERT INTO whatsmeow_kyber_state (jid, next_key_id, migrated) VALUES ($1, 1, false)
+		ON CONFLICT (jid) DO NOTHING
+	`
 	putKyberNextIDQuery = `
 		INSERT INTO whatsmeow_kyber_state (jid, next_key_id, migrated) VALUES ($1, $2, false)
 		ON CONFLICT (jid) DO UPDATE SET next_key_id=excluded.next_key_id
@@ -28,11 +32,14 @@ const (
 		INSERT INTO whatsmeow_kyber_state (jid, next_key_id, migrated) VALUES ($1, 1, $2)
 		ON CONFLICT (jid) DO UPDATE SET migrated=excluded.migrated
 	`
+	// A conflict leaves the stored key alone: after the 24-bit ID counter
+	// wraps, a reserved ID can still belong to a live key whose public half
+	// peers hold, and replacing its seed would make their messages
+	// undecryptable. PutKyberPreKeys reports the collision instead.
 	putKyberPreKeyQuery = `
 		INSERT INTO whatsmeow_kyber_pre_keys (jid, key_id, seed, signature, last_resort, uploaded, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (jid, key_id) DO UPDATE SET seed=excluded.seed, signature=excluded.signature,
-			last_resort=excluded.last_resort, uploaded=excluded.uploaded, created_at=excluded.created_at
+		ON CONFLICT (jid, key_id) DO NOTHING
 	`
 	kyberPreKeyColumns           = `key_id, seed, signature, last_resort, uploaded, created_at`
 	getKyberPreKeyQuery          = `SELECT ` + kyberPreKeyColumns + ` FROM whatsmeow_kyber_pre_keys WHERE jid=$1 AND key_id=$2`
@@ -69,10 +76,21 @@ func (s *SQLStore) ReserveKyberPreKeyIDs(ctx context.Context, count uint32) (sta
 	}
 	s.preKeyLock.Lock()
 	defer s.preKeyLock.Unlock()
+	// The mutex covers this SQLStore only. On PostgreSQL the row lock keeps two
+	// stores for the same device from reading the same counter; SQLite already
+	// runs one write transaction at a time.
+	query := getKyberStateQuery
+	if s.db.Dialect == dbutil.Postgres {
+		query += " FOR UPDATE"
+	}
 	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		// Create the row first so the first reservation has a row to lock.
+		if _, err := s.db.Exec(ctx, ensureKyberStateQuery, s.JID); err != nil {
+			return fmt.Errorf("failed to create kyber prekey state: %w", err)
+		}
 		var next uint32
 		var migrated bool
-		err := s.db.QueryRow(ctx, getKyberStateQuery, s.JID).Scan(&next, &migrated)
+		err := s.db.QueryRow(ctx, query, s.JID).Scan(&next, &migrated)
 		if errors.Is(err, sql.ErrNoRows) {
 			next = 1
 		} else if err != nil {
@@ -94,10 +112,15 @@ func (s *SQLStore) PutKyberPreKeys(ctx context.Context, keys []*store.KyberPreKe
 			if len(key.Seed) != 64 || key.KeyID >= store.KyberPreKeyIDLimit {
 				return fmt.Errorf("invalid kyber prekey %d", key.KeyID)
 			}
-			_, err := s.db.Exec(ctx, putKyberPreKeyQuery, s.JID, key.KeyID, key.Seed, key.Signature[:],
+			res, err := s.db.Exec(ctx, putKyberPreKeyQuery, s.JID, key.KeyID, key.Seed, key.Signature[:],
 				key.LastResort, key.Uploaded, key.CreatedAt.UnixMilli())
 			if err != nil {
 				return fmt.Errorf("failed to store kyber prekey %d: %w", key.KeyID, err)
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return fmt.Errorf("failed to store kyber prekey %d: %w", key.KeyID, err)
+			} else if n == 0 {
+				return fmt.Errorf("%w: %d", store.ErrKyberPreKeyIDInUse, key.KeyID)
 			}
 		}
 		return nil

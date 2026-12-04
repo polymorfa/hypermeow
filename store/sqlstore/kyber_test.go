@@ -9,7 +9,9 @@ package sqlstore_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -136,5 +138,63 @@ func TestKyberPreKeyIDsWrapBelowLimit(t *testing.T) {
 	}
 	if got := store.KyberPreKeyIDAt(store.KyberPreKeyIDLimit-2, 5); got != 3 {
 		t.Fatalf("wrap = %d, want 3", got)
+	}
+}
+
+// After the ID counter wraps, a reserved ID can still hold a live key. The
+// store keeps that key instead of replacing its seed.
+func TestSQLKyberPreKeyStoreKeepsKeyOnIDCollision(t *testing.T) {
+	ctx := context.Background()
+	_, device := newKyberTestDevice(t)
+	kyber := device.KyberPreKeys
+	original, err := device.GenerateKyberPreKey(5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = kyber.PutKyberPreKeys(ctx, []*store.KyberPreKey{original}); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := device.GenerateKyberPreKey(5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := device.GenerateKyberPreKey(6, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = kyber.PutKyberPreKeys(ctx, []*store.KyberPreKey{other, replacement}); !errors.Is(err, store.ErrKyberPreKeyIDInUse) {
+		t.Fatalf("got %v, want ErrKyberPreKeyIDInUse", err)
+	}
+	if key, err := kyber.GetKyberPreKey(ctx, 5); err != nil || key == nil || !bytes.Equal(key.Seed, original.Seed) {
+		t.Fatal("collision replaced the stored key")
+	}
+	if key, err := kyber.GetKyberPreKey(ctx, 6); err != nil || key != nil {
+		t.Fatal("a refused batch was partly stored")
+	}
+}
+
+// The latest last-resort key is the newest one, not the highest ID, so it
+// stays right after the ID counter wraps.
+func TestSQLLatestKyberLastResortKeyAfterIDWrap(t *testing.T) {
+	ctx := context.Background()
+	_, device := newKyberTestDevice(t)
+	kyber := device.KyberPreKeys
+	older, err := device.GenerateKyberPreKey(store.KyberPreKeyIDLimit-2, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := device.GenerateKyberPreKey(1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older.CreatedAt = newer.CreatedAt.Add(-time.Hour)
+	if err = kyber.PutKyberPreKeys(ctx, []*store.KyberPreKey{older, newer}); err != nil {
+		t.Fatal(err)
+	}
+	if err = kyber.MarkKyberPreKeysUploaded(ctx, []uint32{older.KeyID, newer.KeyID}); err != nil {
+		t.Fatal(err)
+	}
+	if latest, err := kyber.GetLatestKyberLastResortKey(ctx); err != nil || latest == nil || latest.KeyID != 1 {
+		t.Fatalf("latest last-resort key = %+v, %v; want ID 1", latest, err)
 	}
 }

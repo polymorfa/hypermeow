@@ -76,8 +76,24 @@ func (cli *Client) pqSignalGates() PQSignalGates {
 // EnsurePQPreKeys uploads the signed Kyber prekeys when pq_keys_upload is on
 // and this device has not completed the post-quantum upload since its last
 // classic prekey SET. It returns nil without a request when nothing is due.
+//
+// It waits for a classic prekey upload in progress, so a PQ upload never
+// marks the migration complete for a classic SET that has not finished.
 func (cli *Client) EnsurePQPreKeys(ctx context.Context) error {
+	cli.uploadPreKeysLock.Lock()
+	defer cli.uploadPreKeysLock.Unlock()
 	return cli.uploadPQPreKeys(ctx)
+}
+
+// pqUploadRejected reports whether the server refused a PQ SET or ADD with a
+// request error. Only then are the generated keys deleted, as
+// WAPQUploadPreKeysProtocol does for SetResponseRequestError and
+// AddResponseRequestError. After a timeout, disconnect or server error the
+// server may have stored the keys, so the private keys stay to decrypt any
+// message a peer builds from them.
+func pqUploadRejected(err error) bool {
+	var iqErr *IQError
+	return errors.As(err, &iqErr) && iqErr.Code >= 400 && iqErr.Code < 500
 }
 
 // uploadPQPreKeys follows WAWebUploadPQPrekeysJob.generateAndUploadPQPreKeys:
@@ -122,14 +138,19 @@ func (cli *Client) uploadPQPreKeys(ctx context.Context) error {
 		})
 	}
 	if err != nil {
-		cli.removeKyberPreKeys(ctx, append([]*store.KyberPreKey{lastResort}, first...))
+		if pqUploadRejected(err) {
+			cli.removeKyberPreKeys(ctx, append([]*store.KyberPreKey{lastResort}, first...))
+		}
 		return fmt.Errorf("failed to upload PQ prekeys: %w", err)
+	}
+	// Mark the keys before the migration flag: if marking fails the flag stays
+	// off and the next call uploads again, instead of a migrated device whose
+	// last-resort key retry receipts cannot find.
+	if err = kyber.MarkKyberPreKeysUploaded(ctx, kyberPreKeyIDs(append([]*store.KyberPreKey{lastResort}, first...))); err != nil {
+		return fmt.Errorf("failed to mark PQ prekeys as uploaded: %w", err)
 	}
 	if err = kyber.SetPQMigrated(ctx, true); err != nil {
 		return fmt.Errorf("failed to save PQ prekey state: %w", err)
-	}
-	if err = kyber.MarkKyberPreKeysUploaded(ctx, kyberPreKeyIDs(append([]*store.KyberPreKey{lastResort}, first...))); err != nil {
-		return fmt.Errorf("failed to mark PQ prekeys as uploaded: %w", err)
 	}
 	uploaded := uint32(len(first))
 	for offset := uploaded; offset < maxKeys; offset += batch {
@@ -188,7 +209,9 @@ func (cli *Client) addPQPreKeys(ctx context.Context, start, offset, count uint32
 		},
 	})
 	if err != nil {
-		cli.removeKyberPreKeys(ctx, keys)
+		if pqUploadRejected(err) {
+			cli.removeKyberPreKeys(ctx, keys)
+		}
 		return 0, fmt.Errorf("failed to add PQ prekeys: %w", err)
 	}
 	if err = kyber.MarkKyberPreKeysUploaded(ctx, kyberPreKeyIDs(keys)); err != nil {
@@ -199,14 +222,16 @@ func (cli *Client) addPQPreKeys(ctx context.Context, start, offset, count uint32
 
 // resetPQMigration runs before every classic prekey SET. WhatsApp Web clears
 // its PQ migration flag there (WAWebUploadPreKeysJob) and uploads Kyber keys
-// again afterwards.
-func (cli *Client) resetPQMigration(ctx context.Context) {
+// again afterwards. Like Web, a failed reset stops the classic SET, so an
+// accepted SET never leaves the old flag in place.
+func (cli *Client) resetPQMigration(ctx context.Context) error {
 	if cli.Store == nil || cli.Store.KyberPreKeys == nil || cli.Store.RemoteKeys {
-		return
+		return nil
 	}
 	if err := cli.Store.KyberPreKeys.SetPQMigrated(ctx, false); err != nil {
-		cli.Log.Warnf("Failed to reset PQ prekey state before classic prekey upload: %v", err)
+		return fmt.Errorf("failed to reset PQ prekey state: %w", err)
 	}
+	return nil
 }
 
 func (cli *Client) generateKyberPreKeys(start, offset, count uint32) ([]*store.KyberPreKey, error) {

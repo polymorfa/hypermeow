@@ -7,9 +7,11 @@ package whatsmeow
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/polymorfa/libsignal-protocol-go/ecc"
 	"github.com/polymorfa/libsignal-protocol-go/keys/prekey"
@@ -29,10 +31,12 @@ import (
 
 // memKyberStore is an in-memory store.KyberPreKeyStore.
 type memKyberStore struct {
-	kyberLock sync.Mutex
-	kyberKeys map[uint32]*store.KyberPreKey
-	nextKyber uint32
-	migrated  bool
+	kyberLock    sync.Mutex
+	kyberKeys    map[uint32]*store.KyberPreKey
+	nextKyber    uint32
+	migrated     bool
+	markFail     error
+	migratedFail error
 }
 
 func (m *memKyberStore) ReserveKyberPreKeyIDs(_ context.Context, count uint32) (uint32, error) {
@@ -78,6 +82,9 @@ func (m *memKyberStore) RemoveKyberPreKeys(_ context.Context, ids []uint32) erro
 func (m *memKyberStore) MarkKyberPreKeysUploaded(_ context.Context, ids []uint32) error {
 	m.kyberLock.Lock()
 	defer m.kyberLock.Unlock()
+	if m.markFail != nil {
+		return m.markFail
+	}
 	for _, id := range ids {
 		if key, ok := m.kyberKeys[id]; ok {
 			key.Uploaded = true
@@ -91,7 +98,8 @@ func (m *memKyberStore) GetLatestKyberLastResortKey(context.Context) (*store.Kyb
 	defer m.kyberLock.Unlock()
 	var latest *store.KyberPreKey
 	for _, key := range m.kyberKeys {
-		if key.LastResort && key.Uploaded && (latest == nil || key.KeyID > latest.KeyID) {
+		if key.LastResort && key.Uploaded && (latest == nil || key.CreatedAt.After(latest.CreatedAt) ||
+			(key.CreatedAt.Equal(latest.CreatedAt) && key.KeyID > latest.KeyID)) {
 			latest = key
 		}
 	}
@@ -111,6 +119,9 @@ func (m *memKyberStore) GetPQMigrated(context.Context) (bool, error) {
 func (m *memKyberStore) SetPQMigrated(_ context.Context, migrated bool) error {
 	m.kyberLock.Lock()
 	defer m.kyberLock.Unlock()
+	if m.migratedFail != nil {
+		return m.migratedFail
+	}
 	m.migrated = migrated
 	return nil
 }
@@ -330,7 +341,7 @@ func TestPQPreKeyUploadStaysOffWithoutGates(t *testing.T) {
 			if err := cli.EnsurePQPreKeys(ctx); err != nil || len(sent.iqs()) != 0 {
 				t.Fatalf("gated-off upload sent %d IQs: %v", len(sent.iqs()), err)
 			}
-			if cli.pqSignalGates().oneToOne() && name != "keys upload off" {
+			if cli.pqSignalGates().oneToOne() {
 				t.Fatal("PQ 1:1 reported on")
 			}
 		})
@@ -346,6 +357,106 @@ func TestPQPreKeySetFailureRemovesKeys(t *testing.T) {
 	}
 	if kyber.migrated || len(kyber.ids()) != 0 {
 		t.Fatalf("rejected SET kept state: migrated=%v ids=%v", kyber.migrated, kyber.ids())
+	}
+}
+
+// WAPQUploadPreKeysProtocol deletes keys only on a request error. After a
+// server error, timeout or disconnect the server may hold them, so they stay
+// for decryption, and the device is not marked migrated.
+func TestPQPreKeyUploadKeepsKeysWhenOutcomeUnknown(t *testing.T) {
+	ctx := context.Background()
+	serverError := func(node *waBinary.Node) *waBinary.Node {
+		resp := iqError(node)
+		resp.Content = []waBinary.Node{{Tag: "error", Attrs: waBinary.Attrs{"code": "500", "text": "internal-server-error"}}}
+		return resp
+	}
+	t.Run("SET", func(t *testing.T) {
+		cli, kyber := newPQUploadClient(t, PQSignalGates{KeysUpload: true, BatchUploadSize: 2, MaxKeysOnServer: 4})
+		installIQResponder(t, cli, serverError)
+		if err := cli.EnsurePQPreKeys(ctx); err == nil {
+			t.Fatal("failed SET reported success")
+		}
+		if kyber.migrated || !slices.Equal(kyber.ids(), []uint32{1, 2, 5}) {
+			t.Fatalf("migrated=%v ids=%v", kyber.migrated, kyber.ids())
+		}
+	})
+	t.Run("ADD", func(t *testing.T) {
+		cli, kyber := newPQUploadClient(t, PQSignalGates{KeysUpload: true, BatchUploadSize: 2, MaxKeysOnServer: 4})
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			if _, isAdd := node.GetOptionalChildByTag("op"); isAdd {
+				return serverError(node)
+			}
+			return iqResult(node)
+		})
+		if err := cli.EnsurePQPreKeys(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !kyber.migrated || !slices.Equal(kyber.ids(), []uint32{1, 2, 3, 4, 5}) {
+			t.Fatalf("migrated=%v ids=%v", kyber.migrated, kyber.ids())
+		}
+		if key, _ := kyber.GetKyberPreKey(ctx, 3); key == nil || key.Uploaded {
+			t.Fatalf("ADD batch with unknown outcome = %+v, want kept and not marked uploaded", key)
+		}
+	})
+}
+
+// If the uploaded keys cannot be marked, the migration flag stays off so the
+// next call uploads again, rather than a migrated device with no uploaded
+// last-resort key for retry receipts.
+func TestPQPreKeyMarkFailureLeavesMigrationOff(t *testing.T) {
+	ctx := context.Background()
+	cli, kyber := newPQUploadClient(t, PQSignalGates{KeysUpload: true, OneToOneMessages: true, BatchUploadSize: 2, MaxKeysOnServer: 2})
+	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node { return iqResult(node) })
+	kyber.markFail = errors.New("store unavailable")
+	if err := cli.EnsurePQPreKeys(ctx); err == nil {
+		t.Fatal("mark failure reported success")
+	}
+	if kyber.migrated {
+		t.Fatal("device marked migrated although its keys are not marked uploaded")
+	}
+	kyber.markFail = nil
+	if err := cli.EnsurePQPreKeys(ctx); err != nil || !kyber.migrated || len(sent.iqs()) != 2 {
+		t.Fatalf("retry: %v migrated=%v IQs=%d", err, kyber.migrated, len(sent.iqs()))
+	}
+	if _, ok := cli.latestKyberLastResortNode(ctx); !ok {
+		t.Fatal("retry receipt has no last-resort key after the retried upload")
+	}
+}
+
+// Like WAWebUploadPreKeysJob, a classic SET is not sent when the PQ migration
+// flag cannot be cleared first.
+func TestClassicPreKeyUploadStopsWhenPQResetFails(t *testing.T) {
+	ctx := context.Background()
+	cli, kyber := newPQUploadClient(t, PQSignalGates{KeysUpload: true})
+	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node { return iqResult(node) })
+	kyber.migrated = true
+	kyber.migratedFail = errors.New("store unavailable")
+	cli.uploadPreKeys(ctx, false)
+	if len(sent.iqs()) != 0 {
+		t.Fatalf("classic upload sent %d IQs after a failed PQ reset", len(sent.iqs()))
+	}
+}
+
+// EnsurePQPreKeys waits for a classic upload in progress, so it cannot mark
+// the migration complete for a classic SET that has not finished.
+func TestEnsurePQPreKeysWaitsForClassicUpload(t *testing.T) {
+	ctx := context.Background()
+	cli, kyber := newPQUploadClient(t, PQSignalGates{KeysUpload: true, BatchUploadSize: 2, MaxKeysOnServer: 2})
+	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node { return iqResult(node) })
+	cli.uploadPreKeysLock.Lock()
+	done := make(chan error, 1)
+	go func() { done <- cli.EnsurePQPreKeys(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("PQ upload ran during a classic upload: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if len(sent.iqs()) != 0 || kyber.migrated {
+		t.Fatal("PQ upload sent during a classic upload")
+	}
+	cli.uploadPreKeysLock.Unlock()
+	if err := <-done; err != nil || !kyber.migrated {
+		t.Fatalf("PQ upload after the classic one: %v migrated=%v", err, kyber.migrated)
 	}
 }
 

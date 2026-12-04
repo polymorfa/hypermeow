@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -252,6 +253,40 @@ func TestPreKeyDigestMismatchReuploads(t *testing.T) {
 				t.Fatalf("mismatch uploaded %d times, want 1", n)
 			}
 		})
+	}
+}
+
+// A recent upload and a full server count do not stop the repair upload: the
+// count says nothing about a digest mismatch.
+func TestPreKeyDigestMismatchUploadsDespiteRecentUpload(t *testing.T) {
+	ctx := context.Background()
+	cli, _, _ := newDigestClient(t, PQSignalGates{})
+	preKey, err := cli.Store.PreKeys.GenOnePreKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := testDigest{preKeyIDs: []uint32{preKey.KeyID}, hash: make([]byte, sha1.Size)}
+	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		if _, ok := node.GetOptionalChildByTag("digest"); ok {
+			return iqResult(node, d.node(cli))
+		}
+		if _, ok := node.GetOptionalChildByTag("count"); ok {
+			return iqResult(node, waBinary.Node{Tag: "count", Attrs: waBinary.Attrs{"value": strconv.Itoa(WantedPreKeyCount)}})
+		}
+		return iqResult(node)
+	})
+	cli.lastPreKeyUpload = time.Now()
+	if result, err := cli.ValidatePreKeyDigest(ctx); err != nil || result != PreKeyDigestHashMismatch {
+		t.Fatalf("result %q, err %v", result, err)
+	}
+	if n := uploadSETs(sent); n != 1 {
+		t.Fatalf("repair uploaded %d times, want 1", n)
+	}
+	// An ordinary replenish still backs off in the same state.
+	cli.lastPreKeyUpload = time.Now()
+	cli.uploadPreKeys(ctx, false)
+	if n := uploadSETs(sent); n != 1 {
+		t.Fatalf("ordinary upload ignored the recent-upload check: %d SETs", n)
 	}
 }
 

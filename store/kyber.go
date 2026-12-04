@@ -6,6 +6,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,6 +18,11 @@ import (
 // encodes the ID in 3 bytes and wraps its counter below 2^24-1
 // (WASignalPQTypes.PQ_PRE_KEY_NON_INCLUSIVE_UPPER_BORDER).
 const KyberPreKeyIDLimit = 1<<24 - 1
+
+// ErrKyberPreKeyIDInUse is returned by a KyberPreKeyStore asked to store a key
+// under an ID that still holds another key, which can happen after the ID
+// counter wraps. The existing key is kept.
+var ErrKyberPreKeyIDInUse = errors.New("kyber prekey ID is still in use")
 
 // KyberPreKey is a signed ML-KEM-1024 prekey owned by this device.
 type KyberPreKey struct {
@@ -59,8 +65,9 @@ type KyberPreKeyStore interface {
 	GetKyberPreKey(ctx context.Context, id uint32) (*KyberPreKey, error)
 	RemoveKyberPreKeys(ctx context.Context, ids []uint32) error
 	MarkKyberPreKeysUploaded(ctx context.Context, ids []uint32) error
-	// GetLatestKyberLastResortKey returns the uploaded last-resort key with the
-	// highest ID, or nil.
+	// GetLatestKyberLastResortKey returns the most recently created uploaded
+	// last-resort key, or nil. It orders by creation time, not ID, because IDs
+	// wrap at KyberPreKeyIDLimit.
 	GetLatestKyberLastResortKey(ctx context.Context) (*KyberPreKey, error)
 	GetPQMigrated(ctx context.Context) (bool, error)
 	SetPQMigrated(ctx context.Context, migrated bool) error
