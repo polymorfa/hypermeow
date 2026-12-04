@@ -29,6 +29,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
@@ -114,6 +115,10 @@ type fakeMMS struct {
 	respond func(req *mmsRequest) int
 	// hold blocks a request after it read the body, until the client goes away.
 	hold func(req *mmsRequest) bool
+	// onRequest sees each request once it is recorded, before its body is read.
+	onRequest func(req *mmsRequest)
+	// dialDelay delays the connection to the named host:port.
+	dialDelay func(addr string) time.Duration
 
 	mu         sync.Mutex
 	requests   []*mmsRequest
@@ -137,7 +142,14 @@ func (f *fakeMMS) httpClient() *http.Client {
 	addr := f.server.Listener.Addr().String()
 	var dialer net.Dialer
 	return &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		DialContext: func(ctx context.Context, network, hostAddr string) (net.Conn, error) {
+			if f.dialDelay != nil {
+				select {
+				case <-time.After(f.dialDelay(hostAddr)):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
 			return dialer.DialContext(ctx, network, addr)
 		},
 		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "example.com"},
@@ -161,6 +173,9 @@ func (f *fakeMMS) handle(w http.ResponseWriter, r *http.Request) {
 	req.Index = len(f.requests)
 	f.requests = append(f.requests, req)
 	f.mu.Unlock()
+	if f.onRequest != nil {
+		f.onRequest(req)
+	}
 
 	status := 0
 	if f.respond != nil {
@@ -559,40 +574,47 @@ func TestUploadStreamStatusRetries(t *testing.T) {
 }
 
 func TestUploadStreamChunkRetryMovesToFallbackHost(t *testing.T) {
-	mms := newFakeMMS(t)
-	const chunk = 64 * 1024
-	var failures atomic.Int32
-	mms.respond = func(req *mmsRequest) int {
-		if req.Kind == mmsChunk && req.ByteStart == chunk && failures.Add(1) <= 2 {
-			return http.StatusBadGateway
-		}
-		return 0
-	}
-	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a",
-		MediaConnHost{Hostname: "primary.test"},
-		MediaConnHost{Hostname: "fallback.test", Fallback: true},
-	)}}
-	cli := testUploadClient(mms.httpClient())
-	opts := fastOptions()
-	opts.ChunkSize = chunk
-	if _, err := cli.uploadStream(context.Background(), &patternSource{size: 3*chunk + 100, seed: 5}, MediaDocument, opts, conns.get); err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, req := range mms.snapshot() {
-		got = append(got, fmt.Sprintf("%s %s %d-%d %d", req.Kind, req.Host, req.ByteStart, req.ByteEnd, req.Status))
-	}
-	want := []string{
-		"chunk primary.test 0-65536 200",
-		"chunk primary.test 65536-131072 502",
-		"chunk primary.test 65536-131072 502",
-		"chunk fallback.test 65536-131072 200",
-		"chunk primary.test 131072-196608 200",
-		"chunk primary.test 196608-196730 200",
-		"finalize primary.test 0-0 200",
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	// Chunk attempts select hosts without the previous host, so the third attempt
+	// goes to the listed fallback even when the selected host names its own
+	// (WAWebMmsClientUploadStreamer.js:137-144).
+	for _, nested := range []string{"", "nested.test"} {
+		t.Run(fmt.Sprintf("nested=%q", nested), func(t *testing.T) {
+			mms := newFakeMMS(t)
+			const chunk = 64 * 1024
+			var failures atomic.Int32
+			mms.respond = func(req *mmsRequest) int {
+				if req.Kind == mmsChunk && req.ByteStart == chunk && failures.Add(1) <= 2 {
+					return http.StatusBadGateway
+				}
+				return 0
+			}
+			conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a",
+				MediaConnHost{Hostname: "primary.test", FallbackHostname: nested},
+				MediaConnHost{Hostname: "fallback.test", Fallback: true},
+			)}}
+			cli := testUploadClient(mms.httpClient())
+			opts := fastOptions()
+			opts.ChunkSize = chunk
+			if _, err := cli.uploadStream(context.Background(), &patternSource{size: 3*chunk + 100, seed: 5}, MediaDocument, opts, conns.get); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, req := range mms.snapshot() {
+				got = append(got, fmt.Sprintf("%s %s %d-%d %d", req.Kind, req.Host, req.ByteStart, req.ByteEnd, req.Status))
+			}
+			want := []string{
+				"chunk primary.test 0-65536 200",
+				"chunk primary.test 65536-131072 502",
+				"chunk primary.test 65536-131072 502",
+				"chunk fallback.test 65536-131072 200",
+				"chunk primary.test 131072-196608 200",
+				"chunk primary.test 196608-196730 200",
+				"finalize primary.test 0-0 200",
+			}
+			if strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
 	}
 }
 
@@ -621,17 +643,43 @@ func TestUploadStreamSingleRequestHostOrder(t *testing.T) {
 func TestUploadStreamHostPollSwitchesMidChunk(t *testing.T) {
 	mms := newFakeMMS(t)
 	mms.hold = func(req *mmsRequest) bool { return req.Host == "primary.test" && req.Kind == mmsChunk }
+	// The first chunk reaches primary.test only after several poll intervals.
+	mms.dialDelay = func(addr string) time.Duration {
+		if strings.HasPrefix(addr, "primary.test:") {
+			return 300 * time.Millisecond
+		}
+		return 0
+	}
+	firstChunk := make(chan struct{})
+	var firstChunkOnce sync.Once
+	mms.onRequest = func(req *mmsRequest) {
+		if req.Host == "primary.test" && req.Kind == mmsChunk {
+			firstChunkOnce.Do(func() { close(firstChunk) })
+		}
+	}
 	conns := &fakeMediaConns{conns: []*MediaConn{
 		mediaConnWith("auth-1", MediaConnHost{Hostname: "primary.test"}),
 		mediaConnWith("auth-2", MediaConnHost{Hostname: "primary2.test"}),
 	}}
+	// The poll's refresh waits until the host holds the first chunk, so the switch
+	// happens mid-chunk however long the connection takes.
+	getConn := func(ctx context.Context, force bool) (*MediaConn, error) {
+		if force {
+			select {
+			case <-firstChunk:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return conns.get(ctx, force)
+	}
 	cli := testUploadClient(mms.httpClient())
 	opts := fastOptions()
 	opts.ChunkSize = 16 * 1024 * 1024
 	opts.HostPollInterval = 100 * time.Millisecond
 	opts.MaxRetries = -1
 	src := &patternSource{size: streamUploadHostSwitchThreshold + 1024*1024, seed: 7}
-	if _, err := cli.uploadStream(context.Background(), src, MediaDocument, opts, conns.get); err != nil {
+	if _, err := cli.uploadStream(context.Background(), src, MediaDocument, opts, getConn); err != nil {
 		t.Fatal(err)
 	}
 	requests := mms.snapshot()
@@ -1093,4 +1141,646 @@ func TestParseMediaConnHosts(t *testing.T) {
 	if !second.Fallback || !second.SupportsUpload("video") {
 		t.Fatalf("second host %+v", second)
 	}
+}
+
+// blockingSource returns data. On the open numbered blockOnOpen (1-based), its
+// reader returns blockAfter bytes and then blocks in Read until it is closed,
+// like a pipe whose writer stopped.
+type blockingSource struct {
+	data        []byte
+	blockOnOpen int32
+	blockAfter  int
+
+	opens       atomic.Int32
+	blocked     chan struct{}
+	blockedOnce sync.Once
+
+	mu      sync.Mutex
+	readers []*blockingReader
+}
+
+func newBlockingSource(data []byte, blockOnOpen int32, blockAfter int) *blockingSource {
+	return &blockingSource{data: data, blockOnOpen: blockOnOpen, blockAfter: blockAfter, blocked: make(chan struct{})}
+}
+
+func (s *blockingSource) Size() int64 { return int64(len(s.data)) }
+
+func (s *blockingSource) Open(context.Context) (io.ReadCloser, error) {
+	r := &blockingReader{src: s, block: -1, closed: make(chan struct{})}
+	if s.opens.Add(1) == s.blockOnOpen {
+		r.block = s.blockAfter
+	}
+	s.mu.Lock()
+	s.readers = append(s.readers, r)
+	s.mu.Unlock()
+	return r, nil
+}
+
+// release unblocks every reader so a test that failed can unwind.
+func (s *blockingSource) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.readers {
+		r.closeOnce.Do(func() { close(r.closed) })
+	}
+}
+
+// blockingCloses is the number of Close calls on the reader that blocks.
+func (s *blockingSource) blockingCloses() int32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.readers {
+		if r.block >= 0 {
+			return r.closes.Load()
+		}
+	}
+	return -1
+}
+
+type blockingReader struct {
+	src       *blockingSource
+	pos       int
+	block     int
+	closed    chan struct{}
+	closeOnce sync.Once
+	closes    atomic.Int32
+}
+
+func (r *blockingReader) Read(p []byte) (int, error) {
+	end := len(r.src.data)
+	if r.block >= 0 {
+		if r.pos >= r.block {
+			r.src.blockedOnce.Do(func() { close(r.src.blocked) })
+			<-r.closed
+			return 0, io.ErrClosedPipe
+		}
+		end = min(end, r.block)
+	}
+	if r.pos >= end {
+		return 0, io.EOF
+	}
+	n := copy(p, r.src.data[r.pos:end])
+	r.pos += n
+	return n, nil
+}
+
+func (r *blockingReader) Close() error {
+	r.closes.Add(1)
+	r.closeOnce.Do(func() { close(r.closed) })
+	return nil
+}
+
+// finishWithin runs upload and fails the test when it does not return within d.
+// unblock releases whatever the upload waits on, so its goroutine can exit.
+func finishWithin(t *testing.T, d time.Duration, unblock func(), upload func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- upload() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(d):
+		unblock()
+		t.Fatalf("upload did not return within %s", d)
+		return nil
+	}
+}
+
+func TestUploadStreamClosesBlockedSource(t *testing.T) {
+	errStop := errors.New("caller stopped the upload")
+	plaintext := (&patternSource{size: 200 * 1024, seed: 30}).bytes(t)
+	cases := []struct {
+		name        string
+		mediaType   MediaType
+		blockOnOpen int32
+		blockAfter  int
+		stall       time.Duration
+		wantErr     error
+		wantChunks  int
+	}{
+		{name: "hash pass", mediaType: MediaImage, blockOnOpen: 1, blockAfter: 40 * 1024, wantErr: errStop},
+		{name: "single request", mediaType: MediaImage, blockOnOpen: 2, blockAfter: 40 * 1024, wantErr: errStop},
+		{name: "single request stall", mediaType: MediaImage, blockOnOpen: 2, blockAfter: 40 * 1024, stall: 100 * time.Millisecond, wantErr: ErrUploadStalled},
+		{name: "chunk fill", mediaType: MediaDocument, blockOnOpen: 2, blockAfter: 64*1024 + 100, wantErr: errStop, wantChunks: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mms := newFakeMMS(t)
+			conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+			cli := testUploadClient(mms.httpClient())
+			src := newBlockingSource(plaintext, tc.blockOnOpen, tc.blockAfter)
+			t.Cleanup(src.release)
+			opts := fastOptions()
+			opts.ChunkSize = 64 * 1024
+			opts.MaxRetries = -1
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			if tc.stall > 0 {
+				opts.StallTimeout = tc.stall
+			} else {
+				go func() {
+					<-src.blocked
+					cancel(errStop)
+				}()
+			}
+			err := finishWithin(t, 5*time.Second, src.release, func() error {
+				_, err := cli.uploadStream(ctx, src, tc.mediaType, opts, conns.get)
+				return err
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error %v, want %v", err, tc.wantErr)
+			}
+			if closes := src.blockingCloses(); closes != 1 {
+				t.Fatalf("blocked reader closed %d times, want 1", closes)
+			}
+			chunks := 0
+			for _, req := range mms.snapshot() {
+				if req.Kind == mmsFinalize || (req.Kind == mmsSingle && req.Complete) {
+					t.Fatalf("server received %+v", req)
+				}
+				if req.Kind == mmsChunk && req.Status == http.StatusOK {
+					chunks++
+				}
+			}
+			if chunks != tc.wantChunks {
+				t.Fatalf("%d chunks accepted, want %d", chunks, tc.wantChunks)
+			}
+		})
+	}
+}
+
+func TestUploadStreamChunkRetryAfterTimeoutResendsChunk(t *testing.T) {
+	const chunk = 64 * 1024
+	mms := newFakeMMS(t)
+	mms.keep = true
+	var held atomic.Int32
+	mms.hold = func(req *mmsRequest) bool {
+		return req.Kind == mmsChunk && req.ByteStart == chunk && held.Add(1) == 1
+	}
+	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+	cli := testUploadClient(mms.httpClient())
+	opts := fastOptions()
+	opts.ChunkSize = chunk
+	opts.RequestTimeout = 300 * time.Millisecond
+	src := &patternSource{size: 3*chunk + 3, seed: 31}
+	resp, err := cli.uploadStream(context.Background(), src, MediaDocument, opts, conns.get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.Load() < 2 {
+		t.Fatalf("second chunk sent %d times, want a retry", held.Load())
+	}
+	checkDecrypts(t, resp, MediaDocument, mms.received.Bytes(), src.bytes(t))
+}
+
+func TestUploadStreamResponseBodyErrors(t *testing.T) {
+	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+	cutOff := func() io.ReadCloser {
+		return io.NopCloser(io.MultiReader(strings.NewReader(`{"url":"https://h/x",`), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	}
+	malformed := func() io.ReadCloser { return io.NopCloser(strings.NewReader(`{"url":`)) }
+	cases := []struct {
+		name    string
+		chunked bool
+		first   func() io.ReadCloser
+		calls   int32
+		wantErr bool
+	}{
+		{name: "single read error is retried", first: cutOff, calls: 2},
+		{name: "finalize read error is retried", chunked: true, first: cutOff, calls: 2},
+		{name: "single malformed JSON is final", first: malformed, calls: 1, wantErr: true},
+		{name: "finalize malformed JSON is final", chunked: true, first: malformed, calls: 1, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			cli := testUploadClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				query := r.URL.Query()
+				if query.Get("stream") == "1" && !query.Has("final_hash") {
+					return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+				}
+				if calls.Add(1) == 1 {
+					return &http.Response{StatusCode: http.StatusOK, Body: tc.first(), Request: r}, nil
+				}
+				return okResponse(r), nil
+			})})
+			opts := fastOptions()
+			mediaType := MediaImage
+			if tc.chunked {
+				mediaType = MediaDocument
+				opts.ChunkSize = 64 * 1024
+			}
+			resp, err := cli.uploadStream(context.Background(), &patternSource{size: 100 * 1024, seed: 32}, mediaType, opts, conns.get)
+			if calls.Load() != tc.calls {
+				t.Fatalf("%d response attempts, want %d (error %v)", calls.Load(), tc.calls, err)
+			}
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("error %v, want error %v", err, tc.wantErr)
+			}
+			if err == nil && resp.DirectPath != "/v/x" {
+				t.Fatalf("response %+v", resp)
+			}
+		})
+	}
+}
+
+// bigResponseBody is a 200 body that opens a JSON string and keeps it going
+// for size bytes. read counts the bytes the client took.
+type bigResponseBody struct {
+	size int64
+	read atomic.Int64
+}
+
+func (b *bigResponseBody) Read(p []byte) (int, error) {
+	const prefix = `{"url":"`
+	pos := b.read.Load()
+	if pos >= b.size {
+		return 0, io.EOF
+	}
+	n := int(min(int64(len(p)), b.size-pos))
+	for i := range n {
+		if at := pos + int64(i); at < int64(len(prefix)) {
+			p[i] = prefix[at]
+		} else {
+			p[i] = 'a'
+		}
+	}
+	b.read.Add(int64(n))
+	return n, nil
+}
+
+func (b *bigResponseBody) Close() error { return nil }
+
+func TestUploadResponseSizeLimit(t *testing.T) {
+	const bodySize = 16 * 1024 * 1024
+	// The client reads at most the limit plus one byte, and drainAndClose at most 64 KiB more.
+	const maxRead = 2*maxUploadResponseSize + 1
+	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+	padded := func(size int) string {
+		body := `{"url":"https://h/x","direct_path":"/v/x"}`
+		return body + strings.Repeat(" ", size-len(body))
+	}
+	cases := []struct {
+		name    string
+		chunked bool
+		legacy  bool
+		body    func() (io.ReadCloser, *bigResponseBody)
+		wantErr bool
+	}{
+		{name: "single over the limit", body: func() (io.ReadCloser, *bigResponseBody) {
+			b := &bigResponseBody{size: bodySize}
+			return b, b
+		}, wantErr: true},
+		{name: "finalize over the limit", chunked: true, body: func() (io.ReadCloser, *bigResponseBody) {
+			b := &bigResponseBody{size: bodySize}
+			return b, b
+		}, wantErr: true},
+		{name: "Upload over the limit", legacy: true, body: func() (io.ReadCloser, *bigResponseBody) {
+			b := &bigResponseBody{size: bodySize}
+			return b, b
+		}, wantErr: true},
+		{name: "single at the limit", body: func() (io.ReadCloser, *bigResponseBody) {
+			return io.NopCloser(strings.NewReader(padded(maxUploadResponseSize))), nil
+		}},
+		{name: "single one byte over the limit", body: func() (io.ReadCloser, *bigResponseBody) {
+			return io.NopCloser(strings.NewReader(padded(maxUploadResponseSize + 1))), nil
+		}, wantErr: true},
+		{name: "Upload normal response", legacy: true, body: func() (io.ReadCloser, *bigResponseBody) {
+			return io.NopCloser(strings.NewReader(`{"url":"https://h/x","direct_path":"/v/x"}`)), nil
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			var big *bigResponseBody
+			cli := testUploadClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				query := r.URL.Query()
+				if query.Get("stream") == "1" && !query.Has("final_hash") {
+					return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+				}
+				calls.Add(1)
+				var body io.ReadCloser
+				body, big = tc.body()
+				return &http.Response{StatusCode: http.StatusOK, Body: body, Request: r}, nil
+			})})
+			var resp UploadResponse
+			var err error
+			if tc.legacy {
+				cli.mediaConnCache = mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})
+				resp, err = cli.Upload(context.Background(), []byte("hello"), MediaImage)
+			} else {
+				opts := fastOptions()
+				mediaType := MediaImage
+				if tc.chunked {
+					mediaType = MediaDocument
+					opts.ChunkSize = 64 * 1024
+				}
+				resp, err = cli.uploadStream(context.Background(), &patternSource{size: 100 * 1024, seed: 33}, mediaType, opts, conns.get)
+			}
+			if !tc.wantErr {
+				if err != nil || resp.DirectPath != "/v/x" {
+					t.Fatalf("response %+v, error %v", resp, err)
+				}
+				return
+			}
+			if !errors.Is(err, errUploadResponseTooLarge) {
+				t.Fatalf("error %v, want errUploadResponseTooLarge", err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("%d response attempts, want 1", calls.Load())
+			}
+			if big != nil && big.read.Load() > maxRead {
+				t.Fatalf("client read %d response bytes, more than %d", big.read.Load(), maxRead)
+			}
+		})
+	}
+}
+
+// openTimeoutSource blocks in its second Open until the context ends.
+type openTimeoutSource struct {
+	*patternSource
+	blockOpen int32
+	err       error
+}
+
+func (s openTimeoutSource) Open(ctx context.Context) (io.ReadCloser, error) {
+	if s.opens.Load()+1 == s.blockOpen {
+		s.opens.Add(1)
+		if s.err != nil {
+			return nil, s.err
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.patternSource.Open(ctx)
+}
+
+func TestUploadStreamOpenErrors(t *testing.T) {
+	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+	errOpen := errors.New("source is gone")
+	cases := []struct {
+		name    string
+		err     error
+		opens   int32
+		calls   int32
+		wantErr error
+	}{
+		{name: "request timeout in Open is retried", opens: 3, calls: 1},
+		{name: "source error in Open is final", err: errOpen, opens: 2, wantErr: errOpen},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			cli := testUploadClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				return okResponse(r), nil
+			})})
+			opts := fastOptions()
+			opts.RequestTimeout = 50 * time.Millisecond
+			src := openTimeoutSource{patternSource: &patternSource{size: 1024, seed: 34}, blockOpen: 2, err: tc.err}
+			_, err := cli.uploadStream(context.Background(), src, MediaImage, opts, conns.get)
+			if tc.wantErr == nil && err != nil {
+				t.Fatal(err)
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error %v, want %v", err, tc.wantErr)
+			}
+			if src.opens.Load() != tc.opens || calls.Load() != tc.calls {
+				t.Fatalf("%d opens and %d requests, want %d and %d", src.opens.Load(), calls.Load(), tc.opens, tc.calls)
+			}
+		})
+	}
+}
+
+func TestUploadStreamHostPollDoesNotHoldAttempt(t *testing.T) {
+	for _, lateResult := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late result during response=%v", lateResult), func(t *testing.T) {
+			primary := mediaConnWith("auth-1", MediaConnHost{Hostname: "primary.test"})
+			switched := mediaConnWith("auth-2", MediaConnHost{Hostname: "primary2.test"})
+			pollStarted, pollReturned, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var startOnce, releaseOnce, returnedOnce sync.Once
+			releasePoll := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(releasePoll)
+			// A forced refresh waits for release and ignores its context, as a wait
+			// for mediaConnLock in refreshMediaConn does.
+			get := func(_ context.Context, force bool) (*MediaConn, error) {
+				if !force {
+					return primary, nil
+				}
+				startOnce.Do(func() { close(pollStarted) })
+				<-release
+				defer returnedOnce.Do(func() { close(pollReturned) })
+				return switched, nil
+			}
+			var calls atomic.Int32
+			var hosts sync.Map
+			cli := testUploadClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				hosts.Store(r.URL.Host, true)
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-pollStarted
+				if !lateResult {
+					return okResponse(r), nil
+				}
+				// Deliver the poll result while the client reads the response.
+				body := readerFunc(func(p []byte) (int, error) {
+					releasePoll()
+					<-pollReturned
+					time.Sleep(50 * time.Millisecond)
+					if err := r.Context().Err(); err != nil {
+						return 0, err
+					}
+					return copy(p, `{"url":"https://h/x","direct_path":"/v/x"}`), io.EOF
+				})
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
+			})})
+			opts := fastOptions()
+			opts.ChunkSize = 2 * streamUploadHostSwitchThreshold
+			opts.HostPollInterval = time.Millisecond
+			src := &patternSource{size: streamUploadHostSwitchThreshold + 1024, seed: 35}
+			err := finishWithin(t, 5*time.Second, releasePoll, func() error {
+				_, err := cli.uploadStream(context.Background(), src, MediaDocument, opts, get)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			releasePoll()
+			time.Sleep(50 * time.Millisecond)
+			if calls.Load() != 1 {
+				t.Fatalf("%d requests, want 1", calls.Load())
+			}
+			if _, ok := hosts.Load("primary2.test"); ok {
+				t.Fatal("a late poll result restarted the request")
+			}
+		})
+	}
+}
+
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestUploadStreamEarlyOKNeedsWholeBody(t *testing.T) {
+	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+	plaintext := (&patternSource{size: 300*1024 + 3, seed: 36}).bytes(t)
+	encrypted := encryptForTest(t, plaintext, MediaDocument)
+	wrong := sha256.Sum256([]byte("other"))
+	readPrefix := func(r *http.Request) (*http.Response, error) {
+		_, _ = io.CopyN(io.Discard, r.Body, 1024)
+		return okResponse(r), nil
+	}
+	readAll := func(r *http.Request) (*http.Response, error) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		return okResponse(r), nil
+	}
+	cases := []struct {
+		name      string
+		encrypted bool
+		src       UploadSource
+		respond   func(*http.Request) (*http.Response, error)
+		wantErr   error
+	}{
+		{name: "encrypted with a wrong hash, answered early", encrypted: true, src: bytesSource(encrypted), respond: readPrefix},
+		{name: "source changed before the second pass, answered early", src: &patternSource{size: 300 * 1024, seed: 37, changeOnOpen: 2}, respond: readPrefix},
+		{name: "encrypted with a wrong hash, answered after the error", encrypted: true, src: bytesSource(encrypted), respond: readAll, wantErr: ErrMediaHashMismatch},
+		{name: "source changed, answered after the error", src: &patternSource{size: 300 * 1024, seed: 37, changeOnOpen: 2}, respond: readAll, wantErr: ErrUploadSourceChanged},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			cli := testUploadClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return tc.respond(r)
+			})})
+			var err error
+			if tc.encrypted {
+				_, err = cli.uploadEncryptedStream(context.Background(), tc.src, MediaDocument, wrong[:], fastOptions(), conns.get)
+			} else {
+				_, err = cli.uploadStream(context.Background(), tc.src, MediaImage, fastOptions(), conns.get)
+			}
+			if err == nil {
+				t.Fatal("accepted a 200 before the whole body was checked")
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error %v, want %v", err, tc.wantErr)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("%d requests, want 1", calls.Load())
+			}
+		})
+	}
+}
+
+type readCloser struct {
+	io.Reader
+	close func() error
+}
+
+func (r readCloser) Close() error { return r.close() }
+
+// closeErrorSource returns err from Close on the reader of open onOpen.
+type closeErrorSource struct {
+	*patternSource
+	onOpen int32
+	err    error
+}
+
+func (s closeErrorSource) Open(ctx context.Context) (io.ReadCloser, error) {
+	reader, err := s.patternSource.Open(ctx)
+	if err != nil || s.opens.Load() != s.onOpen {
+		return reader, err
+	}
+	return readCloser{Reader: reader, close: func() error { return s.err }}, nil
+}
+
+func TestUploadStreamReturnsSourceCloseError(t *testing.T) {
+	errClose := errors.New("close failed")
+	for _, chunked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("chunked=%v", chunked), func(t *testing.T) {
+			mms := newFakeMMS(t)
+			conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+			cli := testUploadClient(mms.httpClient())
+			opts := fastOptions()
+			mediaType := MediaImage
+			if chunked {
+				mediaType = MediaDocument
+				opts.ChunkSize = 64 * 1024
+			}
+			src := closeErrorSource{patternSource: &patternSource{size: 200 * 1024, seed: 38}, onOpen: 2, err: errClose}
+			if _, err := cli.uploadStream(context.Background(), src, mediaType, opts, conns.get); !errors.Is(err, errClose) {
+				t.Fatalf("error %v, want the close error", err)
+			}
+		})
+	}
+}
+
+// errAtSource returns its data, with a non-EOF error on the read that ends at
+// errAt. Later reads continue normally.
+type errAtSource struct {
+	data  []byte
+	errAt int
+	err   error
+}
+
+func (s *errAtSource) Size() int64 { return int64(len(s.data)) }
+
+func (s *errAtSource) Open(context.Context) (io.ReadCloser, error) {
+	return io.NopCloser(&errAtReader{src: s}), nil
+}
+
+type errAtReader struct {
+	src    *errAtSource
+	pos    int
+	failed bool
+}
+
+func (r *errAtReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.src.data) {
+		return 0, io.EOF
+	}
+	end := len(r.src.data)
+	if !r.failed && r.pos < r.src.errAt {
+		end = r.src.errAt
+	}
+	n := copy(p, r.src.data[r.pos:end])
+	r.pos += n
+	if !r.failed && r.pos == r.src.errAt {
+		r.failed = true
+		return n, r.src.err
+	}
+	return n, nil
+}
+
+func TestUploadStreamKeepsErrorWithFinalBytes(t *testing.T) {
+	errSource := errors.New("source failed with its last bytes")
+	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+	t.Run("plaintext", func(t *testing.T) {
+		mms := newFakeMMS(t)
+		cli := testUploadClient(mms.httpClient())
+		data := (&patternSource{size: 2 * mediaEncryptBufferSize, seed: 39}).bytes(t)
+		src := &errAtSource{data: data, errAt: len(data), err: errSource}
+		if _, err := cli.uploadStream(context.Background(), src, MediaImage, fastOptions(), conns.get); !errors.Is(err, errSource) {
+			t.Fatalf("error %v, want the source error", err)
+		}
+	})
+	t.Run("encrypted at a chunk boundary", func(t *testing.T) {
+		mms := newFakeMMS(t)
+		cli := testUploadClient(mms.httpClient())
+		encrypted := encryptForTest(t, (&patternSource{size: 300 * 1024, seed: 40}).bytes(t), MediaDocument)
+		sum := sha256.Sum256(encrypted)
+		opts := fastOptions()
+		opts.ChunkSize = 100 * 1024
+		src := &errAtSource{data: encrypted, errAt: int(opts.ChunkSize), err: errSource}
+		if _, err := cli.uploadEncryptedStream(context.Background(), src, MediaDocument, sum[:], opts, conns.get); !errors.Is(err, errSource) {
+			t.Fatalf("error %v, want the source error", err)
+		}
+		for _, req := range mms.snapshot() {
+			if req.Kind == mmsFinalize {
+				t.Fatal("finalized after a source error")
+			}
+		}
+	})
 }

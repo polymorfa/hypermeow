@@ -14,7 +14,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -107,7 +106,9 @@ func (e *MediaUploadHTTPError) Is(target error) bool {
 // UploadSource yields the same bytes on every Open, starting at byte 0.
 //
 // The context passed to Open is canceled when the request that reads it ends.
-// Close may be called while a Read is blocked, to abort it.
+// The upload closes each reader once. It closes a reader when the upload's
+// context is canceled or a request ends early, so Close may be called while a
+// Read is blocked, to abort it.
 type UploadSource interface {
 	Open(ctx context.Context) (io.ReadCloser, error)
 	// Size is the exact length in bytes.
@@ -177,6 +178,10 @@ var mmsTypePattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 // Documents whose encrypted length is above ChunkSize use WhatsApp Web's chunked
 // form: one request per byte range, then a finalize request. Everything else is
 // one request. Errors from src are returned without a retry.
+//
+// On js/wasm, Go's Fetch transport reads each request body into memory before
+// it sends it. There a single request holds the whole encrypted file, and only
+// the chunked form bounds memory.
 func (cli *Client) UploadStream(ctx context.Context, src UploadSource, mediaType MediaType, opts StreamUploadOptions) (UploadResponse, error) {
 	if cli == nil {
 		return UploadResponse{}, ErrClientIsNil
@@ -189,7 +194,8 @@ func (cli *Client) UploadStream(ctx context.Context, src UploadSource, mediaType
 // response has no media key, plaintext hash or plaintext length.
 //
 // Each attempt reads src once and checks the hash before the last bytes are sent;
-// a mismatch returns ErrMediaHashMismatch.
+// a mismatch returns ErrMediaHashMismatch. The js/wasm note on UploadStream
+// applies here too.
 func (cli *Client) UploadEncryptedStream(ctx context.Context, src UploadSource, mediaType MediaType, fileEncSHA256 []byte, opts StreamUploadOptions) (UploadResponse, error) {
 	if cli == nil {
 		return UploadResponse{}, ErrClientIsNil
@@ -253,13 +259,16 @@ func (cli *Client) uploadStream(ctx context.Context, src UploadSource, mediaType
 	if err != nil {
 		return resp, err
 	}
+	finishPass1 := closeOnCancel(ctx, pass1)
 	if mediaType == MediaVideo {
 		resp.StreamingSidecar, err = sidecarFromStream(iv, macKey, pass1)
 	} else {
 		_, err = io.Copy(io.Discard, pass1)
 	}
-	closeErr := pass1.Close()
-	if err != nil {
+	closeErr := finishPass1()
+	if ctx.Err() != nil {
+		return resp, context.Cause(ctx)
+	} else if err != nil {
 		return resp, fmt.Errorf("failed to hash upload source: %w", err)
 	} else if closeErr != nil {
 		return resp, fmt.Errorf("failed to close upload source: %w", closeErr)
@@ -392,13 +401,21 @@ func (su *streamUploader) uploadChunked(ctx context.Context, openBody openBodyFu
 	if err != nil {
 		return err
 	}
-	closeBody := sync.OnceValue(body.Close)
-	defer closeBody()
+	// No request reads the source while a chunk is filled, so only ctx can
+	// unblock that read.
+	finishBody := closeOnCancel(ctx, body)
+	defer finishBody()
+	readError := func(err error) error {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return uploadSourceReadError(err)
+	}
 	chunk := make([]byte, min(su.opts.ChunkSize, su.encLen))
 	for start := int64(0); start < su.encLen; {
 		length := min(su.opts.ChunkSize, su.encLen-start)
-		if _, err = io.ReadFull(body, chunk[:length]); err != nil {
-			return uploadSourceReadError(err)
+		if n, err := readFull(body, chunk[:length]); int64(n) < length || (err != nil && !errors.Is(err, io.EOF)) {
+			return readError(err)
 		}
 		data := chunk[:length]
 		_, err = su.send(ctx, uploadRequest{
@@ -419,13 +436,14 @@ func (su *streamUploader) uploadChunked(ctx context.Context, openBody openBodyFu
 		start += length
 	}
 	var extra [1]byte
-	if n, readErr := body.Read(extra[:]); n > 0 || (readErr != nil && !errors.Is(readErr, io.EOF)) {
-		if n > 0 {
-			return fmt.Errorf("%w: more bytes than its size", ErrUploadSourceChanged)
-		}
-		return uploadSourceReadError(readErr)
+	if n, extraErr := body.Read(extra[:]); n > 0 {
+		return fmt.Errorf("%w: more bytes than its size", ErrUploadSourceChanged)
+	} else if extraErr != nil && !errors.Is(extraErr, io.EOF) {
+		return readError(extraErr)
 	}
-	if err = closeBody(); err != nil {
+	if err = finishBody(); ctx.Err() != nil {
+		return context.Cause(ctx)
+	} else if err != nil {
 		return fmt.Errorf("failed to close upload source: %w", err)
 	}
 	result, err := su.send(ctx, uploadRequest{kind: requestFinalize, finalHash: su.encHash})
@@ -434,6 +452,33 @@ func (su *streamUploader) uploadChunked(ctx context.Context, openBody openBodyFu
 	}
 	result.copyTo(resp)
 	return nil
+}
+
+// closeOnCancel closes r when ctx is canceled, so a Read blocked on the source
+// returns. The returned finish stops that and closes r once. It returns the
+// error from Close, or nil when ctx closed r; callers check ctx for that case.
+func closeOnCancel(ctx context.Context, r io.Closer) (finish func() error) {
+	closeOnce := sync.OnceValue(r.Close)
+	stop := context.AfterFunc(ctx, func() { _ = closeOnce() })
+	return func() error {
+		if !stop() {
+			_ = closeOnce()
+			return nil
+		}
+		return closeOnce()
+	}
+}
+
+// readFull reads into buf until it is full or r returns an error. Unlike
+// io.ReadFull it keeps an error that arrives with the bytes that fill buf, and
+// it reports a short read as the reader's own io.EOF.
+func readFull(r io.Reader, buf []byte) (n int, err error) {
+	for n < len(buf) && err == nil {
+		var nn int
+		nn, err = r.Read(buf[n:])
+		n += nn
+	}
+	return n, err
 }
 
 func uploadSourceReadError(err error) error {
@@ -550,10 +595,14 @@ func (su *streamUploader) attempt(ctx context.Context, req uploadRequest, failCo
 		return nil, retryable(ErrNoUploadHost)
 	}
 	var host *uploadHost
-	if req.kind == requestFinalize {
+	switch req.kind {
+	case requestFinalize:
 		// Finalize always uses the selected host (WAWebMmsClientUploadStreamer.js:199-212).
 		host = selected
-	} else {
+	case requestChunk:
+		// The chunk streamer passes no previous host (WAWebMmsClientUploadStreamer.js:137-144).
+		host = selectAttemptHost(selected, fallback, nil, failCount)
+	default:
 		host = selectAttemptHost(selected, fallback, *lastHost, failCount)
 	}
 	*lastHost = host
@@ -604,7 +653,7 @@ func (su *streamUploader) roundTrip(ctx context.Context, req uploadRequest, auth
 		// Cancel first so a source read that honors the context returns, then close.
 		cancel(nil)
 		if body != nil {
-			body.close()
+			_ = body.close()
 		}
 	}()
 	if su.opts.RequestTimeout > 0 {
@@ -614,13 +663,24 @@ func (su *streamUploader) roundTrip(ctx context.Context, req uploadRequest, auth
 	}
 
 	var httpBody io.Reader
+	var stopClose func() bool
 	if req.openBody != nil {
 		source, err := req.openBody(reqCtx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil, final(context.Cause(ctx))
+			} else if cause := context.Cause(reqCtx); cause != nil {
+				// The request timeout fired while the source was opening.
+				return nil, nil, retryable(cause)
+			}
 			return nil, nil, final(err)
 		}
 		body = newUploadBody(source, req.replayable, req.length, req.progressAdd, su.encLen, su.opts.Progress)
 		httpBody = body
+		// The HTTP/1 transport waits for its body writer before Do returns, and the
+		// writer may be blocked in a source Read that only Close ends. So close the
+		// source as soon as the request ends early.
+		stopClose = context.AfterFunc(reqCtx, func() { _ = body.close() })
 	}
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, uploadURL, httpBody)
 	if err != nil {
@@ -641,67 +701,115 @@ func (su *streamUploader) roundTrip(ctx context.Context, req uploadRequest, auth
 	httpReq.Header.Set("Origin", socket.Origin)
 	httpReq.Header.Set("Referer", socket.Origin+"/")
 
+	// The poll can outlive the request while it waits for the media connection
+	// lock, so Do does not wait for it. Once Do has returned, its result is dropped.
+	var switchMu sync.Mutex
+	requestDone := false
+	switchHost := func(next hostSwitch) {
+		switchMu.Lock()
+		defer switchMu.Unlock()
+		if !requestDone {
+			cancel(hostSwitchCause{next})
+		}
+	}
 	watchCtx, stopWatch := context.WithCancel(reqCtx)
-	var watchers sync.WaitGroup
+	var stallWatcher sync.WaitGroup
 	if body != nil && su.opts.StallTimeout > 0 {
-		watchers.Add(1)
+		stallWatcher.Add(1)
 		go func() {
-			defer watchers.Done()
+			defer stallWatcher.Done()
 			body.watchStall(watchCtx, su.opts.StallTimeout, cancel)
 		}()
 	}
 	if req.kind != requestFinalize && su.pollsHosts() {
-		watchers.Add(1)
-		go func() {
-			defer watchers.Done()
-			su.pollHosts(watchCtx, host, selected, fallback, req.remaining, cancel)
-		}()
+		go su.pollHosts(watchCtx, host, selected, fallback, req.remaining, switchHost)
 	}
 	httpResp, err := su.cli.mediaHTTP.Do(httpReq)
+	switchMu.Lock()
+	requestDone = true
+	switchMu.Unlock()
 	stopWatch()
-	watchers.Wait()
+	stallWatcher.Wait()
 	if err != nil {
-		cause := context.Cause(reqCtx)
-		var switchCause hostSwitchCause
-		switch {
-		case errors.As(cause, &switchCause):
-			return nil, &switchCause.hostSwitch, nil
-		case ctx.Err() != nil:
-			return nil, nil, final(context.Cause(ctx))
-		case cause != nil:
-			// A stall or timeout; the source may also have failed because of it.
-			return nil, nil, retryable(cause)
-		case body != nil && body.sourceErr() != nil:
+		if switched, endErr := requestEnded(ctx, reqCtx); switched != nil || endErr != nil {
+			return nil, switched, endErr
+		} else if body != nil && body.sourceErr() != nil {
 			return nil, nil, final(uploadSourceReadError(body.sourceErr()))
-		default:
-			// The URL carries the media auth token, so keep it out of the error.
-			var urlErr *url.Error
-			if errors.As(err, &urlErr) {
-				err = urlErr.Err
-			}
-			return nil, nil, retryable(fmt.Errorf("failed to execute request to %s: %w", host.hostname, err))
 		}
+		return nil, nil, retryable(fmt.Errorf("failed to execute request to %s: %w", host.hostname, withoutURL(err)))
 	}
 	defer drainAndClose(httpResp.Body)
 	if httpResp.StatusCode != http.StatusOK {
 		return nil, nil, su.classifyStatus(httpResp.StatusCode, req.kind == requestFinalize)
 	}
+	// The source checks run before the last bytes of a body are returned. A 200
+	// that arrives before then has bypassed them.
+	if req.kind == requestSingle {
+		if sent := body.read.Load(); sent < req.length {
+			if srcErr := body.sourceErr(); srcErr != nil {
+				return nil, nil, final(uploadSourceReadError(srcErr))
+			}
+			return nil, nil, final(fmt.Errorf("upload host answered after %d of %d bytes", sent, req.length))
+		}
+	}
 	if req.kind == requestChunk {
 		return &uploadResult{}, nil, nil
 	}
 	var result uploadResult
-	if err = json.NewDecoder(httpResp.Body).Decode(&result); err != nil {
-		if cause := context.Cause(reqCtx); cause != nil && ctx.Err() == nil {
-			return nil, nil, retryable(fmt.Errorf("failed to read upload response: %w", cause))
+	if err = decodeUploadResponse(httpResp.Body, &result); err != nil {
+		var readErr *uploadResponseReadError
+		if !errors.As(err, &readErr) {
+			// Too large or malformed: the host sent a complete answer.
+			return nil, nil, final(err)
+		} else if switched, endErr := requestEnded(ctx, reqCtx); switched != nil || endErr != nil {
+			return nil, switched, endErr
 		}
-		return nil, nil, final(fmt.Errorf("failed to parse upload response: %w", err))
+		// WhatsApp Web's fetch resolves only once the whole response has arrived
+		// and reports an earlier failure as a network error, which it retries on
+		// finalize too (WAWebHttpExtendedFetch.js:27-31,57-77,
+		// WAWebMmsClientIsErrorRetryable.js:10, WAWebMmsClientUploadStreamer.js:244-246).
+		return nil, nil, retryable(fmt.Errorf("failed to read upload response from %s: %w", host.hostname, withoutURL(readErr.err)))
 	}
 	// WhatsApp Web requires both fields (WAWebMmsClientMmsUploadStream.js:70-71,
 	// WAWebMmsClientMmsUpload.js:14-15).
 	if result.DirectPath == "" || result.URL == "" {
 		return nil, nil, final(errors.New("upload response is missing url or direct_path"))
 	}
+	// Report a source Close error, unless a late cancellation already closed it.
+	if req.kind == requestSingle && stopClose() {
+		if err = body.close(); err != nil {
+			return nil, nil, final(fmt.Errorf("failed to close upload source: %w", err))
+		}
+	}
 	return &result, nil, nil
+}
+
+// requestEnded reports why a request's context ended: a host switch from
+// polling, the caller's cancellation (final), or a stall or timeout
+// (retryable). It returns nil, nil while the context is live.
+func requestEnded(ctx, reqCtx context.Context) (*hostSwitch, error) {
+	cause := context.Cause(reqCtx)
+	var switchCause hostSwitchCause
+	switch {
+	case ctx.Err() != nil:
+		return nil, final(context.Cause(ctx))
+	case errors.As(cause, &switchCause):
+		return &switchCause.hostSwitch, nil
+	case cause != nil:
+		// The source may also have failed because of it.
+		return nil, retryable(cause)
+	}
+	return nil, nil
+}
+
+// withoutURL drops the request URL from a transport error, because the URL
+// carries the media auth token.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // classifyStatus follows isErrorRetryable (WAWebMmsClientIsErrorRetryable.js:9-11):
@@ -724,8 +832,9 @@ func (su *streamUploader) classifyStatus(status int, finalize bool) error {
 
 // pollHosts follows pollMediaHosts (WAWebMmsClientPollMediaHosts.js:19-37): every
 // interval it fetches a new media connection and restarts the request when
-// maybeSwitchHost picks another host.
-func (su *streamUploader) pollHosts(ctx context.Context, current, selected, fallback *uploadHost, remaining int64, cancel context.CancelCauseFunc) {
+// maybeSwitchHost picks another host. It may still be waiting for the media
+// connection after the request ended; switchHost drops a result then.
+func (su *streamUploader) pollHosts(ctx context.Context, current, selected, fallback *uploadHost, remaining int64, switchHost func(hostSwitch)) {
 	timer := time.NewTimer(su.opts.HostPollInterval)
 	defer timer.Stop()
 	for {
@@ -735,16 +844,19 @@ func (su *streamUploader) pollHosts(ctx context.Context, current, selected, fall
 		case <-timer.C:
 		}
 		mc, err := su.mediaConn(ctx, true)
+		if ctx.Err() != nil {
+			return
+		}
 		if err == nil {
 			newSelected, newFallback := uploadHostsFor(mc, su.mmsType)
 			if newSelected != nil {
 				if next, changed := maybeSwitchHost(current, selected, fallback, newSelected, newFallback, remaining); changed {
-					cancel(hostSwitchCause{hostSwitch{host: next, selected: newSelected, fallback: newFallback, auth: mc.Auth}})
+					switchHost(hostSwitch{host: next, selected: newSelected, fallback: newFallback, auth: mc.Auth})
 					return
 				}
 				selected, fallback = newSelected, newFallback
 			}
-		} else if ctx.Err() == nil {
+		} else {
 			su.debugf("Failed to poll media hosts during upload: %v", err)
 		}
 		timer.Reset(su.opts.HostPollInterval)
@@ -906,12 +1018,16 @@ func NewUploadMediaID() uint64 {
 // reading once the request is over. The HTTP transport may still read a body
 // after Do returns. A chunk body (guarded) is read under a lock, so close waits
 // for any read before the chunk buffer is reused. A streamed body is not locked,
-// so close can abort a read that is blocked on the source.
+// so close can abort a read that is blocked on the source. Each attempt has its
+// own body, so closing one never affects the replay of a chunk by a later attempt.
 type uploadBody struct {
 	readMu sync.Mutex
 	guard  bool
 	src    io.ReadCloser
 	closed atomic.Bool
+
+	closeOnce sync.Once
+	closeErr  error
 
 	length       int64
 	read         atomic.Int64
@@ -966,14 +1082,18 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 // Close is a no-op so the transport cannot close the source; see close.
 func (b *uploadBody) Close() error { return nil }
 
-func (b *uploadBody) close() {
+// close closes the source once, from any goroutine, and returns the result of
+// that Close.
+func (b *uploadBody) close() error {
 	if b.guard {
 		b.readMu.Lock()
 		defer b.readMu.Unlock()
 	}
-	if !b.closed.Swap(true) {
-		_ = b.src.Close()
-	}
+	b.closeOnce.Do(func() {
+		b.closed.Store(true)
+		b.closeErr = b.src.Close()
+	})
+	return b.closeErr
 }
 
 // reset swaps in a new source when the transport replays a guarded body.
@@ -1058,7 +1178,7 @@ func (r *mediaEncryptReader) Read(p []byte) (int, error) {
 
 func (r *mediaEncryptReader) fill() {
 	data := r.buf[:mediaEncryptBufferSize]
-	n, err := io.ReadFull(r.src, data)
+	n, err := readFull(r.src, data)
 	r.read += int64(n)
 	r.plainHash.Write(data[:n])
 	if r.read > r.expected {
@@ -1070,11 +1190,11 @@ func (r *mediaEncryptReader) fill() {
 		r.cbc.CryptBlocks(data, data)
 		r.emit(data)
 		return
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-	default:
+	case !errors.Is(err, io.EOF):
 		r.err = err
 		return
 	}
+	// The source ended, possibly with a full buffer; r.buf has room for the padding.
 	if r.read != r.expected {
 		r.err = fmt.Errorf("%w: %d bytes instead of %d", ErrUploadSourceChanged, r.read, r.expected)
 		return
