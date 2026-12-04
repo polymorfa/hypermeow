@@ -28,3 +28,5 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
+
+replace go.mau.fi/libsignal => github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20261204132109-269272c7c41d
