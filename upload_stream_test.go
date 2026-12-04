@@ -1784,3 +1784,87 @@ func TestUploadStreamKeepsErrorWithFinalBytes(t *testing.T) {
 		}
 	})
 }
+
+func TestDecodeUploadResponse(t *testing.T) {
+	errRead := errors.New("connection reset")
+	valid := `{"url":"https://h/x","direct_path":"/v/x"}`
+	// withError returns the last bytes of s and errRead from the same Read.
+	withError := func(s string) io.Reader {
+		rest := []byte(s)
+		return readerFunc(func(p []byte) (int, error) {
+			n := copy(p, rest)
+			rest = rest[n:]
+			if len(rest) == 0 {
+				return n, errRead
+			}
+			return n, nil
+		})
+	}
+	padTo := func(size int) string { return valid + strings.Repeat(" ", size-len(valid)) }
+	cases := []struct {
+		name    string
+		body    io.Reader
+		check   func(error) bool
+		wantDir string
+	}{
+		{name: "one object", body: strings.NewReader(valid), wantDir: "/v/x"},
+		{name: "trailing whitespace", body: strings.NewReader(valid + "\r\n \t"), wantDir: "/v/x"},
+		{name: "trailing data", body: strings.NewReader(valid + "garbage"), check: func(err error) bool {
+			var readErr *uploadResponseReadError
+			return err != nil && !errors.As(err, &readErr) && !errors.Is(err, errUploadResponseTooLarge)
+		}},
+		{name: "two objects", body: strings.NewReader(valid + valid), check: func(err error) bool {
+			var readErr *uploadResponseReadError
+			return err != nil && !errors.As(err, &readErr) && !errors.Is(err, errUploadResponseTooLarge)
+		}},
+		{name: "read error within the limit", body: withError(valid), check: func(err error) bool {
+			var readErr *uploadResponseReadError
+			return errors.As(err, &readErr) && errors.Is(err, errRead)
+		}},
+		{name: "read error with the byte past the limit", body: withError(padTo(maxUploadResponseSize + 1)), check: func(err error) bool {
+			var readErr *uploadResponseReadError
+			return errors.Is(err, errUploadResponseTooLarge) && !errors.As(err, &readErr)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var result uploadResult
+			err := decodeUploadResponse(tc.body, &result)
+			if tc.check == nil {
+				if err != nil || result.DirectPath != tc.wantDir {
+					t.Fatalf("result %+v, error %v", result, err)
+				}
+				return
+			}
+			if !tc.check(err) {
+				t.Fatalf("unexpected error %v", err)
+			}
+		})
+	}
+}
+
+func TestUploadStreamChunkEarlyOKNeedsWholeChunk(t *testing.T) {
+	conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+	var chunks, finals atomic.Int32
+	cli := testUploadClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Has("final_hash") {
+			finals.Add(1)
+			return okResponse(r), nil
+		}
+		chunks.Add(1)
+		_, _ = io.CopyN(io.Discard, r.Body, 1024)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+	})})
+	opts := fastOptions()
+	opts.ChunkSize = 64 * 1024
+	_, err := cli.uploadStream(context.Background(), &patternSource{size: 300 * 1024, seed: 38}, MediaDocument, opts, conns.get)
+	if err == nil {
+		t.Fatal("accepted a chunk the host answered before reading it")
+	}
+	if finals.Load() != 0 {
+		t.Fatalf("%d finalize requests after a partly read chunk", finals.Load())
+	}
+	if chunks.Load() != 1 {
+		t.Fatalf("%d chunk requests, want 1", chunks.Load())
+	}
+}

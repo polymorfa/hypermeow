@@ -743,8 +743,10 @@ func (su *streamUploader) roundTrip(ctx context.Context, req uploadRequest, auth
 		return nil, nil, su.classifyStatus(httpResp.StatusCode, req.kind == requestFinalize)
 	}
 	// The source checks run before the last bytes of a body are returned. A 200
-	// that arrives before then has bypassed them.
-	if req.kind == requestSingle {
+	// that arrives before then has bypassed them, and a chunk the host did not
+	// read in full would leave a hole before the next byte range. The finalize
+	// request has no body.
+	if req.kind == requestSingle || req.kind == requestChunk {
 		if sent := body.read.Load(); sent < req.length {
 			if srcErr := body.sourceErr(); srcErr != nil {
 				return nil, nil, final(uploadSourceReadError(srcErr))

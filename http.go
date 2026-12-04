@@ -5,7 +5,6 @@
 package whatsmeow
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,11 +34,14 @@ func (e *uploadResponseReadError) Unwrap() error { return e.err }
 // maxUploadResponseSize+1 bytes, and decodes it into v.
 func decodeUploadResponse(body io.Reader, v any) error {
 	data, err := io.ReadAll(io.LimitReader(body, maxUploadResponseSize+1))
-	if err != nil {
-		return &uploadResponseReadError{err: err}
-	} else if len(data) > maxUploadResponseSize {
+	// A read can return the byte past the limit together with an error. The
+	// body is too large either way, so that is not a retryable read failure.
+	if len(data) > maxUploadResponseSize {
 		return errUploadResponseTooLarge
-	} else if err = json.NewDecoder(bytes.NewReader(data)).Decode(v); err != nil {
+	} else if err != nil {
+		return &uploadResponseReadError{err: err}
+	} else if err = json.Unmarshal(data, v); err != nil {
+		// Unmarshal also refuses anything but whitespace after the object.
 		return fmt.Errorf("failed to parse upload response: %w", err)
 	}
 	return nil
