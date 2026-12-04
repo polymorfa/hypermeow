@@ -424,15 +424,17 @@ func TestUploadStreamChunkedDocument(t *testing.T) {
 }
 
 func TestUploadStreamChunkThreshold(t *testing.T) {
-	const chunk = 64 * 1024
+	// Encrypted lengths are whole AES blocks plus the 10-byte MAC, so this chunk
+	// size is one an encrypted length can equal.
+	const chunk = 64*1024 + mediaHMACLength
 	cases := []struct {
 		name      string
 		mediaType MediaType
-		encLen    int64
+		plain     int64
 		chunked   bool
 	}{
-		{"document at the chunk size", MediaDocument, chunk, false},
-		{"document one byte over", MediaDocument, chunk + aes.BlockSize, true},
+		{"document at the chunk size", MediaDocument, 64*1024 - aes.BlockSize, false},
+		{"document one block over", MediaDocument, 64 * 1024, true},
 		{"video over the chunk size", MediaVideo, 4 * chunk, false},
 	}
 	for _, tc := range cases {
@@ -440,21 +442,18 @@ func TestUploadStreamChunkThreshold(t *testing.T) {
 			mms := newFakeMMS(t)
 			conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
 			cli := testUploadClient(mms.httpClient())
-			// Pick a plaintext size whose encrypted length lands on tc.encLen or the
-			// first block above it.
-			plain := tc.encLen - mediaHMACLength - aes.BlockSize
-			if tc.chunked {
-				plain = chunk - mediaHMACLength
-			}
 			opts := fastOptions()
 			opts.ChunkSize = chunk
-			src := &patternSource{size: plain, seed: 3}
+			if tc.name == "document at the chunk size" && encryptedMediaLength(tc.plain) != chunk {
+				t.Fatalf("encrypted length %d, want %d", encryptedMediaLength(tc.plain), chunk)
+			}
+			src := &patternSource{size: tc.plain, seed: 3}
 			if _, err := cli.uploadStream(context.Background(), src, tc.mediaType, opts, conns.get); err != nil {
 				t.Fatal(err)
 			}
 			requests := mms.snapshot()
 			if got := requests[0].Kind == mmsChunk; got != tc.chunked {
-				t.Fatalf("encrypted length %d: chunked %v, want %v", encryptedMediaLength(plain), got, tc.chunked)
+				t.Fatalf("encrypted length %d: chunked %v, want %v", encryptedMediaLength(tc.plain), got, tc.chunked)
 			}
 		})
 	}
