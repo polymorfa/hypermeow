@@ -437,6 +437,41 @@ func TestPQPreKeySetRetryReusesRetainedKeys(t *testing.T) {
 	}
 }
 
+// A resent SET may have reached the server on the earlier attempt, so its
+// keys stay when the resend is rejected; the next attempt uses a new set.
+func TestPQPreKeyRejectedResendKeepsKeys(t *testing.T) {
+	ctx := context.Background()
+	cli, kyber := newPQUploadClient(t, PQSignalGates{KeysUpload: true, BatchUploadSize: 2, MaxKeysOnServer: 4})
+	responses := []string{"503", "406"}
+	installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		if _, isSET := node.GetOptionalChildByTag("pq_last_resort_key"); isSET && len(responses) > 0 {
+			code := responses[0]
+			responses = responses[1:]
+			resp := iqError(node)
+			resp.Content = []waBinary.Node{{Tag: "error", Attrs: waBinary.Attrs{"code": code}}}
+			return resp
+		}
+		return iqResult(node)
+	})
+	for range 2 {
+		if err := cli.EnsurePQPreKeys(ctx); err == nil {
+			t.Fatal("failed SET reported success")
+		}
+	}
+	if !slices.Equal(kyber.ids(), []uint32{1, 2, 5}) {
+		t.Fatalf("rejected resend removed keys: ids=%v", kyber.ids())
+	}
+	if cli.pendingPQSet != nil {
+		t.Fatal("rejected resend stayed pending")
+	}
+	if err := cli.EnsurePQPreKeys(ctx); err != nil || !kyber.migrated {
+		t.Fatalf("next upload: %v migrated=%v", err, kyber.migrated)
+	}
+	if key, _ := kyber.GetKyberPreKey(ctx, 6); key == nil || !key.Uploaded {
+		t.Fatal("next upload did not use a new set")
+	}
+}
+
 // If the uploaded keys cannot be marked, the migration flag stays off so the
 // next call uploads again, rather than a migrated device with no uploaded
 // last-resort key for retry receipts.

@@ -118,6 +118,7 @@ func (cli *Client) uploadPQPreKeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	resent := set == cli.pendingPQSet
 	cli.pendingPQSet = nil
 	start, lastResort, first := set.start, set.lastResort, set.first
 	setNode, err := pqPreKeySetContent(lastResort, first)
@@ -130,10 +131,13 @@ func (cli *Client) uploadPQPreKeys(ctx context.Context) error {
 		})
 	}
 	if err != nil {
-		if pqUploadRejected(err) {
-			cli.removeKyberPreKeys(ctx, append([]*store.KyberPreKey{lastResort}, first...))
-		} else {
+		// A resent set may have been stored by the server on the attempt whose
+		// outcome was unknown, so a rejection now does not prove that peers
+		// never received its keys. Only a fresh rejected set is deleted.
+		if !pqUploadRejected(err) {
 			cli.pendingPQSet = set
+		} else if !resent {
+			cli.removeKyberPreKeys(ctx, append([]*store.KyberPreKey{lastResort}, first...))
 		}
 		return fmt.Errorf("failed to upload PQ prekeys: %w", err)
 	}
