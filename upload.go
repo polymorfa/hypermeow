@@ -13,7 +13,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -328,8 +327,8 @@ func (cli *Client) rawUpload(ctx context.Context, dataToUpload io.Reader, upload
 		err = fmt.Errorf("failed to execute request: %w", err)
 	} else if httpResp.StatusCode != http.StatusOK {
 		err = fmt.Errorf("upload failed with status code %d", httpResp.StatusCode)
-	} else if err = json.NewDecoder(httpResp.Body).Decode(resp); err != nil {
-		err = fmt.Errorf("failed to parse upload response: %w", err)
+	} else {
+		err = decodeUploadResponse(httpResp.Body, resp)
 	}
 	if httpResp != nil {
 		drainAndClose(httpResp.Body)
