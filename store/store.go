@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.mau.fi/libsignal/state/record"
 
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/types"
@@ -45,6 +46,26 @@ type PreKeyStore interface {
 	RemovePreKey(ctx context.Context, id uint32) error
 	MarkPreKeysAsUploaded(ctx context.Context, upToID uint32) error
 	UploadedPreKeyCount(ctx context.Context) (int, error)
+}
+
+// ErrKyberPreKeyIDInUse is returned by KyberPreKeyStore.PutKyberPreKeys if an ID still holds another key.
+var ErrKyberPreKeyIDInUse = errors.New("kyber prekey ID is already in use")
+
+// KyberPreKeyStore stores signed ML-KEM-1024 prekeys for post-quantum sessions.
+// It's optional: post-quantum sessions are disabled if the session store doesn't implement it.
+type KyberPreKeyStore interface {
+	// ReserveKyberPreKeyIDs reserves count consecutive IDs and returns the first one.
+	// IDs wrap around below record.KyberPreKeyIDLimit.
+	ReserveKyberPreKeyIDs(ctx context.Context, count uint32) (uint32, error)
+	PutKyberPreKeys(ctx context.Context, keys []*record.KyberPreKey) error
+	GetKyberPreKey(ctx context.Context, id uint32) (*record.KyberPreKey, error)
+	RemoveKyberPreKeys(ctx context.Context, ids []uint32) error
+	MarkKyberPreKeysAsUploaded(ctx context.Context, ids []uint32) error
+	// GetLatestKyberLastResortKey returns the newest uploaded last resort key.
+	GetLatestKyberLastResortKey(ctx context.Context) (*record.KyberPreKey, error)
+	// GetKyberPreKeysMigrated returns whether the full set of Kyber prekeys was uploaded after the last classic prekey upload.
+	GetKyberPreKeysMigrated(ctx context.Context) (bool, error)
+	SetKyberPreKeysMigrated(ctx context.Context, migrated bool) error
 }
 
 type SenderKeyStore interface {
@@ -243,6 +264,7 @@ type Device struct {
 	Identities    IdentityStore
 	Sessions      SessionStore
 	PreKeys       PreKeyStore
+	KyberPreKeys  KyberPreKeyStore
 	SenderKeys    SenderKeyStore
 	AppStateKeys  AppStateSyncKeyStore
 	AppState      AppStateStore
@@ -302,6 +324,7 @@ func (device *Device) SetAllStores(store AllSessionSpecificStores) {
 	device.Identities = store
 	device.Sessions = store
 	device.PreKeys = store
+	device.KyberPreKeys, _ = store.(KyberPreKeyStore)
 	device.SenderKeys = store
 	device.AppStateKeys = store
 	device.AppState = store

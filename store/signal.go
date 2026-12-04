@@ -22,6 +22,7 @@ import (
 var SignalProtobufSerializer = serialize.NewProtoBufSerializer()
 
 var _ store.SignalProtocol = (*Device)(nil)
+var _ store.KyberPreKey = (*Device)(nil)
 
 func (device *Device) GetIdentityKeyPair() *identity.KeyPair {
 	return identity.NewKeyPair(
@@ -70,6 +71,34 @@ func (device *Device) RemovePreKey(ctx context.Context, id uint32) error {
 	err := device.PreKeys.RemovePreKey(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to remove prekey %d: %w", id, err)
+	}
+	return nil
+}
+
+func (device *Device) LoadKyberPreKey(ctx context.Context, id uint32) (*record.KyberPreKey, error) {
+	if device.KyberPreKeys == nil {
+		return nil, nil
+	}
+	key, err := device.KyberPreKeys.GetKyberPreKey(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load kyber prekey %d: %w", id, err)
+	}
+	return key, nil
+}
+
+func (device *Device) MarkKyberPreKeyUsed(ctx context.Context, id uint32) error {
+	if device.KyberPreKeys == nil {
+		return nil
+	}
+	key, err := device.KyberPreKeys.GetKyberPreKey(ctx, id)
+	if err != nil {
+		return fmt.Errorf("failed to load kyber prekey %d: %w", id, err)
+	} else if key == nil || key.LastResort {
+		return nil
+	}
+	err = device.KyberPreKeys.RemoveKyberPreKeys(ctx, []uint32{id})
+	if err != nil {
+		return fmt.Errorf("failed to remove kyber prekey %d: %w", id, err)
 	}
 	return nil
 }

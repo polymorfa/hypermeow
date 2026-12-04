@@ -1,4 +1,4 @@
--- v0 -> v16 (compatible with v8+): Latest schema
+-- v0 -> v17 (compatible with v8+): Latest schema
 CREATE TABLE whatsmeow_device (
 	jid TEXT PRIMARY KEY,
 	lid TEXT,
@@ -181,3 +181,24 @@ CREATE TABLE whatsmeow_retry_buffer (
 );
 
 CREATE INDEX whatsmeow_retry_buffer_timestamp_idx ON whatsmeow_retry_buffer (our_jid, timestamp);
+
+CREATE TABLE whatsmeow_kyber_pre_keys (
+	jid         TEXT    NOT NULL,
+	key_id      INTEGER NOT NULL CHECK ( key_id >= 0 AND key_id < 16777215 ),
+	seed        bytea   NOT NULL CHECK ( length(seed) = 64 ),
+	signature   bytea   NOT NULL CHECK ( length(signature) = 64 ),
+	last_resort BOOLEAN NOT NULL,
+	uploaded    BOOLEAN NOT NULL,
+	timestamp   BIGINT  NOT NULL,
+
+	PRIMARY KEY (jid, key_id),
+	FOREIGN KEY (jid) REFERENCES whatsmeow_device(jid) ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE TABLE whatsmeow_kyber_state (
+	jid         TEXT    PRIMARY KEY,
+	next_key_id INTEGER NOT NULL CHECK ( next_key_id >= 0 AND next_key_id < 16777215 ),
+	migrated    BOOLEAN NOT NULL,
+
+	FOREIGN KEY (jid) REFERENCES whatsmeow_device(jid) ON DELETE CASCADE ON UPDATE CASCADE
+);
