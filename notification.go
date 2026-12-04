@@ -26,6 +26,15 @@ import (
 func (cli *Client) handleEncryptNotification(ctx context.Context, node *waBinary.Node) {
 	from := node.AttrGetter().JID("from")
 	if from == types.ServerJID {
+		if _, hasCount := node.GetOptionalChildByTag("count"); !hasCount {
+			if _, hasPQCount := node.GetOptionalChildByTag("pq_count"); hasPQCount {
+				cli.Log.Infof("Got PQ prekey count from server: %s", node)
+				if err := cli.replenishPQPreKeys(ctx); err != nil {
+					cli.Log.Warnf("Failed to replenish PQ prekeys: %v", err)
+				}
+				return
+			}
+		}
 		count := node.GetChildByTag("count")
 		ag := count.AttrGetter()
 		otksLeft := ag.Int("value")

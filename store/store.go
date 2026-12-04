@@ -292,10 +292,12 @@ type Device struct {
 	// RemoteKeys marks a device whose Signal private keys live outside this
 	// process. Its private key fields are zero and must never be used; the
 	// local Signal store panics instead of computing with them.
-	RemoteKeys    bool
-	Identities    IdentityStore
-	Sessions      SessionStore
-	PreKeys       PreKeyStore
+	RemoteKeys bool
+	Identities IdentityStore
+	Sessions   SessionStore
+	PreKeys    PreKeyStore
+	// KyberPreKeys is nil when the backing store has no post-quantum support.
+	KyberPreKeys  KyberPreKeyStore
 	SenderKeys    SenderKeyStore
 	AppStateKeys  AppStateSyncKeyStore
 	AppState      AppStateStore
@@ -393,6 +395,7 @@ func (device *Device) SetAllStores(store AllSessionSpecificStores) {
 	device.Identities = store
 	device.Sessions = store
 	device.PreKeys = store
+	device.KyberPreKeys, _ = store.(KyberPreKeyStore)
 	device.SenderKeys = store
 	device.AppStateKeys = store
 	device.AppState = store

@@ -411,7 +411,14 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 				encryptionIdentity = lidForPN
 			}
 		}
-		encrypted, includeDeviceIdentity, err = cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, bundle, encAttrs, nil)
+		retryCtx := ctx
+		if !receipt.IsGroup && !isHostedSender && cli.isPQRetryPeer(node) && pqEligibleDevice(encryptionIdentity) && cli.pqSignalGates().oneToOne() {
+			retryCtx, bundle, err = cli.preparePQRetrySession(ctx, encryptionIdentity, bundle, hasKeys)
+			if err != nil {
+				return fmt.Errorf("failed to prepare sessions for retry: %w", err)
+			}
+		}
+		encrypted, includeDeviceIdentity, err = cli.encryptMessageForDevice(retryCtx, plaintext, encryptionIdentity, bundle, encAttrs, nil)
 	} else {
 		encrypted, err = cli.encryptMessageForDeviceV3(ctx, &waMsgTransport.MessageTransport_Payload{
 			ApplicationPayload: &waCommon.SubProtocol{
@@ -561,6 +568,7 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 		cli.Log.Warnf("Not sending any more retry receipts for %s", id)
 		return
 	}
+	cli.validatePreKeyDigestForRetry(ctx, retryCount)
 	if retryCount == 1 {
 		if cli.SynchronousAck {
 			cli.immediateRequestMessageFromPhone(ctx, info)
@@ -596,15 +604,20 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 			cli.Log.Errorf("Failed to marshal account info: %v", err)
 			return
 		} else {
+			keys := []waBinary.Node{
+				{Tag: "type", Content: []byte{ecc.DjbType}},
+				{Tag: "identity", Content: cli.Store.IdentityKey.Pub[:]},
+				preKeyToNode(key),
+				preKeyToNode(cli.Store.SignedPreKey),
+			}
+			if cli.isPQRetryPeer(node) {
+				if pqKey, ok := cli.latestKyberLastResortNode(ctx); ok {
+					keys = append(keys, pqKey)
+				}
+			}
 			payload.Content = append(payload.GetChildren(), waBinary.Node{
-				Tag: "keys",
-				Content: []waBinary.Node{
-					{Tag: "type", Content: []byte{ecc.DjbType}},
-					{Tag: "identity", Content: cli.Store.IdentityKey.Pub[:]},
-					preKeyToNode(key),
-					preKeyToNode(cli.Store.SignedPreKey),
-					{Tag: "device-identity", Content: deviceIdentity},
-				},
+				Tag:     "keys",
+				Content: append(keys, waBinary.Node{Tag: "device-identity", Content: deviceIdentity}),
 			})
 		}
 	}

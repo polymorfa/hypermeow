@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/polymorfa/libsignal-protocol-go/ecc"
 	groupRecord "github.com/polymorfa/libsignal-protocol-go/groups/state/record"
@@ -254,11 +255,11 @@ func (device *Device) reconcilePendingSession(ctx context.Context, key string) e
 	return nil
 }
 
-// PrepareIdentitySessions reconciles pending deletions for both pairwise scopes.
+// PrepareIdentitySessions reconciles pending deletions for every pairwise scope.
 // Keep the session guard held when entering a subsequent decryption transaction.
 func (device *Device) PrepareIdentitySessions(ctx context.Context, address *protocol.SignalAddress) error {
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
-		for _, key := range []string{address.String(), address.String() + "_status"} {
+		for _, key := range signalSessionScopeKeys(address.String()) {
 			if err := device.checkCachedSession(ctx, key); err != nil {
 				return err
 			}
@@ -267,7 +268,7 @@ func (device *Device) PrepareIdentitySessions(ctx context.Context, address *prot
 	})
 }
 
-// DeleteIdentityAndSessions removes both session scopes before their identity.
+// DeleteIdentityAndSessions removes every session scope before their identity.
 // If session deletion fails, retaining the identity keeps surviving rows bound
 // to the same key even when this Device's in-memory pending set is lost.
 func (device *Device) DeleteIdentityAndSessions(ctx context.Context, address *protocol.SignalAddress) error {
@@ -328,7 +329,7 @@ func (device *Device) makeRoomForSessionReset(ctx context.Context, keys []string
 		if state.active > 0 {
 			continue
 		}
-		if key == keys[0] || key == keys[1] {
+		if slices.Contains(keys, key) {
 			continue
 		}
 		if attempts >= len(keys) {
@@ -345,11 +346,11 @@ func (device *Device) makeRoomForSessionReset(ctx context.Context, keys []string
 	return errors.Join(ErrSessionCacheInvalidated, retryErr)
 }
 
-// DeleteSessionsForIdentity removes both scopes before replacing an identity.
+// DeleteSessionsForIdentity removes every scope before replacing an identity.
 // Prefer DeleteIdentityAndSessions when the shared identity must also be removed.
 func (device *Device) DeleteSessionsForIdentity(ctx context.Context, remoteAddress *protocol.SignalAddress) error {
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
-		keys := []string{remoteAddress.String(), remoteAddress.String() + "_status"}
+		keys := signalSessionScopeKeys(remoteAddress.String())
 		if device.sessionTransactionActive(ctx) {
 			for _, key := range keys {
 				if _, pending := device.sessionResetPending[key]; pending {
