@@ -846,6 +846,9 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 		case "ephemeral":
 			group.IsEphemeral = true
 			group.DisappearingTimer = uint32(childAG.Uint64("expiration"))
+		case "member_share_group_history_mode":
+			modeBytes, _ := child.Content.([]byte)
+			group.MemberShareGroupHistoryMode = types.GroupMemberShareGroupHistoryMode(modeBytes)
 		case "member_add_mode":
 			modeBytes, _ := child.Content.([]byte)
 			group.MemberAddMode = types.GroupMemberAddMode(modeBytes)
