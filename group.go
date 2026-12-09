@@ -563,6 +563,18 @@ func (cli *Client) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, err
 		return nil, &ElementMissingError{Tag: "groups", In: "response to group list query"}
 	}
 	children := groups.GetChildren()
+	var truncated []waBinary.Node
+	for _, child := range children {
+		if child.Tag == "group" && child.AttrGetter().OptionalString("truncated") == "true" {
+			truncated = append(truncated, child)
+		}
+	}
+	if len(truncated) > 0 {
+		children = slices.DeleteFunc(slices.Clone(children), func(child waBinary.Node) bool {
+			return child.Tag == "group" && child.AttrGetter().OptionalString("truncated") == "true"
+		})
+		children = append(children, cli.fetchTruncatedGroups(ctx, truncated)...)
+	}
 	infos := make([]*types.GroupInfo, 0, len(children))
 	var allLIDPairs []store.LIDMapping
 	var allRedactedPhones []store.RedactedPhoneEntry
@@ -594,6 +606,53 @@ func (cli *Client) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, err
 		cli.Log.Warnf("Failed to store usernames from joined groups: %v", err)
 	}
 	return infos, nil
+}
+
+// truncatedGroupBatchSize is the participant budget of one batch group info query (WAWebQueryAndUpdateGroupMetadataJob).
+const truncatedGroupBatchSize = 50000
+
+// fetchTruncatedGroups fetches the full info of the groups that the participating list
+// only returned as <group truncated="true" size=N/> stubs. Like WA Web, it batches them
+// into <query><group jid/></query> requests of at most truncatedGroupBatchSize participants,
+// and leaves out groups that fail, are forbidden, missing or still truncated.
+func (cli *Client) fetchTruncatedGroups(ctx context.Context, stubs []waBinary.Node) []waBinary.Node {
+	var batches [][]waBinary.Node
+	var batchSize int
+	for _, stub := range stubs {
+		ag := stub.AttrGetter()
+		size := ag.OptionalInt("size")
+		if len(batches) == 0 || (batchSize+size > truncatedGroupBatchSize && batchSize > 0) {
+			batches = append(batches, nil)
+			batchSize = 0
+		}
+		batches[len(batches)-1] = append(batches[len(batches)-1], waBinary.Node{
+			Tag:   "group",
+			Attrs: waBinary.Attrs{"jid": types.NewJID(ag.String("id"), types.GroupServer)},
+		})
+		batchSize += size
+	}
+	var groups []waBinary.Node
+	for _, batch := range batches {
+		resp, err := cli.sendGroupIQ(ctx, iqGet, types.GroupServerJID, waBinary.Node{
+			Tag:     "query",
+			Attrs:   waBinary.Attrs{"context": "get_participating_groups_paginated"},
+			Content: batch,
+		})
+		if err != nil {
+			cli.Log.Warnf("Failed to fetch %d truncated groups: %v", len(batch), err)
+			continue
+		}
+		groupsNode := resp.GetChildByTag("groups")
+		for _, child := range groupsNode.GetChildrenByTag("group") {
+			ag := child.AttrGetter()
+			if ag.OptionalString("truncated") != "" || ag.OptionalString("error") != "" {
+				cli.Log.Debugf("Skipping group %s in batch group info response: %s", ag.OptionalString("id"), &child)
+				continue
+			}
+			groups = append(groups, child)
+		}
+	}
+	return groups
 }
 
 // GetSubGroups gets the subgroups of the given community.
