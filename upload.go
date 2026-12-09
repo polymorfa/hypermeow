@@ -40,6 +40,19 @@ type UploadResponse struct {
 	FileLength    uint64 `json:"-"`
 
 	StreamingSidecar []byte `json:"-"`
+
+	// ThumbnailDirectPath and ThumbnailSHA256 point to the thumbnail the server generated for a newsletter
+	// image or video upload. Copy them into the message's thumbnail fields when they're set.
+	ThumbnailDirectPath string `json:"-"`
+	ThumbnailSHA256     []byte `json:"-"`
+}
+
+type rawUploadResponse struct {
+	*UploadResponse
+	ThumbnailInfo *struct {
+		DirectPath string `json:"thumbnail_direct_path"`
+		SHA256     string `json:"thumbnail_sha256"`
+	} `json:"thumbnail_info"`
 }
 
 // Upload uploads the given attachment to WhatsApp servers.
@@ -295,6 +308,11 @@ func (cli *Client) rawUpload(ctx context.Context, dataToUpload io.Reader, upload
 		}
 	}
 	if newsletter {
+		// WA Web asks the server to generate thumbnails for unencrypted channel images and videos
+		// (WAWebMediaGatingUtils.isThumbnailGenerationOnServerEnabledForMediaType).
+		if mmsType == "image" || mmsType == "video" {
+			q.Set("server_thumb_gen", "1")
+		}
 		mmsType = fmt.Sprintf("newsletter-%s", mmsType)
 		uploadPrefix = "newsletter"
 	}
@@ -328,7 +346,15 @@ func (cli *Client) rawUpload(ctx context.Context, dataToUpload io.Reader, upload
 	} else if httpResp.StatusCode != http.StatusOK {
 		err = fmt.Errorf("upload failed with status code %d", httpResp.StatusCode)
 	} else {
-		err = decodeUploadResponse(httpResp.Body, resp)
+		raw := rawUploadResponse{UploadResponse: resp}
+		err = decodeUploadResponse(httpResp.Body, &raw)
+		if err == nil && raw.ThumbnailInfo != nil && raw.ThumbnailInfo.DirectPath != "" {
+			thumbnailSHA256, decodeErr := base64.StdEncoding.DecodeString(raw.ThumbnailInfo.SHA256)
+			if decodeErr == nil && len(thumbnailSHA256) > 0 {
+				resp.ThumbnailDirectPath = raw.ThumbnailInfo.DirectPath
+				resp.ThumbnailSHA256 = thumbnailSHA256
+			}
+		}
 	}
 	if httpResp != nil {
 		drainAndClose(httpResp.Body)
