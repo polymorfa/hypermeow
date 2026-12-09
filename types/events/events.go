@@ -369,6 +369,7 @@ type Message struct {
 	IsViewOnceV2Extension bool // True if the message was unwrapped from a ViewOnceMessageV2Extension
 	IsDocumentWithCaption bool // True if the message was unwrapped from a DocumentWithCaptionMessage
 	IsLottieSticker       bool // True if the message was unwrapped from a LottieStickerMessage
+	IsAudioSticker        bool // True if the message was unwrapped from an AudioStickerMessage (a sound sticker)
 	IsBotInvoke           bool // True if the message was unwrapped from a BotInvokeMessage
 	IsEdit                bool // True if the message was unwrapped from an EditedMessage
 	IsAssociatedChild     bool // True if the message was unwrapped from an AssociatedChildMessage; the association stays in MessageContextInfo
@@ -460,6 +461,13 @@ func (evt *Message) UnwrapRaw() *Message {
 		evt.IsViewOnce = true
 		evt.IsViewOnceV2 = true
 		evt.IsViewOnceV2Extension = true
+	}
+	// Sound stickers are a stickerMessage carrying an audioMessage, wrapped in
+	// audioStickerMessage (WAWebE2EProtoGenerator). WhatsApp Web opens it as a
+	// future-proof wrapper (WAWebFutureproofProtoUtils maybeGetFutureproofMessage).
+	if evt.Message.GetAudioStickerMessage().GetMessage() != nil {
+		evt.Message = evt.Message.GetAudioStickerMessage().GetMessage()
+		evt.IsAudioSticker = true
 	}
 	if evt.Message.GetLottieStickerMessage().GetMessage() != nil {
 		evt.Message = evt.Message.GetLottieStickerMessage().GetMessage()
