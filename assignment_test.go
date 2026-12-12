@@ -6,6 +6,9 @@ package whatsmeow
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"testing"
@@ -21,6 +24,7 @@ import (
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
+	"github.com/polymorfa/hypermeow/util/hkdfutil"
 )
 
 type assignmentLIDs struct {
@@ -225,9 +229,7 @@ func TestAssignmentFinalSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = cli.resetAssignments(ctx); err != nil {
-		t.Fatal(err)
-	}
+	cli.resetAssignments(ctx)
 	// A later page restores both records under the other address.
 	cli.assignments.agents = map[string]types.DeviceAgent{"a": {ID: "a"}}
 	cli.assignments.chats = map[types.JID]store.Assignment{lid: {AgentID: "a", Order: 2}}
@@ -278,5 +280,149 @@ func TestAssignmentSavedPage(t *testing.T) {
 	})
 	if calls != 2 || err == nil || clears != 1 {
 		t.Fatalf("calls=%d clears=%d err=%v", calls, clears, err)
+	}
+}
+
+func encodedPage(t *testing.T, cli *Client, version uint64, patch appstate.PatchInfo) *waServerSync.SyncdPatch {
+	t.Helper()
+	raw, err := cli.appStateProc.EncodePatch(context.Background(), []byte{1}, appstate.HashState{Version: version - 1}, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := &waServerSync.SyncdPatch{}
+	if err = proto.Unmarshal(raw, page); err != nil {
+		t.Fatal(err)
+	}
+	page.Version = &waServerSync.SyncdVersion{Version: proto.Uint64(version)}
+	return page
+}
+
+type syncedState struct{ reviewState }
+
+func (syncedState) GetAppStateVersion(context.Context, string) (uint64, [128]byte, error) {
+	return 1, [128]byte{}, nil
+}
+
+// An incremental sync has no replaced snapshot, and must still return its events.
+func TestIncrementalSyncReturnsEvents(t *testing.T) {
+	ctx := context.Background()
+	cli := NewClient(&store.Device{AppState: syncedState{}, AppStateKeys: assignmentKeys{}}, nil)
+	page := encodedPage(t, cli, 2, appstate.BuildChatAssignment(types.NewJID("peer", types.DefaultUserServer), ""))
+	got, err := cli.fetchAppStatePages(ctx, appstate.WAPatchRegular, false, false, func(context.Context, appstate.WAPatchName, uint64, bool) (*appstate.PatchList, error) {
+		return &appstate.PatchList{Name: appstate.WAPatchRegular, Patches: []*waServerSync.SyncdPatch{page}}, nil
+	})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("events=%v err=%v", got, err)
+	}
+	if _, ok := got[0].(*events.AppState); !ok {
+		t.Fatalf("unexpected first event %T", got[0])
+	}
+	if _, ok := got[1].(*events.ChatAssignment); !ok {
+		t.Fatalf("unexpected second event %T", got[1])
+	}
+}
+
+type brokenAssignmentStore struct{ reviewState }
+
+var errBrokenStore = errors.New("store unavailable")
+
+func (brokenAssignmentStore) LoadAssignments(context.Context) (map[string]types.DeviceAgent, map[types.JID]store.Assignment, error) {
+	return map[string]types.DeviceAgent{}, map[types.JID]store.Assignment{}, nil
+}
+func (brokenAssignmentStore) SaveAgent(context.Context, types.DeviceAgent, bool) error {
+	return errBrokenStore
+}
+func (brokenAssignmentStore) SaveAssignment(context.Context, types.JID, types.JID, store.Assignment) error {
+	return errBrokenStore
+}
+func (brokenAssignmentStore) ResetAssignments(context.Context) error { return errBrokenStore }
+
+// The page is already committed when its mutations are applied, so one failure
+// must lose neither the assignment nor the mutations that follow it.
+func TestAssignmentFailureKeepsPage(t *testing.T) {
+	ctx := context.Background()
+	pn := types.NewJID("peer", types.DefaultUserServer)
+	for name, device := range map[string]*store.Device{
+		"lookup": {AppState: reviewState{}, LIDs: brokenMapping{}},
+		"save":   {AppState: brokenAssignmentStore{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli := NewClient(device, nil)
+			set := func(v *waSyncAction.SyncActionValue, index ...string) appstate.Mutation {
+				return appstate.Mutation{Index: index, Action: v, Operation: waServerSync.SyncdMutation_SET}
+			}
+			var out []any
+			err := cli.collectEventsToDispatch(ctx, appstate.WAPatchRegular, []appstate.Mutation{
+				set(&waSyncAction.SyncActionValue{AgentAction: &waSyncAction.AgentAction{}}, appstate.IndexDeviceAgent, "a"),
+				set(&waSyncAction.SyncActionValue{ChatAssignment: &waSyncAction.ChatAssignmentAction{DeviceAgentID: proto.String("a")}}, appstate.IndexAgentChatAssignment, pn.String()),
+				set(&waSyncAction.SyncActionValue{LabelEditAction: &waSyncAction.LabelEditAction{Name: proto.String("label")}}, appstate.IndexLabelEdit, "1"),
+			}, false, &out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var assigned, labelled bool
+			for _, evt := range out {
+				switch v := evt.(type) {
+				case *events.ChatAssignment:
+					assigned = v.AgentID == "a"
+				case *events.LabelEdit:
+					labelled = true
+				}
+			}
+			if !assigned || !labelled {
+				t.Fatalf("assigned=%v labelled=%v", assigned, labelled)
+			}
+		})
+	}
+}
+
+// Once the replacement snapshot is saved the previous state is gone, so a later
+// failure is the last chance to report what the snapshot dropped.
+func TestAssignmentRemovalsAfterFailedSync(t *testing.T) {
+	ctx := context.Background()
+	cli := NewClient(&store.Device{AppState: reviewState{}, AppStateKeys: assignmentKeys{}}, nil)
+	cli.EmitAssignmentEventsOnFullSync = true
+	cli.assignments.agents = map[string]types.DeviceAgent{"a": {ID: "a"}}
+	cli.assignments.chats = map[types.JID]store.Assignment{types.NewJID("peer", types.DefaultUserServer): {AgentID: "a", Order: 1}}
+	var removed, cleared, calls int
+	cli.AddEventHandler(func(evt any) {
+		switch v := evt.(type) {
+		case *events.DeviceAgent:
+			if v.Removed {
+				removed++
+			}
+		case *events.ChatAssignment:
+			if v.AgentID == "" {
+				cleared++
+			}
+		}
+	})
+	_, err := cli.fetchAppStatePages(ctx, appstate.WAPatchRegular, true, false, func(context.Context, appstate.WAPatchName, uint64, bool) (*appstate.PatchList, error) {
+		calls++
+		if calls > 1 {
+			return nil, errors.New("connection lost")
+		}
+		return &appstate.PatchList{Name: appstate.WAPatchRegular, HasMorePatches: true, Snapshot: emptySnapshot(t, cli)}, nil
+	})
+	if err == nil || calls != 2 || removed != 1 || cleared != 1 {
+		t.Fatalf("calls=%d removed=%d cleared=%d err=%v", calls, removed, cleared, err)
+	}
+}
+
+func emptySnapshot(t *testing.T, cli *Client) *waServerSync.SyncdSnapshot {
+	t.Helper()
+	key, err := cli.Store.AppStateKeys.GetAppStateSyncKey(context.Background(), []byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	macKey := hkdfutil.SHA256(key.Data, nil, []byte("WhatsApp Mutation Keys"), 160)[96:128]
+	mac := hmac.New(sha256.New, macKey)
+	mac.Write(make([]byte, 128))
+	mac.Write(binary.BigEndian.AppendUint64(nil, 1))
+	mac.Write([]byte(appstate.WAPatchRegular))
+	return &waServerSync.SyncdSnapshot{
+		Version: &waServerSync.SyncdVersion{Version: proto.Uint64(1)},
+		KeyID:   &waServerSync.KeyId{ID: []byte{1}},
+		Mac:     mac.Sum(nil),
 	}
 }

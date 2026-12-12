@@ -48,17 +48,19 @@ func (cli *Client) loadAssignments(ctx context.Context) error {
 	return nil
 }
 
-func (cli *Client) resetAssignments(ctx context.Context) error {
+// resetAssignments runs after a replacement snapshot is committed, so a store
+// failure is logged instead of discarding the rest of the snapshot.
+func (cli *Client) resetAssignments(ctx context.Context) {
 	s := &cli.assignments
 	s.Lock()
 	defer s.Unlock()
 	if db, ok := cli.Store.AppState.(store.AssignmentStore); ok {
 		if err := db.ResetAssignments(ctx); err != nil {
-			return err
+			cli.Log.Errorf("Failed to reset chat assignments: %v", err)
 		}
 	}
-	s.agents, s.chats = nil, nil
-	return nil
+	s.agents = make(map[string]types.DeviceAgent)
+	s.chats = make(map[types.JID]store.Assignment)
 }
 
 func (cli *Client) formatAgent(a types.DeviceAgent) types.DeviceAgent {
@@ -161,6 +163,8 @@ func (cli *Client) UnassignChat(ctx context.Context, chat types.JID) error {
 	return cli.SendAppState(ctx, appstate.BuildChatAssignment(chat, ""))
 }
 
+// applyAssignment only fails when the stored state can't be loaded. The mutation
+// is already committed, so lookup and save failures are logged.
 func (cli *Client) applyAssignment(ctx context.Context, m appstate.Mutation, full bool) ([]any, error) {
 	if len(m.Index) != 2 || m.Index[1] == "" {
 		return nil, nil
@@ -194,7 +198,7 @@ func (cli *Client) applyAssignment(ctx context.Context, m appstate.Mutation, ful
 		}
 		if db != nil {
 			if err := db.SaveAgent(ctx, a, remove); err != nil {
-				return nil, err
+				cli.Log.Errorf("Failed to save business agent: %v", err)
 			}
 		}
 		out := []any{&events.DeviceAgent{Agent: cli.formatAgent(a), Removed: remove, Timestamp: ts, FromFullSync: full}}
@@ -227,13 +231,15 @@ func (cli *Client) applyAssignment(ctx context.Context, m appstate.Mutation, ful
 	chat = chat.ToNonAD()
 	alt, err := cli.assignmentAlternate(ctx, chat)
 	if err != nil {
-		return nil, err
+		// Order resolves the latest entry once the addresses can be linked.
+		cli.Log.Warnf("Failed to look up the other address of an assigned chat: %v", err)
+		alt = types.EmptyJID
 	}
 	id := act.GetDeviceAgentID()
 	entry := store.Assignment{AgentID: id, Order: s.order + 1}
 	if db != nil {
 		if err = db.SaveAssignment(ctx, chat, alt, entry); err != nil {
-			return nil, err
+			cli.Log.Errorf("Failed to save chat assignment: %v", err)
 		}
 	}
 	s.order = entry.Order
@@ -267,7 +273,7 @@ func (cli *Client) beforeReplacement(ctx context.Context) (*assignmentSnapshot, 
 
 func (cli *Client) missingAssignments(ctx context.Context, old *assignmentSnapshot, updates []any) []any {
 	if old == nil {
-		return nil
+		return updates
 	}
 	s := &cli.assignments
 	s.Lock()

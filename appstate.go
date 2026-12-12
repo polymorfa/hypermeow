@@ -52,10 +52,16 @@ func (cli *Client) fetchAppStatePages(ctx context.Context, name appstate.WAPatch
 	var syncError *events.AppStateSyncError
 	var eventsToDispatch []any
 	var saved int
+	var savedSnapshot bool
+	var previous *assignmentSnapshot
 	defer func() {
-		cli.appStateSyncLock.Unlock()
 		// A later failure cannot roll back an earlier committed page.
-		for _, evt := range eventsToDispatch[:saved] {
+		var committed []any
+		if saved > 0 || savedSnapshot {
+			committed = cli.missingAssignments(ctx, previous, eventsToDispatch[:saved:saved])
+		}
+		cli.appStateSyncLock.Unlock()
+		for _, evt := range committed {
 			switch evt.(type) {
 			case *events.DeviceAgent, *events.ChatAssignment:
 				cli.dispatchEvent(evt)
@@ -88,12 +94,10 @@ func (cli *Client) fetchAppStatePages(ctx context.Context, name appstate.WAPatch
 
 	hasMore := true
 	wantSnapshot := fullSync
-
 	eventsToDispatchPtr := &eventsToDispatch
 	if fullSync && !cli.EmitAppStateEventsOnFullSync && !cli.EmitAssignmentEventsOnFullSync && !cli.EmitLabelEventsOnFullSync && !cli.EmitQuickReplyEventsOnFullSync && !cli.EmitStickerEventsOnFullSync {
 		eventsToDispatchPtr = nil
 	}
-	var previous *assignmentSnapshot
 	for hasMore {
 		patches, err := fetch(ctx, name, state.Version, wantSnapshot)
 		var iqErr *IQError
@@ -125,6 +129,7 @@ func (cli *Client) fetchAppStatePages(ctx context.Context, name appstate.WAPatch
 			return nil, err
 		}
 		saved = len(eventsToDispatch)
+		savedSnapshot = savedSnapshot || patches.Snapshot != nil
 	}
 	eventsToDispatch = cli.missingAssignments(ctx, previous, eventsToDispatch)
 	if fullSync {
@@ -133,7 +138,7 @@ func (cli *Client) fetchAppStatePages(ctx context.Context, name appstate.WAPatch
 	} else {
 		cli.Log.Debugf("Synced app state %s from version %d to %d", name, version, state.Version)
 	}
-	saved = 0 // The caller dispatches the complete result.
+	saved, savedSnapshot = 0, false // The caller dispatches the complete result.
 	return eventsToDispatch, nil
 }
 
@@ -183,10 +188,7 @@ func (cli *Client) handleAppStateRecovery(
 				return true
 			}
 		}
-		if err = cli.resetAssignments(ctx); err != nil {
-			cli.Log.Warnf("Failed to reset chat assignments: %v", err)
-			return true
-		}
+		cli.resetAssignments(ctx)
 	}
 	err = cli.collectEventsToDispatch(ctx, name, mutations, true, eventsToDispatchPtr)
 	if err != nil {
@@ -223,9 +225,7 @@ func (cli *Client) applyAppStatePatches(
 		return state, fmt.Errorf("failed to decode app state %s patches: %w", name, err)
 	}
 	if name == appstate.WAPatchRegular && patches.Snapshot != nil {
-		if err = cli.resetAssignments(ctx); err != nil {
-			return newState, err
-		}
+		cli.resetAssignments(ctx)
 	}
 	return newState, cli.collectEventsToDispatch(ctx, name, mutations, fullSync, eventsToDispatch)
 }
@@ -258,7 +258,7 @@ func (cli *Client) collectEventsToDispatch(
 		if name == appstate.WAPatchRegular && (mutation.Index[0] == appstate.IndexDeviceAgent || mutation.Index[0] == appstate.IndexAgentChatAssignment) {
 			updates, err := cli.applyAssignment(ctx, mutation, fullSync)
 			if err != nil {
-				return fmt.Errorf("failed to apply business assignment: %w", err)
+				cli.Log.Errorf("Failed to apply business assignment: %v", err)
 			}
 			if emitMutation {
 				*eventsToDispatch = append(*eventsToDispatch, updates...)
