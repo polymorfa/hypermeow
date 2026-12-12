@@ -426,3 +426,29 @@ func emptySnapshot(t *testing.T, cli *Client) *waServerSync.SyncdSnapshot {
 		Mac:     mac.Sum(nil),
 	}
 }
+
+type unreadableAssignmentStore struct{ brokenAssignmentStore }
+
+func (unreadableAssignmentStore) LoadAssignments(context.Context) (map[string]types.DeviceAgent, map[types.JID]store.Assignment, error) {
+	return nil, nil, errBrokenStore
+}
+
+// The recovered version is saved before the previous state is loaded.
+func TestRecoveryCompletesWithoutPreviousAssignments(t *testing.T) {
+	cli := NewClient(&store.Device{AppState: unreadableAssignmentStore{}}, nil)
+	cli.EmitAssignmentEventsOnFullSync = true
+	completed := false
+	cli.AddEventHandler(func(evt any) {
+		if v, ok := evt.(*events.AppStateSyncComplete); ok {
+			completed = v.Recovery
+		}
+	})
+	data, err := proto.Marshal(&waSyncdSnapshotRecovery.SyncdSnapshotRecovery{Version: &waSyncdSnapshotRecovery.SyncdVersion{Version: proto.Uint64(2)}, CollectionName: proto.String("regular"), CollectionLthash: make([]byte, 128)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.handleAppStateRecovery(context.Background(), "test", []*waE2E.PeerDataOperationRequestResponseMessage_PeerDataOperationResult{{SyncdSnapshotFatalRecoveryResponse: &waE2E.PeerDataOperationRequestResponseMessage_PeerDataOperationResult_SyncDSnapshotFatalRecoveryResponse{CollectionSnapshot: data}}})
+	if !completed {
+		t.Fatal("recovery stopped before its mutations were applied")
+	}
+}

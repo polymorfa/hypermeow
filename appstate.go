@@ -184,8 +184,8 @@ func (cli *Client) handleAppStateRecovery(
 		if cli.EmitAppStateEventsOnFullSync || cli.EmitAssignmentEventsOnFullSync {
 			previous, err = cli.beforeReplacement(ctx)
 			if err != nil {
-				cli.Log.Warnf("Failed to load assignments: %v", err)
-				return true
+				// The recovered version is already saved, so keep applying it.
+				cli.Log.Errorf("Failed to load the previous chat assignments: %v", err)
 			}
 		}
 		cli.resetAssignments(ctx)
