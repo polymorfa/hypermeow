@@ -41,13 +41,26 @@ func (cli *Client) FetchAppState(ctx context.Context, name appstate.WAPatchName,
 }
 
 func (cli *Client) fetchAppState(ctx context.Context, name appstate.WAPatchName, fullSync, onlyIfNotSynced bool) ([]any, error) {
+	return cli.fetchAppStatePages(ctx, name, fullSync, onlyIfNotSynced, cli.fetchAppStatePatches)
+}
+
+func (cli *Client) fetchAppStatePages(ctx context.Context, name appstate.WAPatchName, fullSync, onlyIfNotSynced bool, fetch func(context.Context, appstate.WAPatchName, uint64, bool) (*appstate.PatchList, error)) ([]any, error) {
 	if cli == nil {
 		return nil, ErrClientIsNil
 	}
 	cli.appStateSyncLock.Lock()
 	var syncError *events.AppStateSyncError
+	var eventsToDispatch []any
+	var saved int
 	defer func() {
 		cli.appStateSyncLock.Unlock()
+		// A later failure cannot roll back an earlier committed page.
+		for _, evt := range eventsToDispatch[:saved] {
+			switch evt.(type) {
+			case *events.DeviceAgent, *events.ChatAssignment:
+				cli.dispatchEvent(evt)
+			}
+		}
 		if syncError != nil {
 			cli.dispatchEvent(syncError)
 		}
@@ -75,13 +88,14 @@ func (cli *Client) fetchAppState(ctx context.Context, name appstate.WAPatchName,
 
 	hasMore := true
 	wantSnapshot := fullSync
-	var eventsToDispatch []any
+
 	eventsToDispatchPtr := &eventsToDispatch
-	if fullSync && !cli.EmitAppStateEventsOnFullSync && !cli.EmitLabelEventsOnFullSync && !cli.EmitQuickReplyEventsOnFullSync && !cli.EmitStickerEventsOnFullSync {
+	if fullSync && !cli.EmitAppStateEventsOnFullSync && !cli.EmitAssignmentEventsOnFullSync && !cli.EmitLabelEventsOnFullSync && !cli.EmitQuickReplyEventsOnFullSync && !cli.EmitStickerEventsOnFullSync {
 		eventsToDispatchPtr = nil
 	}
+	var previous *assignmentSnapshot
 	for hasMore {
-		patches, err := cli.fetchAppStatePatches(ctx, name, state.Version, wantSnapshot)
+		patches, err := fetch(ctx, name, state.Version, wantSnapshot)
 		var iqErr *IQError
 		if errors.As(err, &iqErr) && iqErr.Code == 429 && iqErr.ErrorNode != nil {
 			if backoff := iqErr.ErrorNode.AttrGetter().OptionalInt("backoff"); backoff > 0 {
@@ -98,19 +112,28 @@ func (cli *Client) fetchAppState(ctx context.Context, name appstate.WAPatchName,
 		} else if patches.Snapshot != nil && state != (appstate.HashState{}) {
 			return nil, fmt.Errorf("unexpected non-empty input state (v%d) for %s when applying snapshot", state.Version, name)
 		}
+		if name == appstate.WAPatchRegular && patches.Snapshot != nil && (cli.EmitAppStateEventsOnFullSync || cli.EmitAssignmentEventsOnFullSync) {
+			previous, err = cli.beforeReplacement(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
 		wantSnapshot = false
 		hasMore = patches.HasMorePatches
 		state, err = cli.applyAppStatePatches(ctx, name, state, patches, fullSync, eventsToDispatchPtr)
 		if err != nil {
 			return nil, err
 		}
+		saved = len(eventsToDispatch)
 	}
+	eventsToDispatch = cli.missingAssignments(ctx, previous, eventsToDispatch)
 	if fullSync {
 		cli.Log.Debugf("Full sync of app state %s completed. Current version: %d", name, state.Version)
 		eventsToDispatch = append(eventsToDispatch, &events.AppStateSyncComplete{Name: name, Version: state.Version})
 	} else {
 		cli.Log.Debugf("Synced app state %s from version %d to %d", name, version, state.Version)
 	}
+	saved = 0 // The caller dispatches the complete result.
 	return eventsToDispatch, nil
 }
 
@@ -127,7 +150,7 @@ func (cli *Client) handleAppStateRecovery(
 	}
 	var eventsToDispatch []any
 	eventsToDispatchPtr := &eventsToDispatch
-	if !cli.EmitAppStateEventsOnFullSync && !cli.EmitLabelEventsOnFullSync && !cli.EmitQuickReplyEventsOnFullSync && !cli.EmitStickerEventsOnFullSync {
+	if !cli.EmitAppStateEventsOnFullSync && !cli.EmitAssignmentEventsOnFullSync && !cli.EmitLabelEventsOnFullSync && !cli.EmitQuickReplyEventsOnFullSync && !cli.EmitStickerEventsOnFullSync {
 		eventsToDispatchPtr = nil
 	}
 	snapshot, err := appstate.ParseRecovery(result[0].GetSyncdSnapshotFatalRecoveryResponse())
@@ -151,11 +174,26 @@ func (cli *Client) handleAppStateRecovery(
 		cli.Log.Warnf("Failed to parse app state recovery blob for %s: %v", reqID, err)
 		return true
 	}
+	var previous *assignmentSnapshot
+	if name == appstate.WAPatchRegular {
+		if cli.EmitAppStateEventsOnFullSync || cli.EmitAssignmentEventsOnFullSync {
+			previous, err = cli.beforeReplacement(ctx)
+			if err != nil {
+				cli.Log.Warnf("Failed to load assignments: %v", err)
+				return true
+			}
+		}
+		if err = cli.resetAssignments(ctx); err != nil {
+			cli.Log.Warnf("Failed to reset chat assignments: %v", err)
+			return true
+		}
+	}
 	err = cli.collectEventsToDispatch(ctx, name, mutations, true, eventsToDispatchPtr)
 	if err != nil {
 		cli.Log.Warnf("Failed to collect app state events for %s: %v", reqID, err)
 		return true
 	}
+	eventsToDispatch = cli.missingAssignments(ctx, previous, eventsToDispatch)
 	eventsToDispatch = append(eventsToDispatch, &events.AppStateSyncComplete{Name: name, Version: version, Recovery: true})
 	for _, evt := range eventsToDispatch {
 		handlerFailed := cli.dispatchEvent(evt)
@@ -184,6 +222,11 @@ func (cli *Client) applyAppStatePatches(
 		}
 		return state, fmt.Errorf("failed to decode app state %s patches: %w", name, err)
 	}
+	if name == appstate.WAPatchRegular && patches.Snapshot != nil {
+		if err = cli.resetAssignments(ctx); err != nil {
+			return newState, err
+		}
+	}
 	return newState, cli.collectEventsToDispatch(ctx, name, mutations, fullSync, eventsToDispatch)
 }
 
@@ -209,6 +252,19 @@ func (cli *Client) collectEventsToDispatch(
 		if emitMutation && mutation.Operation == waServerSync.SyncdMutation_SET {
 			*eventsToDispatch = append(*eventsToDispatch, &events.AppState{Index: mutation.Index, SyncActionValue: mutation.Action})
 		}
+		if len(mutation.Index) == 0 {
+			continue
+		}
+		if name == appstate.WAPatchRegular && (mutation.Index[0] == appstate.IndexDeviceAgent || mutation.Index[0] == appstate.IndexAgentChatAssignment) {
+			updates, err := cli.applyAssignment(ctx, mutation, fullSync)
+			if err != nil {
+				return fmt.Errorf("failed to apply business assignment: %w", err)
+			}
+			if emitMutation {
+				*eventsToDispatch = append(*eventsToDispatch, updates...)
+			}
+			continue
+		}
 		evt := cli.dispatchAppState(ctx, name, mutation, fullSync)
 		if emitMutation && evt != nil {
 			*eventsToDispatch = append(*eventsToDispatch, evt)
@@ -223,6 +279,9 @@ func (cli *Client) shouldEmitFullSyncMutation(index []string) bool {
 	}
 	if len(index) == 0 {
 		return false
+	}
+	if cli.EmitAssignmentEventsOnFullSync && (index[0] == appstate.IndexDeviceAgent || index[0] == appstate.IndexAgentChatAssignment) {
+		return true
 	}
 	if cli.EmitStickerEventsOnFullSync && (index[0] == appstate.IndexFavoriteSticker || index[0] == appstate.IndexRemoveRecentSticker) {
 		return true
