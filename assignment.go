@@ -41,8 +41,11 @@ func (cli *Client) loadAssignments(ctx context.Context) error {
 		for _, entry := range chats {
 			s.order = max(s.order, entry.Order)
 		}
-	} else {
+	}
+	if s.agents == nil {
 		s.agents = make(map[string]types.DeviceAgent)
+	}
+	if s.chats == nil {
 		s.chats = make(map[types.JID]store.Assignment)
 	}
 	return nil
