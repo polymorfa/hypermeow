@@ -441,6 +441,12 @@ func TestRecoveryCompletesWithoutPreviousAssignments(t *testing.T) {
 	cli.AddEventHandler(func(evt any) {
 		if v, ok := evt.(*events.AppStateSyncComplete); ok {
 			completed = v.Recovery
+			// Handlers can start another sync, so the lock must be free by now.
+			if !cli.appStateSyncLock.TryLock() {
+				t.Error("recovery events were dispatched under the sync lock")
+			} else {
+				cli.appStateSyncLock.Unlock()
+			}
 		}
 	})
 	data, err := proto.Marshal(&waSyncdSnapshotRecovery.SyncdSnapshotRecovery{Version: &waSyncdSnapshotRecovery.SyncdVersion{Version: proto.Uint64(2)}, CollectionName: proto.String("regular"), CollectionLthash: make([]byte, 128)})
