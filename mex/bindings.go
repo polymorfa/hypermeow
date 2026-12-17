@@ -22,12 +22,16 @@ const WebVersion = "2.3000.1044776264"
 const (
 	BizCreateOrder               OperationName = "BizCreateOrder"
 	BizQueryOrder                OperationName = "BizQueryOrder"
+	CheckUsernameAvailability    OperationName = "CheckUsernameAvailability"
 	DeleteNewsletter             OperationName = "DeleteNewsletter"
+	GetUsername                  OperationName = "GetUsername"
 	QueryCatalog                 OperationName = "QueryCatalog"
 	QueryCatalogProduct          OperationName = "QueryCatalogProduct"
 	QueryProductCollections      OperationName = "QueryProductCollections"
 	QueryProductListCatalog      OperationName = "QueryProductListCatalog"
 	QueryProductSingleCollection OperationName = "QueryProductSingleCollection"
+	SetUsername                  OperationName = "SetUsername"
+	SetUsernamePIN               OperationName = "SetUsernamePIN"
 )
 
 type Operation struct {
@@ -40,12 +44,16 @@ type Operation struct {
 var operations = map[OperationName]Operation{
 	BizCreateOrder:               {Name: BizCreateOrder, DocumentID: "26486627094287046", Kind: KindMutation, ResponseDiscriminator: "xwa_checkout_place_order"},
 	BizQueryOrder:                {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
+	CheckUsernameAvailability:    {Name: CheckUsernameAvailability, DocumentID: "26122779627399568", Kind: KindQuery, ResponseDiscriminator: "xwa2_username_check"},
 	DeleteNewsletter:             {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
+	GetUsername:                  {Name: GetUsername, DocumentID: "25347099718279209", Kind: KindQuery, ResponseDiscriminator: "xwa2_username_get"},
 	QueryCatalog:                 {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
 	QueryCatalogProduct:          {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},
 	QueryProductCollections:      {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
 	QueryProductListCatalog:      {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
 	QueryProductSingleCollection: {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
+	SetUsername:                  {Name: SetUsername, DocumentID: "25757341163897635", Kind: KindMutation, ResponseDiscriminator: "xwa2_username_set"},
+	SetUsernamePIN:               {Name: SetUsernamePIN, DocumentID: "9749436995157074", Kind: KindMutation, ResponseDiscriminator: "xwa2_username_pin_set"},
 }
 
 func Lookup(name OperationName) (Operation, bool) {

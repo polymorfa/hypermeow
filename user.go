@@ -375,24 +375,24 @@ func (cli *Client) ResolveUsername(ctx context.Context, username, key string) (t
 	if len(username) < 3 || len(username) > 35 {
 		return types.UsernameResolution{}, fmt.Errorf("username must contain 3 to 35 characters")
 	}
-	if key != "" {
-		if len(key) != 4 {
-			return types.UsernameResolution{}, fmt.Errorf("username key must contain 4 digits")
-		}
-		for _, char := range key {
-			if char < '0' || char > '9' {
-				return types.UsernameResolution{}, fmt.Errorf("username key must contain 4 digits")
-			}
-		}
+	if key != "" && !usernameKeyRegex.MatchString(key) {
+		return types.UsernameResolution{}, fmt.Errorf("username key must be 4 digits or 6 uppercase letters and digits")
 	}
-	list, err := cli.usync(ctx, []types.JID{types.EmptyJID}, "query", "interactive", []waBinary.Node{
+	resp, err := cli.usyncResponse(ctx, []types.JID{types.EmptyJID}, "query", "interactive", []waBinary.Node{
 		{Tag: "contact", Attrs: waBinary.Attrs{"addressing_mode": "lid"}},
 		{Tag: "business", Content: []waBinary.Node{{Tag: "verified_name"}}},
 	}, UsyncQueryExtras{Username: username, UsernameKey: key})
 	if err != nil {
 		return types.UsernameResolution{}, err
 	}
-	result, err := parseUsernameResolution(list)
+	if err = usyncContactError(resp); err != nil {
+		return types.UsernameResolution{}, err
+	}
+	list, ok := resp.GetOptionalChildByTag("list")
+	if !ok {
+		return types.UsernameResolution{}, &ElementMissingError{Tag: "list", In: "response to usync query"}
+	}
+	result, err := parseUsernameResolution(&list)
 	if err != nil || result.KeyRequired {
 		return result, err
 	}
@@ -1122,6 +1122,18 @@ type UsyncQueryExtras struct {
 }
 
 func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context string, query []waBinary.Node, extra ...UsyncQueryExtras) (*waBinary.Node, error) {
+	resp, err := cli.usyncResponse(ctx, jids, mode, context, query, extra...)
+	if err != nil {
+		return nil, err
+	} else if list, ok := resp.GetOptionalChildByTag("list"); !ok {
+		return nil, &ElementMissingError{Tag: "list", In: "response to usync query"}
+	} else {
+		return &list, nil
+	}
+}
+
+// usyncResponse sends a usync query and returns the whole <usync> response node.
+func (cli *Client) usyncResponse(ctx context.Context, jids []types.JID, mode, context string, query []waBinary.Node, extra ...UsyncQueryExtras) (*waBinary.Node, error) {
 	if cli == nil {
 		return nil, ErrClientIsNil
 	}
@@ -1205,11 +1217,26 @@ func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context st
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to send usync query: %w", err)
-	} else if list, ok := resp.GetOptionalChildByTag("usync", "list"); !ok {
-		return nil, &ElementMissingError{Tag: "list", In: "response to usync query"}
+	} else if usync, ok := resp.GetOptionalChildByTag("usync"); !ok {
+		return nil, &ElementMissingError{Tag: "usync", In: "response to usync query"}
 	} else {
-		return &list, err
+		return &usync, nil
 	}
+}
+
+// usyncContactError returns the error the server put in the <result><contact> node of a usync response, if any.
+// Username lookups that try too many keys fail this way with codes 42901 and 42902.
+func usyncContactError(usync *waBinary.Node) error {
+	errNode, ok := usync.GetOptionalChildByTag("result", "contact", "error")
+	if !ok {
+		return nil
+	}
+	ag := errNode.AttrGetter()
+	iqErr := &IQError{Code: ag.OptionalInt("code"), Text: ag.OptionalString("text")}
+	if known, ok := usernameErrorCodes[iqErr.Code]; ok {
+		return fmt.Errorf("%w: %w", known, iqErr)
+	}
+	return fmt.Errorf("usync contact query failed: %w", iqErr)
 }
 
 func (cli *Client) parseBlocklist(node *waBinary.Node) (*types.Blocklist, []store.LIDMapping) {
@@ -1227,9 +1254,10 @@ func (cli *Client) parseBlocklist(node *waBinary.Node) (*types.Blocklist, []stor
 		}
 
 		item := types.BlocklistItem{
-			LID:    blockedJID,
-			PN:     ag.OptionalJIDOrEmpty("pn_jid"),
-			Active: ag.OptionalBool("active"),
+			LID:      blockedJID,
+			PN:       ag.OptionalJIDOrEmpty("pn_jid"),
+			Username: ag.OptionalString("username"),
+			Active:   ag.OptionalBool("active"),
 		}
 		output.Items = append(output.Items, item)
 		if item.Active && item.LID.Server == types.HiddenUserServer && item.PN.Server == types.DefaultUserServer {
@@ -1275,6 +1303,7 @@ func (cli *Client) GetBlocklist(ctx context.Context, dhash string) (*types.Block
 			cli.Log.Errorf("Failed to store LID mappings from blocklist query: %v", err)
 		}
 	}
+	cli.storeBlocklistUsernames(ctx, blocklist)
 	return blocklist, nil
 }
 
@@ -1343,5 +1372,6 @@ func (cli *Client) UpdateBlocklist(ctx context.Context, jid types.JID, action ev
 		return nil, nil
 	}
 	blocklist, _ := cli.parseBlocklist(&list)
+	cli.storeBlocklistUsernames(ctx, blocklist)
 	return blocklist, err
 }
