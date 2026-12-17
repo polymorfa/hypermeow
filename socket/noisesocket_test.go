@@ -6,6 +6,7 @@ package socket
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -71,11 +72,24 @@ func TestNewNoiseSocketConcurrentClose(t *testing.T) {
 		})
 		close(start)
 		ns, err := newNoiseSocket(fs, nil, nil, nil, func(context.Context, *NoiseSocket, bool) {})
-		if err != nil {
+		wg.Wait()
+		if errors.Is(err, ErrSocketClosed) {
+			continue
+		} else if err != nil {
 			t.Fatal(err)
 		}
-		wg.Wait()
 		ns.Stop(false, false)
+	}
+}
+
+func TestNewNoiseSocketAfterCloseFails(t *testing.T) {
+	fs := newTestFrameSocket(t)
+	fs.Close(0)
+	ns, err := newNoiseSocket(fs, nil, nil, nil, func(context.Context, *NoiseSocket, bool) {
+		t.Error("disconnect handler must not be installed on a closed socket")
+	})
+	if !errors.Is(err, ErrSocketClosed) || ns != nil {
+		t.Fatalf("expected ErrSocketClosed, got %v (socket %v)", err, ns)
 	}
 }
 

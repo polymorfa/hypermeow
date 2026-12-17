@@ -44,9 +44,13 @@ func newNoiseSocket(
 		onFrame:      frameHandler,
 		stopConsumer: make(chan struct{}),
 	}
-	fs.SetOnDisconnect(func(ctx context.Context, remote bool) {
+	// The socket can close after the handshake's last frame and before this
+	// point. Fail then, rather than return a socket nobody will be told about.
+	if !fs.setOnDisconnectIfOpen(func(ctx context.Context, remote bool) {
 		disconnectHandler(ctx, ns, remote)
-	})
+	}) {
+		return nil, ErrSocketClosed
+	}
 	go ns.consumeFrames(fs.Context(), fs.Frames)
 	return ns, nil
 }
