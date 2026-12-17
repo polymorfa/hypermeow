@@ -236,6 +236,10 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 		err = ErrRecipientADJID
 		return
 	}
+	if unwrapBusinessMessage(message).GetButtonsMessage() != nil {
+		err = ErrButtonsMessageUnsupported
+		return
+	}
 	ownID := cli.getOwnID()
 	if ownID.IsEmpty() {
 		err = ErrNotLoggedIn
@@ -1076,6 +1080,8 @@ func getButtonTypeFromMessage(msg *waE2E.Message) string {
 	case msg.TemplateMessage != nil && msg.TemplateMessage.GetHydratedTemplate() != nil:
 		return "template"
 	case msg.ButtonsMessage != nil:
+		// SendMessage refuses a new buttonsMessage. This only serves retry
+		// receipts for one sent before that.
 		return "buttons"
 	case msg.ListMessage != nil:
 		return "list"
@@ -1088,35 +1094,30 @@ func getButtonTypeFromMessage(msg *waE2E.Message) string {
 	}
 }
 
-func buildNativeFlowBizNode(msg *waE2E.Message, nowUnix int64) waBinary.Node {
-	name := "mixed"
-	for msg != nil {
+// unwrapBusinessMessage follows the view-once and ephemeral wrappers that
+// getButtonTypeFromMessage also follows.
+func unwrapBusinessMessage(msg *waE2E.Message) *waE2E.Message {
+	for {
 		switch {
-		case msg.ViewOnceMessage != nil:
-			msg = msg.ViewOnceMessage.Message
-		case msg.ViewOnceMessageV2 != nil:
-			msg = msg.ViewOnceMessageV2.Message
-		case msg.ViewOnceMessageV2Extension != nil:
-			msg = msg.ViewOnceMessageV2Extension.Message
-		case msg.EphemeralMessage != nil:
-			msg = msg.EphemeralMessage.Message
+		case msg.GetViewOnceMessage() != nil:
+			msg = msg.GetViewOnceMessage().GetMessage()
+		case msg.GetViewOnceMessageV2() != nil:
+			msg = msg.GetViewOnceMessageV2().GetMessage()
+		case msg.GetViewOnceMessageV2Extension() != nil:
+			msg = msg.GetViewOnceMessageV2Extension().GetMessage()
+		case msg.GetEphemeralMessage() != nil:
+			msg = msg.GetEphemeralMessage().GetMessage()
 		default:
-			goto unwrapped
+			return msg
 		}
 	}
-unwrapped:
-	if interactive := msg.GetInteractiveMessage(); interactive != nil {
-		if buttons := interactive.GetNativeFlowMessage().GetButtons(); len(buttons) > 0 && buttons[0].GetName() != "" {
-			candidate := buttons[0].GetName()
-			name = candidate
-			for _, button := range buttons[1:] {
-				if button.GetName() != candidate {
-					name = "mixed"
-					break
-				}
-			}
-		}
-	}
+}
+
+// buildNativeFlowBizNode always names the flow "mixed". WhatsApp Web accepts
+// "mixed" for any button set and still validates each flow from the buttons
+// (WAWebE2EProtoUtils.isValidNativeFlowName). A button name is not always its
+// flow name (review_and_pay is order_details), so copying it could fail that check.
+func buildNativeFlowBizNode(nowUnix int64) waBinary.Node {
 	return waBinary.Node{
 		Tag: "biz",
 		Attrs: waBinary.Attrs{
@@ -1125,7 +1126,7 @@ unwrapped:
 			"privacy_mode_ts": strconv.FormatInt(nowUnix, 10),
 		},
 		Content: []waBinary.Node{
-			{Tag: "interactive", Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"}, Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": name, "v": "9"}}}},
+			{Tag: "interactive", Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"}, Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": "mixed", "v": "9"}}}},
 			{Tag: "quality_control", Attrs: waBinary.Attrs{"source_type": "third_party"}},
 		},
 	}
@@ -1280,7 +1281,7 @@ func (cli *Client) getMessageContent(
 			// and WhatsApp Web never sends one from a Linked Device.
 			content = append(content, waBinary.Node{Tag: "biz"})
 		} else if buttonType == "native_flow" {
-			content = append(content, buildNativeFlowBizNode(message, time.Now().Unix()))
+			content = append(content, buildNativeFlowBizNode(time.Now().Unix()))
 		} else {
 			content = append(content, waBinary.Node{
 				Tag: "biz",
