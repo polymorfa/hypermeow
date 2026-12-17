@@ -94,10 +94,11 @@ type deviceCache struct {
 
 // Client contains everything necessary to connect to and interact with the WhatsApp web API.
 type Client struct {
-	Store   *store.Device
-	Log     waLog.Logger
-	recvLog waLog.Logger
-	sendLog waLog.Logger
+	assignments assignmentState
+	Store       *store.Device
+	Log         waLog.Logger
+	recvLog     waLog.Logger
+	sendLog     waLog.Logger
 
 	socket           *socket.NoiseSocket
 	socketLock       sync.RWMutex
@@ -136,7 +137,9 @@ type Client struct {
 
 	// EmitStickerEventsOnFullSync emits favorite and recent-removal snapshot events.
 	EmitStickerEventsOnFullSync bool
-	AppStateDebugLogs           bool
+	// EmitAssignmentEventsOnFullSync emits Business agents and assignments, including replacement removals.
+	EmitAssignmentEventsOnFullSync bool
+	AppStateDebugLogs              bool
 
 	AutomaticMessageRerequestFromPhone bool
 	pendingPhoneRerequests             map[types.MessageID]context.CancelFunc

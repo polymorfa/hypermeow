@@ -390,3 +390,16 @@ for one-call guests, not WhatsApp server limits.
 Registration error strings omit provider response text. Typed `guest.Error`
 fields and unwrapped causes remain available for explicit diagnostics and may
 contain reflected request data; avoid logging them without redaction.
+
+### Business chat assignment
+
+This requires a WhatsApp Business account with `smb_md_agent_chat_assignment_enabled`.
+Use `Client.GetAgents`, `GetChatAgent` and `GetAssignedChats` after regular app
+state sync. Pass the chat JID (LID when available) to `AssignChat` or
+`UnassignChat`. Subscribe to `events.DeviceAgent` and `events.ChatAssignment`.
+Unknown agents delay assignment events until synced. An empty agent ID means
+unassigned. SQL stores persist this state. Custom app state stores can implement
+`store.AssignmentStore` for persistence, otherwise state lasts for the client
+lifetime. Existing sessions may need a one-time full regular sync to bootstrap
+historical state. Opened status is separate and unsupported. Only the sync
+format has been verified, not live server eligibility or acceptance.
