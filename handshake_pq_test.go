@@ -18,7 +18,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,6 +163,7 @@ type testNoiseServer struct {
 	kemPriv    *mlkem512.PrivateKey
 	cert       []byte
 	lastMode   atomic.Value
+	results    chan string
 	server     *httptest.Server
 	handshakeN atomic.Int32
 }
@@ -181,6 +185,7 @@ func newTestNoiseServer(t *testing.T, root *keys.KeyPair) *testNoiseServer {
 		kemPub:  kemPub,
 		kemPriv: kemPriv,
 		cert:    makeTestCertChain(t, root, static),
+		results: make(chan string, 16),
 	}
 	s.server = httptest.NewServer(http.HandlerFunc(s.handleWS))
 	t.Cleanup(s.server.Close)
@@ -206,6 +211,18 @@ func (s *testNoiseServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ws.CloseNow()
+
+	// Every connection reports exactly one result: the pattern it completed,
+	// or a failure, sent only after the fixture has checked the client's
+	// last handshake message.
+	reported := false
+	report := func(result string) {
+		if !reported {
+			reported = true
+			s.results <- result
+		}
+	}
+	defer report("handshake failed")
 
 	readFrame := func(first bool) ([]byte, error) {
 		_, raw, err := ws.Read(r.Context())
@@ -415,6 +432,7 @@ func (s *testNoiseServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.handshakeN.Add(1)
+	report(fmt.Sprint(s.lastMode.Load()))
 	// Verify post-handshake encrypted transport works: send an encrypted <success> node
 	// using the server's write key (= client's read key).
 	// Reuse NoiseHandshake.Finish? We can't call Finish directly without FrameSocket,
@@ -424,6 +442,18 @@ func (s *testNoiseServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		if _, _, err := ws.Read(r.Context()); err != nil {
 			return
 		}
+	}
+}
+
+// waitHandshake returns the result of the fixture's next connection.
+func (s *testNoiseServer) waitHandshake(t *testing.T) string {
+	t.Helper()
+	select {
+	case result := <-s.results:
+		return result
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the fixture's handshake result")
+		return ""
 	}
 }
 
@@ -469,7 +499,7 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("XX connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv1.lastMode.Load(); got != "XX" {
+		if got := srv1.waitHandshake(t); got != "XX" {
 			t.Fatalf("expected XX, got %v", got)
 		}
 		cached := cli.GetServerNoiseKeys()
@@ -482,7 +512,7 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("IK connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv1.lastMode.Load(); got != "IK" {
+		if got := srv1.waitHandshake(t); got != "IK" {
 			t.Fatalf("expected IK, got %v", got)
 		}
 
@@ -492,7 +522,7 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("XXfallback connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv2.lastMode.Load(); got != "XXfallback" {
+		if got := srv2.waitHandshake(t); got != "XXfallback" {
 			t.Fatalf("expected XXfallback, got %v", got)
 		}
 		if got := cli.GetServerNoiseKeys(); got == nil || got.Static != *srv2.static.Pub {
@@ -504,7 +534,7 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("post-fallback IK connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv2.lastMode.Load(); got != "IK" {
+		if got := srv2.waitHandshake(t); got != "IK" {
 			t.Fatalf("expected IK after fallback, got %v", got)
 		}
 	})
@@ -518,7 +548,7 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("XXkem-FS connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv1.lastMode.Load(); got != "XXkem-FS" {
+		if got := srv1.waitHandshake(t); got != "XXkem-FS" {
 			t.Fatalf("expected XXkem-FS, got %v", got)
 		}
 		cached := cli.GetServerNoiseKeys()
@@ -531,7 +561,7 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("IKkem-FS connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv1.lastMode.Load(); got != "IKkem-FS" {
+		if got := srv1.waitHandshake(t); got != "IKkem-FS" {
 			t.Fatalf("expected IKkem-FS, got %v", got)
 		}
 
@@ -549,7 +579,7 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("XXkem-FSfallback (KEM rotated) connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv1.lastMode.Load(); got != "XXkem-FSfallback" {
+		if got := srv1.waitHandshake(t); got != "XXkem-FSfallback" {
 			t.Fatalf("expected XXkem-FSfallback on rotated KEM key, got %v", got)
 		}
 		if got := cli.GetServerNoiseKeys(); got == nil || !bytes.Equal(got.MLKEM512, srv1.kemPub) {
@@ -562,17 +592,65 @@ func TestNoiseHandshakeLoopbackPatterns(t *testing.T) {
 			t.Fatalf("XXkem-FSfallback (srv2) connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv2.lastMode.Load(); got != "XXkem-FSfallback" {
+		if got := srv2.waitHandshake(t); got != "XXkem-FSfallback" {
 			t.Fatalf("expected XXkem-FSfallback on srv2, got %v", got)
 		}
 		if err := cli.Connect(); err != nil {
 			t.Fatalf("post-fallback IKkem-FS connect failed: %v", err)
 		}
 		cli.Disconnect()
-		if got := srv2.lastMode.Load(); got != "IKkem-FS" {
+		if got := srv2.waitHandshake(t); got != "IKkem-FS" {
 			t.Fatalf("expected IKkem-FS after fallback, got %v", got)
 		}
 	})
+	t.Run("pq_undecodable_cached_KEM_key_runs_XXkem_FS", func(t *testing.T) {
+		cli := newTestHandshakeClient(t, srv1)
+		cli.NoiseHandshakeMode = NoiseHandshakePQ
+		// The right length, but every coefficient is out of range.
+		invalid := bytes.Repeat([]byte{0xff}, mlkem512.PublicKeySize)
+		if validMLKEM512PublicKey(invalid) {
+			t.Fatal("expected the all-0xff key to fail decoding")
+		}
+		cli.SetServerNoiseKeys(&ServerNoiseKeys{Static: *srv1.static.Pub, MLKEM512: invalid})
+		if err := cli.Connect(); err != nil {
+			t.Fatalf("connect with undecodable cached KEM key failed: %v", err)
+		}
+		cli.Disconnect()
+		if got := srv1.waitHandshake(t); got != "XXkem-FS" {
+			t.Fatalf("expected XXkem-FS, got %v", got)
+		}
+		if got := cli.GetServerNoiseKeys(); got == nil || !bytes.Equal(got.MLKEM512, srv1.kemPub) {
+			t.Fatalf("expected the cached ML-KEM-512 key to be replaced")
+		}
+	})
+}
+
+func TestXXClientPayloadBuiltAfterServerHelloValidation(t *testing.T) {
+	cli := newTestHandshakeClient(t, newTestNoiseServer(t, keys.NewKeyPair()))
+	called := false
+	cli.GetClientPayload = func() *waWa6.ClientPayload {
+		called = true
+		return cli.Store.GetClientPayload()
+	}
+	ephemeral := keys.NewKeyPair()
+	for name, hello := range map[string]*waWa6.HandshakeMessage_ServerHello{
+		"missing": nil,
+		"undecryptable": {
+			Ephemeral: keys.NewKeyPair().Pub[:],
+			Static:    bytes.Repeat([]byte{1}, 48),
+			Payload:   bytes.Repeat([]byte{2}, 64),
+		},
+	} {
+		nh := socket.NewNoiseHandshake()
+		nh.Start(socket.NoiseStartPattern, socket.WAConnHeader)
+		nh.Authenticate(ephemeral.Pub[:])
+		if _, err := cli.finishXXServerHello(nh, nil, *ephemeral, hello, nil, false, false); err == nil {
+			t.Fatalf("%s ServerHello: expected an error", name)
+		}
+		if called {
+			t.Fatalf("%s ServerHello: client payload was built before validation", name)
+		}
+	}
 }
 
 func testBarbackRootKey() [32]byte {
@@ -611,9 +689,9 @@ func TestBarbackPQNoiseInterop(t *testing.T) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, barbackBin, "--no-tls", "--port", fmt.Sprintf("%d", port))
-	var logBuf bytes.Buffer
-	cmd.Stdout = &logBuf
-	cmd.Stderr = &logBuf
+	logBuf := &lockedBuffer{}
+	cmd.Stdout = logBuf
+	cmd.Stderr = logBuf
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed to start barback: %v", err)
 	}
@@ -710,13 +788,38 @@ func TestBarbackPQNoiseInterop(t *testing.T) {
 	// 5. Classical IK 0-RTT resume against Barback using refreshed key
 	connectAndExpectQR(t, classicCli)
 
-	// Also verify Barback logged the actual handshake patterns we exercised!
+	// Barback logs one "Processed ClientHello (<pattern>, ...)" line per
+	// connection. Check the exact pattern of each connection, in order.
 	logs := logBuf.String()
-	for _, want := range []string{"XxKemFs", "IkKemFs", "XxKemFsFallback", "XxFallback", "Ik"} {
-		if !strings.Contains(logs, want) {
-			t.Errorf("expected Barback logs to contain pattern %q;\nlogs:\n%s", want, logs)
-		}
+	var got []string
+	for _, m := range barbackClientHelloPattern.FindAllStringSubmatch(logs, -1) {
+		got = append(got, m[1])
 	}
+	want := []string{"XxKemFs", "IkKemFs", "XxKemFsFallback", "XxFallback", "Ik"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Barback handshake patterns = %q, want %q;\nlogs:\n%s", got, want, logs)
+	}
+}
+
+var barbackClientHelloPattern = regexp.MustCompile(`Processed ClientHello \(([A-Za-z]+),`)
+
+// lockedBuffer lets the test read Barback's output while the process is
+// still writing it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // Keep unused import check satisfied if waBinary is only referenced via types.

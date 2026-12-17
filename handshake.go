@@ -113,6 +113,14 @@ func parsePQServerHelloPayload(payload []byte) (mlkemPub []byte, certBytes []byt
 	return payload[pkStart:pkEnd], payload[pkEnd:], nil
 }
 
+func validMLKEM512PublicKey(raw []byte) bool {
+	if len(raw) != mlkem512.PublicKeySize {
+		return false
+	}
+	var pk mlkem512.PublicKey
+	return pk.Unpack(raw) == nil
+}
+
 func encapsulateMLKEM512(rawPubKey []byte) (ct []byte, ss []byte, err error) {
 	if len(rawPubKey) != mlkem512.PublicKeySize {
 		return nil, nil, fmt.Errorf("invalid ML-KEM-512 public key length %d (expected %d)", len(rawPubKey), mlkem512.PublicKeySize)
@@ -166,7 +174,10 @@ func decodePQIKServerCiphertextTLV(tlv []byte) ([]byte, error) {
 func (cli *Client) doHandshake(fs *socket.FrameSocket, ephemeralKP keys.KeyPair) (chan *waBinary.Node, error) {
 	cached := cli.GetServerNoiseKeys()
 	if cli.NoiseHandshakeMode == NoiseHandshakePQ {
-		if cached != nil && len(cached.MLKEM512) == mlkem512.PublicKeySize {
+		// A cached key that doesn't decode can never be used for IKkem-FS, so
+		// treat it like a cache miss and run a full XXkem-FS handshake, which
+		// replaces it.
+		if cached != nil && validMLKEM512PublicKey(cached.MLKEM512) {
 			return cli.doIKKemFSHandshake(fs, ephemeralKP, cached)
 		}
 		return cli.doXXHandshake(fs, ephemeralKP, true)
@@ -202,11 +213,8 @@ func (cli *Client) doXXHandshake(fs *socket.FrameSocket, ephemeralKP keys.KeyPai
 	if err != nil {
 		return nil, err
 	}
-	payloadBytes, err := cli.marshalClientPayload()
-	if err != nil {
-		return nil, err
-	}
-	return cli.finishXXServerHello(nh, fs, ephemeralKP, handshakeResponse.GetServerHello(), payloadBytes, pq, cli.EnableNoiseIKResume || pq)
+	// The client payload is built only after the server's reply is validated.
+	return cli.finishXXServerHello(nh, fs, ephemeralKP, handshakeResponse.GetServerHello(), nil, pq, cli.EnableNoiseIKResume || pq)
 }
 
 func (cli *Client) doIKHandshake(fs *socket.FrameSocket, ephemeralKP keys.KeyPair, cached *ServerNoiseKeys) (chan *waBinary.Node, error) {
@@ -403,6 +411,8 @@ func (cli *Client) finishXXServerHello(
 	fs *socket.FrameSocket,
 	ephemeralKP keys.KeyPair,
 	serverHello *waWa6.HandshakeMessage_ServerHello,
+	// clientFinishPayloadBytes is the payload an IK attempt already built, or
+	// nil to build it once the ServerHello has been validated.
 	clientFinishPayloadBytes []byte,
 	pq bool,
 	cacheServerKeys bool,
@@ -460,6 +470,12 @@ func (cli *Client) finishXXServerHello(
 		nh.Authenticate(extendedCiphertext)
 		if err = nh.MixIntoKey(ss); err != nil {
 			return nil, fmt.Errorf("failed to mix PQ ClientFinish KEM shared secret: %w", err)
+		}
+	}
+
+	if clientFinishPayloadBytes == nil {
+		if clientFinishPayloadBytes, err = cli.marshalClientPayload(); err != nil {
+			return nil, err
 		}
 	}
 
