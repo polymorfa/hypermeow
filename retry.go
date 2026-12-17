@@ -278,6 +278,10 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	} else if msg == nil {
 		return fmt.Errorf("couldn't find message %s", messageID)
 	}
+	if msg.wa.GetMessageHistoryBundle() != nil {
+		// The ordinary group retry path does not retain the original direct fanout.
+		return nil
+	}
 	if cli.isShadow() && msg.fb != nil {
 		return ErrShadowV3Unsupported
 	}
