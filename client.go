@@ -261,6 +261,19 @@ type Client struct {
 	// after decoding but before standard dispatch. See [RawNodeHandler].
 	RawNodeHandler RawNodeHandler
 
+	// ConnectGate, if non-nil, runs when WhatsApp accepts the login, before the
+	// client reports itself connected. Install it before Connect. While it runs,
+	// the read loop, keepalives and responses to this client's own requests keep
+	// working. Every other node, starting with <success>, is kept in wire order
+	// and reaches neither RawNodeHandler nor any other handler. Responses
+	// delivered during the hold also skip RawNodeHandler.
+	//
+	// Returning true processes the kept nodes in order. Returning false closes
+	// the connection without an automatic reconnect or a Disconnected event. So
+	// do more than 256 kept nodes and [ConnectGateTimeout]; both cancel ctx, as
+	// does the end of the connection. Discarded nodes were never acknowledged.
+	ConnectGate ConnectGate
+
 	// ServerABPropsSync optionally completes a server AB-props task before its
 	// acknowledgement. Install before Connect. A nil handler preserves ordinary
 	// dispatch. A returned error withholds the ack; an ordinary unsuccessful sync
@@ -1084,24 +1097,37 @@ func (cli *Client) RemoveEventHandlers() {
 }
 
 func (cli *Client) makeFrameHandler(queue chan *waBinary.Node) func(ctx context.Context, data []byte) {
+	hold := cli.newConnectHold(queue)
 	return func(ctx context.Context, data []byte) {
-		cli.handleFrame(ctx, data, queue)
+		if node := cli.decodeFrame(data); node != nil {
+			hold.receive(ctx, node)
+		}
 	}
 }
 
 func (cli *Client) handleFrame(ctx context.Context, data []byte, queue chan *waBinary.Node) {
+	if node := cli.decodeFrame(data); node != nil {
+		cli.handleDecodedNode(ctx, node, queue)
+	}
+}
+
+func (cli *Client) decodeFrame(data []byte) *waBinary.Node {
 	decompressed, err := waBinary.Unpack(data)
 	if err != nil {
 		cli.Log.Warnf("Failed to decompress frame: %v", err)
 		cli.Log.Debugf("Errored frame hex: %s", hex.EncodeToString(data))
-		return
+		return nil
 	}
 	node, err := waBinary.Unmarshal(decompressed)
 	if err != nil {
 		cli.Log.Warnf("Failed to decode node in frame: %v", err)
 		cli.Log.Debugf("Errored frame hex: %s", hex.EncodeToString(decompressed))
-		return
+		return nil
 	}
+	return node
+}
+
+func (cli *Client) handleDecodedNode(ctx context.Context, node *waBinary.Node, queue chan *waBinary.Node) {
 	if h := cli.RawNodeHandler; h != nil {
 		modified, drop := h(ctx, node)
 		if drop {
