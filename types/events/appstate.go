@@ -230,3 +230,19 @@ type RemoveRecentSticker struct {
 	Action       *waSyncAction.RemoveRecentStickerAction
 	FromFullSync bool
 }
+
+// DeviceAgent is emitted for changes to a business agent. Removed indicates a hard deletion.
+type DeviceAgent struct {
+	Agent        types.DeviceAgent
+	Removed      bool
+	Timestamp    time.Time
+	FromFullSync bool
+}
+
+// ChatAssignment is emitted when the agent becomes known or a chat is unassigned (empty AgentID).
+type ChatAssignment struct {
+	JID          types.JID
+	AgentID      string
+	Timestamp    time.Time
+	FromFullSync bool
+}
