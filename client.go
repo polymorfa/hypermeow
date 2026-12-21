@@ -270,9 +270,12 @@ type Client struct {
 	//
 	// Returning true processes the kept nodes in order. Returning false closes
 	// the connection without an automatic reconnect or a Disconnected event. So
-	// do more than 256 kept nodes and [ConnectGateTimeout]; both cancel ctx, as
+	// do more than 256 kept nodes and ConnectGateTimeout; both cancel ctx, as
 	// does the end of the connection. Discarded nodes were never acknowledged.
 	ConnectGate ConnectGate
+	// ConnectGateTimeout is the longest ConnectGate may take. Zero means
+	// [DefaultConnectGateTimeout]. Install it before Connect.
+	ConnectGateTimeout time.Duration
 
 	// ServerABPropsSync optionally completes a server AB-props task before its
 	// acknowledgement. Install before Connect. A nil handler preserves ordinary

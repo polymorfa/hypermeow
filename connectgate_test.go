@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
@@ -162,17 +163,34 @@ func TestConnectGateHoldsAFullQueue(t *testing.T) {
 	}
 }
 
-func TestConnectGateTimesOut(t *testing.T) {
-	f := newGateFixture(t)
-	hold := f.cli.newConnectHold(f.queue)
-	hold.timeout = 10 * time.Millisecond
-	hold.receive(f.ctx, &waBinary.Node{Tag: "success"})
-	<-f.entered
-	eventually(t, "the connection outlived the gate timeout", f.cli.isExpectedDisconnect)
-	f.answer <- true
-	time.Sleep(20 * time.Millisecond)
-	if got := f.order(); len(got) != 0 {
-		t.Fatalf("a late answer was served: %v", got)
+func TestConnectGateTimeout(t *testing.T) {
+	for name, test := range map[string]struct{ set, want time.Duration }{
+		"default": {0, DefaultConnectGateTimeout},
+		"set":     {20 * time.Minute, 20 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newGateFixture(t)
+				f.cli.ConnectGateTimeout = test.set
+				f.send("success", "")
+				<-f.entered
+				time.Sleep(test.want - time.Second)
+				synctest.Wait()
+				if f.cli.isExpectedDisconnect() {
+					t.Fatal("the connection closed before the timeout")
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if !f.cli.isExpectedDisconnect() {
+					t.Fatal("the connection outlived the timeout")
+				}
+				f.answer <- true
+				synctest.Wait()
+				if got := f.order(); len(got) != 0 {
+					t.Fatalf("a late answer was served: %v", got)
+				}
+			})
+		})
 	}
 }
 

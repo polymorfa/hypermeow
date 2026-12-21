@@ -20,8 +20,9 @@ const (
 	// maxConnectGateNodes includes the <success> node. It must not exceed
 	// handlerQueueSize, so a released hold always fits the handler queue.
 	maxConnectGateNodes = handlerQueueSize
-	// ConnectGateTimeout is the longest a [ConnectGate] can hold a connection.
-	ConnectGateTimeout = 5 * time.Minute
+	// DefaultConnectGateTimeout bounds a [ConnectGate] when
+	// [Client.ConnectGateTimeout] is not set.
+	DefaultConnectGateTimeout = 5 * time.Minute
 )
 
 type connectHoldPhase uint8
@@ -40,9 +41,8 @@ const (
 // connectHold keeps one socket's inbound nodes in wire order while a
 // [ConnectGate] decides. Only that socket's read goroutine calls receive.
 type connectHold struct {
-	cli     *Client
-	queue   chan *waBinary.Node
-	timeout time.Duration
+	cli   *Client
+	queue chan *waBinary.Node
 
 	mu     sync.Mutex
 	phase  connectHoldPhase
@@ -51,7 +51,7 @@ type connectHold struct {
 }
 
 func (cli *Client) newConnectHold(queue chan *waBinary.Node) *connectHold {
-	return &connectHold{cli: cli, queue: queue, timeout: ConnectGateTimeout}
+	return &connectHold{cli: cli, queue: queue}
 }
 
 func (h *connectHold) receive(ctx context.Context, node *waBinary.Node) {
@@ -64,7 +64,11 @@ func (h *connectHold) receive(ctx context.Context, node *waBinary.Node) {
 			h.cli.handleDecodedNode(ctx, node, h.queue)
 			return
 		}
-		gateCtx, cancel := context.WithTimeout(ctx, h.timeout)
+		timeout := h.cli.ConnectGateTimeout
+		if timeout <= 0 {
+			timeout = DefaultConnectGateTimeout
+		}
+		gateCtx, cancel := context.WithTimeout(ctx, timeout)
 		h.phase, h.nodes, h.cancel = connectWaiting, []*waBinary.Node{node}, cancel
 		h.mu.Unlock()
 		go h.decide(ctx, gateCtx, gate, node)
