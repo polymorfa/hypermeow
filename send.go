@@ -219,6 +219,9 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	} else if len(extra) == 1 {
 		req = extra[0]
 	}
+	if message.GetMessageHistoryBundle() != nil && (to.Server != types.GroupServer || req.Peer || !req.InlineBotJID.IsEmpty()) {
+		return resp, fmt.Errorf("history bundles require a group destination")
+	}
 	if req.GuardedSend != nil {
 		if req.ID == "" || req.Timeout < 0 || req.GuardedSend.Admit == nil || req.GuardedSend.Entered == nil || req.Peer || !req.InlineBotJID.IsEmpty() ||
 			(to.Server != types.DefaultUserServer && to.Server != types.HiddenUserServer) || to.IsBot() ||
@@ -422,8 +425,8 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	resp.DebugTimings.Queue = time.Since(start)
 	defer cli.messageSendLock.Unlock()
 
-	// Peer message retries aren't implemented yet. Guarded sends are never cached for retry.
-	if !req.Peer && req.GuardedSend == nil {
+	// Direct history bundles, peer messages and guarded sends do not use the message retry cache.
+	if !req.Peer && req.GuardedSend == nil && message.GetMessageHistoryBundle() == nil {
 		err = cli.addRecentMessage(ctx, to, req.ID, message, nil)
 		if err != nil {
 			return
@@ -799,12 +802,13 @@ func (cli *Client) sendNewsletter(
 }
 
 type nodeExtraParams struct {
-	guardedSend     *GuardedSendHooks
-	botNode         *waBinary.Node
-	metaNode        *waBinary.Node
-	additionalNodes *[]waBinary.Node
-	addressingMode  types.AddressingMode
-	peerRecipientPN types.JID
+	groupHistoryFanout bool
+	guardedSend        *GuardedSendHooks
+	botNode            *waBinary.Node
+	metaNode           *waBinary.Node
+	additionalNodes    *[]waBinary.Node
+	addressingMode     types.AddressingMode
+	peerRecipientPN    types.JID
 }
 
 func (cli *Client) sendGroup(
@@ -820,6 +824,9 @@ func (cli *Client) sendGroup(
 	if cli.isShadow() {
 		// A shadow would otherwise mint a sender key into the seeded snapshot.
 		return "", nil, ErrShadowGroupUnsupported
+	}
+	if message.GetMessageHistoryBundle() != nil {
+		return cli.sendGroupHistoryBundle(ctx, ownID, to, participants, id, message, timings, extraParams)
 	}
 	start := time.Now()
 	plaintext, _, err := marshalMessage(to, message)
@@ -1030,6 +1037,8 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		return "sticker"
 	case msg.StickerPackMessage != nil:
 		return "sticker_pack"
+	case msg.MessageHistoryBundle != nil:
+		return "group_history"
 	case msg.DocumentMessage != nil:
 		return "document"
 	case msg.AudioMessage != nil:
@@ -1267,7 +1276,14 @@ func (cli *Client) getMessageContent(
 	if extraParams.botNode != nil {
 		content = append(content, *extraParams.botNode)
 	}
-	if extraParams.metaNode != nil {
+	if message.GetMessageHistoryNotice() != nil {
+		meta := waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{}}
+		if extraParams.metaNode != nil {
+			meta.Attrs = maps.Clone(extraParams.metaNode.Attrs)
+		}
+		meta.Attrs["appdata"] = "group_history"
+		content = append(content, meta)
+	} else if extraParams.metaNode != nil {
 		content = append(content, *extraParams.metaNode)
 	}
 	if extraParams.additionalNodes != nil {
@@ -1318,9 +1334,15 @@ func (cli *Client) prepareMessageNode(
 		})
 	}
 
+	if extraParams.groupHistoryFanout {
+		allDevices = slices.DeleteFunc(allDevices, func(jid types.JID) bool {
+			return !slices.Contains(participants, jid.ToNonAD())
+		})
+	}
+
 	msgType := getTypeFromMessage(message)
 	encAttrs := waBinary.Attrs{}
-	// Only include encMediaType for 1:1 messages (groups don't have a device-sent message plaintext)
+	// Pairwise sends include the media type on each encrypted payload.
 	if encMediaType := getMediaTypeFromMessage(message); dsmPlaintext != nil && encMediaType != "" {
 		encAttrs["mediatype"] = encMediaType
 	}
@@ -1356,6 +1378,17 @@ func (cli *Client) prepareMessageNode(
 	if err != nil {
 		return nil, nil, err
 	}
+	if extraParams.groupHistoryFanout {
+		for _, recipient := range participants[:len(participants)-1] {
+			if !slices.ContainsFunc(participantNodes, func(node waBinary.Node) bool {
+				device, _ := node.Attrs["jid"].(types.JID)
+				return device.ToNonAD() == recipient
+			}) {
+				return nil, nil, fmt.Errorf("group history could not be encrypted for recipient %s", recipient)
+			}
+		}
+	}
+
 	participantNode := waBinary.Node{
 		Tag:     "participants",
 		Content: participantNodes,
@@ -1370,6 +1403,10 @@ func (cli *Client) prepareMessageNode(
 }
 
 func marshalMessage(to types.JID, message *waE2E.Message) (plaintext, dsmPlaintext []byte, err error) {
+	return marshalMessageWithDSM(to, message, to.Server != types.GroupServer && to.Server != types.NewsletterServer)
+}
+
+func marshalMessageWithDSM(to types.JID, message *waE2E.Message, includeDSM bool) (plaintext, dsmPlaintext []byte, err error) {
 	if message == nil && to.Server == types.NewsletterServer {
 		return
 	}
@@ -1379,7 +1416,7 @@ func marshalMessage(to types.JID, message *waE2E.Message) (plaintext, dsmPlainte
 		return
 	}
 
-	if to.Server != types.GroupServer && to.Server != types.NewsletterServer {
+	if includeDSM {
 		dsmPlaintext, err = proto.Marshal(&waE2E.Message{
 			DeviceSentMessage: &waE2E.DeviceSentMessage{
 				DestinationJID: new(to.String()),
