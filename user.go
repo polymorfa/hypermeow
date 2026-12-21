@@ -488,11 +488,19 @@ func (cli *Client) GetBotProfiles(ctx context.Context, botInfo []types.BotListIn
 		return nil, err
 	}
 
+	return parseBotProfiles(list), nil
+}
+
+func parseBotProfiles(list *waBinary.Node) []types.BotProfileInfo {
 	var profiles []types.BotProfileInfo
 	for _, user := range list.GetChildren() {
 		jid := user.AttrGetter().JID("jid")
 		bot := user.GetChildByTag("bot")
-		profile := bot.GetChildByTag("profile")
+		profile, ok := bot.GetOptionalChildByTag("profile")
+		if !ok {
+			// bots without a public profile come back as an empty <bot/>
+			continue
+		}
 		name := string(profile.GetChildByTag("name").Content.([]byte))
 		attributes := string(profile.GetChildByTag("attributes").Content.([]byte))
 		description := string(profile.GetChildByTag("description").Content.([]byte))
@@ -536,7 +544,7 @@ func (cli *Client) GetBotProfiles(ctx context.Context, botInfo []types.BotListIn
 		})
 	}
 
-	return profiles, nil
+	return profiles
 }
 
 func (cli *Client) parseBusinessProfile(node *waBinary.Node) (*types.BusinessProfile, error) {
