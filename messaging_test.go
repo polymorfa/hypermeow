@@ -293,18 +293,36 @@ func TestResponsesDoNotRequestBusinessMetadata(t *testing.T) {
 	}
 }
 
-func TestInteractiveNativeFlowsRequestNamedBusinessMetadata(t *testing.T) {
-	for _, name := range []string{"address_message", "galaxy_message"} {
+// TestNativeFlowsRequestMixedBusinessMetadata checks that every native flow,
+// wrapped or not, gets <native_flow name="mixed">. WhatsApp Web accepts "mixed"
+// for any button set (WAWebE2EProtoUtils.isValidNativeFlowName).
+func TestNativeFlowsRequestMixedBusinessMetadata(t *testing.T) {
+	flow := func(names ...string) *waE2E.Message {
+		buttons := make([]*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton, len(names))
+		for i, name := range names {
+			buttons[i] = &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{Name: proto.String(name)}
+		}
+		return &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+			InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{Buttons: buttons}},
+		}}
+	}
+	inner := flow("galaxy_message")
+	messages := map[string]*waE2E.Message{
+		"quick replies":          flow("quick_reply", "quick_reply"),
+		"url and call":           flow("cta_url", "cta_call"),
+		"review and pay":         flow("review_and_pay"),
+		"address":                flow("address_message"),
+		"view once":              {ViewOnceMessage: &waE2E.FutureProofMessage{Message: inner}},
+		"view once v2":           {ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}},
+		"view once v2 extension": {ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: inner}},
+		"ephemeral":              {EphemeralMessage: &waE2E.FutureProofMessage{Message: inner}},
+	}
+	for name, msg := range messages {
 		t.Run(name, func(t *testing.T) {
-			msg := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
-				InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-					Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{Name: proto.String(name)}},
-				}},
-			}}
 			if got := getButtonTypeFromMessage(msg); got != "native_flow" {
 				t.Fatalf("button type = %q", got)
 			}
-			biz := buildNativeFlowBizNode(msg, 1_700_000_000)
+			biz := buildNativeFlowBizNode(1_700_000_000)
 			if biz.Tag != "biz" || biz.Attrs["actual_actors"] != "2" || biz.Attrs["host_storage"] != "2" || biz.Attrs["privacy_mode_ts"] != "1700000000" {
 				t.Fatalf("unexpected biz attrs: %#v", biz)
 			}
@@ -313,50 +331,35 @@ func TestInteractiveNativeFlowsRequestNamedBusinessMetadata(t *testing.T) {
 				t.Fatalf("unexpected biz children: %#v", biz.Content)
 			}
 			flowChildren := children[0].Content.([]waBinary.Node)
-			if flowChildren[0].Tag != "native_flow" || flowChildren[0].Attrs["name"] != name || flowChildren[0].Attrs["v"] != "9" {
+			if flowChildren[0].Tag != "native_flow" || flowChildren[0].Attrs["name"] != "mixed" || flowChildren[0].Attrs["v"] != "9" {
 				t.Fatalf("unexpected native-flow metadata: %#v", flowChildren[0])
 			}
 		})
 	}
 }
 
-func TestHeterogeneousNativeFlowsRequestMixedBusinessMetadata(t *testing.T) {
-	msg := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
-		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-			Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
-				{Name: proto.String("quick_reply")},
-				{Name: proto.String("cta_url")},
-			},
+// TestSendMessageRefusesButtonsMessage checks that a buttonsMessage, wrapped or
+// not, is refused before anything is sent.
+func TestSendMessageRefusesButtonsMessage(t *testing.T) {
+	buttons := &waE2E.Message{ButtonsMessage: &waE2E.ButtonsMessage{
+		ContentText: proto.String("Choose"),
+		Buttons: []*waE2E.ButtonsMessage_Button{{
+			ButtonID:   proto.String("yes"),
+			ButtonText: &waE2E.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Yes")},
+			Type:       waE2E.ButtonsMessage_Button_RESPONSE.Enum(),
 		}},
 	}}
-	biz := buildNativeFlowBizNode(msg, 1_700_000_000)
-	flow := biz.Content.([]waBinary.Node)[0].Content.([]waBinary.Node)[0]
-	if flow.Attrs["name"] != "mixed" {
-		t.Fatalf("native-flow name = %q", flow.Attrs["name"])
+	messages := map[string]*waE2E.Message{
+		"plain":     buttons,
+		"ephemeral": {EphemeralMessage: &waE2E.FutureProofMessage{Message: buttons}},
+		"view once": {ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: buttons}},
 	}
-}
-
-func TestNativeFlowBusinessMetadataUnwrapsMessages(t *testing.T) {
-	inner := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
-		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-			Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{Name: proto.String("galaxy_message")}},
-		}},
-	}}
-	wrappers := map[string]*waE2E.Message{
-		"view once":              {ViewOnceMessage: &waE2E.FutureProofMessage{Message: inner}},
-		"view once v2":           {ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}},
-		"view once v2 extension": {ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: inner}},
-		"ephemeral":              {EphemeralMessage: &waE2E.FutureProofMessage{Message: inner}},
-	}
-	for name, message := range wrappers {
+	cli := &Client{}
+	for name, msg := range messages {
 		t.Run(name, func(t *testing.T) {
-			if got := getButtonTypeFromMessage(message); got != "native_flow" {
-				t.Fatalf("button type = %q", got)
-			}
-			biz := buildNativeFlowBizNode(message, 1_700_000_000)
-			flow := biz.Content.([]waBinary.Node)[0].Content.([]waBinary.Node)[0]
-			if flow.Attrs["name"] != "galaxy_message" {
-				t.Fatalf("native-flow name = %q", flow.Attrs["name"])
+			_, err := cli.SendMessage(context.Background(), types.NewJID("1234567890", types.DefaultUserServer), msg)
+			if !errors.Is(err, ErrButtonsMessageUnsupported) {
+				t.Fatalf("err = %v", err)
 			}
 		})
 	}

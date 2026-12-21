@@ -113,10 +113,15 @@ var (
 	ErrBroadcastListUnsupported = errors.New("sending to non-status broadcast lists is not yet supported")
 	ErrUnknownServer            = errors.New("can't send message to unknown server")
 	ErrRecipientADJID           = errors.New("message recipient must be a user JID with no device part")
-	ErrServerReturnedError      = errors.New("server returned error")
-	ErrInvalidInlineBotID       = errors.New("invalid inline bot ID")
-	ErrNoPermissionInGroup      = errors.New("no permission to send that message in the group")
-	ErrRecipientNotOnWhatsApp   = errors.New("recipient is not on WhatsApp")
+	// ErrButtonsMessageUnsupported is returned for an outgoing buttonsMessage. WhatsApp Web drops
+	// one sent with native flow business metadata and the phone apps don't render one from a
+	// non-hosted sender. Send an interactiveMessage with native flow buttons instead, for example
+	// with BuildBusinessNativeFlowButtonsMessage.
+	ErrButtonsMessageUnsupported = errors.New("buttonsMessage is not supported: send an interactiveMessage with native flow buttons")
+	ErrServerReturnedError       = errors.New("server returned error")
+	ErrInvalidInlineBotID        = errors.New("invalid inline bot ID")
+	ErrNoPermissionInGroup       = errors.New("no permission to send that message in the group")
+	ErrRecipientNotOnWhatsApp    = errors.New("recipient is not on WhatsApp")
 )
 
 type DownloadHTTPError struct {
