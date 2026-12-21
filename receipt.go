@@ -16,6 +16,7 @@ import (
 	"go.mau.fi/util/ptr"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 )
@@ -29,7 +30,7 @@ func (cli *Client) handleReceipt(ctx context.Context, node *waBinary.Node) {
 	} else if participants != nil {
 		defer cli.maybeDeferredAck(ctx, node)(&cancelled)
 		for _, pcp := range participants {
-			cancelled = cli.handleGroupedReceipt(*receipt, &pcp)
+			cancelled = cli.handleGroupedReceipt(ctx, *receipt, &pcp)
 		}
 	} else {
 		if receipt.Type == types.ReceiptTypeRetry {
@@ -40,14 +41,19 @@ func (cli *Client) handleReceipt(ctx context.Context, node *waBinary.Node) {
 		} else {
 			defer cli.maybeDeferredAck(ctx, node)(&cancelled)
 		}
+		cli.storeContactUsernamesBestEffort(ctx, messageSourceUsernames(&receipt.MessageSource))
 		cancelled = cli.dispatchEvent(receipt)
 	}
 }
 
-func (cli *Client) handleGroupedReceipt(partialReceipt events.Receipt, participants *waBinary.Node) (cancelled bool) {
+func (cli *Client) handleGroupedReceipt(ctx context.Context, partialReceipt events.Receipt, participants *waBinary.Node) (cancelled bool) {
 	pag := participants.AttrGetter()
 	messageID := cmp.Or(pag.OptionalString("key"), pag.OptionalString("message_id"))
 	partialReceipt.MessageIDs = []types.MessageID{messageID}
+	var usernames []store.ContactUsernameEntry
+	defer func() {
+		cli.storeContactUsernamesBestEffort(ctx, usernames)
+	}()
 	for _, child := range participants.GetChildren() {
 		if child.Tag != "user" {
 			cli.Log.Warnf("Unexpected node in grouped receipt participants: %s", &child)
@@ -60,10 +66,12 @@ func (cli *Client) handleGroupedReceipt(partialReceipt events.Receipt, participa
 		}
 		receipt.Timestamp = ag.UnixTime("t")
 		receipt.MessageSource.Sender = ag.JID("jid")
+		receipt.MessageSource.SenderUsername = ag.OptionalString("participant_username")
 		if !ag.OK() {
 			cli.Log.Warnf("Failed to parse user node %s in grouped receipt: %v", &child, ag.Error())
 			continue
 		}
+		usernames = usernameEntryForLID(usernames, []types.JID{receipt.Sender}, receipt.SenderUsername)
 		cancelled = cli.dispatchEvent(&receipt) || cancelled
 	}
 	return
@@ -81,6 +89,9 @@ func (cli *Client) parseReceipt(node *waBinary.Node) (*events.Receipt, []waBinar
 		Timestamp:     ag.UnixTime("t"),
 		Type:          types.ReceiptType(ag.OptionalString("type")),
 		MessageSender: ag.OptionalJIDOrEmpty("recipient"),
+	}
+	if receipt.SenderUsername == "" {
+		receipt.SenderUsername = ag.OptionalString("participant_username")
 	}
 	if source.IsGroup && source.Sender.IsEmpty() {
 		participantTags := node.GetChildrenByTag("participants")

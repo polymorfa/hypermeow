@@ -41,6 +41,26 @@
       "documentId": "9546992575408789",
       "kind": "query",
       "responseDiscriminator": "xwa_product_catalog_get_single_collection"
+    },
+    "GetUsername": {
+      "documentId": "25347099718279209",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_username_get"
+    },
+    "SetUsername": {
+      "documentId": "25757341163897635",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_username_set"
+    },
+    "CheckUsernameAvailability": {
+      "documentId": "26122779627399568",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_username_check"
+    },
+    "SetUsernamePIN": {
+      "documentId": "9749436995157074",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_username_pin_set"
     }
   }
 }
