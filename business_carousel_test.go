@@ -64,7 +64,7 @@ func TestBusinessCarouselRoundTripAndRelayMetadata(t *testing.T) {
 			if getButtonTypeFromMessage(&decoded) != "native_flow" {
 				t.Fatal("carousel must request native business metadata")
 			}
-			biz := buildNativeFlowBizNode(&decoded, 1)
+			biz := buildNativeFlowBizNode(1)
 			if biz.GetChildren()[0].GetChildren()[0].Attrs["name"] != "mixed" {
 				t.Fatal("carousel requires mixed metadata for card controls")
 			}

@@ -1890,7 +1890,7 @@ func TestNativeButtonsWebConstraintsAndBusinessMetadata(t *testing.T) {
 		valid    bool
 		flowName string
 	}{
-		{"ten replies", []BusinessNativeFlowButton{reply, reply, reply, reply, reply, reply, reply, reply, reply, reply}, true, "quick_reply"},
+		{"ten replies", []BusinessNativeFlowButton{reply, reply, reply, reply, reply, reply, reply, reply, reply, reply}, true, "mixed"},
 		{"eleven replies", []BusinessNativeFlowButton{reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply}, false, ""},
 		{"three CTA", []BusinessNativeFlowButton{url, copyButton, url}, true, "mixed"},
 		{"four CTA", []BusinessNativeFlowButton{url, url, url, url}, false, ""},
@@ -1908,7 +1908,7 @@ func TestNativeButtonsWebConstraintsAndBusinessMetadata(t *testing.T) {
 			if got := getButtonTypeFromMessage(msg); got != "native_flow" {
 				t.Fatalf("transport kind=%s", got)
 			}
-			biz := buildNativeFlowBizNode(msg, 1)
+			biz := buildNativeFlowBizNode(1)
 			interactive := biz.GetChildren()[0]
 			if interactive.Attrs["type"] != "native_flow" || interactive.GetChildren()[0].Attrs["name"] != tc.flowName {
 				t.Fatalf("wrong business metadata: %#v", biz)
