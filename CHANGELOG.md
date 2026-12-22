@@ -56,6 +56,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Changed
 
+- Update the default WhatsApp Web version to 2.3000.1057172481.
 - `SendMessage` refuses an outgoing `buttonsMessage`, plain or inside a view-once or ephemeral wrapper, with `ErrButtonsMessageUnsupported`. WhatsApp Web drops a `buttonsMessage` that carries native flow business metadata, and the phone apps don't render one from a non-hosted sender. Send buttons as an `interactiveMessage` with native flow buttons, for example with `BuildBusinessNativeFlowButtonsMessage`. Receiving `buttonsMessage` and `buttonsResponseMessage` is unchanged.
 - Interactive native flow and carousel messages always send `<native_flow name="mixed">` in their `<biz>` node. WhatsApp Web accepts `mixed` for any button set and still checks each flow from the buttons. The button name copied before was not always the flow name WhatsApp Web derives, for example `review_and_pay` is `order_details`.
 
