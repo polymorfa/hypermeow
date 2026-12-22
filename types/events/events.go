@@ -600,6 +600,7 @@ type GroupInfo struct {
 
 	Promote        []types.JID // Users who were promoted to admins
 	Demote         []types.JID // Users who were demoted to normal users
+	Modify         []types.JID // New JIDs for participants who changed their phone number (Sender is the old JID)
 	Suspended      bool        // whether the group is suspended
 	Unsuspended    bool        // whether the group is unsuspended
 	UnknownChanges []*waBinary.Node
