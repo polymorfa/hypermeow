@@ -113,7 +113,7 @@ var (
 	ErrBroadcastListUnsupported = errors.New("sending to non-status broadcast lists is not yet supported")
 	ErrUnknownServer            = errors.New("can't send message to unknown server")
 	ErrRecipientADJID           = errors.New("message recipient must be a user JID with no device part")
-	// ErrButtonsMessageUnsupported rejects raw buttons other than a native copy-code button.
+	// ErrButtonsMessageUnsupported rejects outgoing buttonsMessage payloads; send an interactiveMessage instead.
 	ErrButtonsMessageUnsupported = errors.New("unsupported buttonsMessage: send an interactiveMessage with native flow buttons")
 	ErrServerReturnedError       = errors.New("server returned error")
 	ErrInvalidInlineBotID        = errors.New("invalid inline bot ID")

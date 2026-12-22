@@ -238,7 +238,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 		err = ErrRecipientADJID
 		return
 	}
-	if buttons := unwrapBusinessMessage(message).GetButtonsMessage(); buttons != nil && !isCopyButtons(buttons) {
+	if unwrapBusinessMessage(message).GetButtonsMessage() != nil {
 		err = ErrButtonsMessageUnsupported
 		return
 	}
@@ -1112,12 +1112,10 @@ func getButtonTypeFromMessage(msg *waE2E.Message) string {
 	switch {
 	case msg == nil:
 		return ""
-	case isCopyButtons(msg.ButtonsMessage):
-		return "native_flow"
 	case msg.TemplateMessage != nil && msg.TemplateMessage.GetHydratedTemplate() != nil:
 		return "template"
 	case msg.ButtonsMessage != nil:
-		// Legacy retries only. New reply buttons are rejected by SendMessage.
+		// Legacy retries only. New buttonsMessage sends are rejected by SendMessage.
 		return "buttons"
 	case msg.ListMessage != nil:
 		return "list"
@@ -1150,10 +1148,10 @@ func unwrapBusinessMessage(msg *waE2E.Message) *waE2E.Message {
 	}
 }
 
-func buildNativeFlowBizNode(name string) waBinary.Node {
+func buildNativeFlowBizNode() waBinary.Node {
 	return waBinary.Node{Tag: "biz", Content: []waBinary.Node{{
 		Tag: "interactive", Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"},
-		Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": name, "v": "9"}}},
+		Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": "mixed", "v": "9"}}},
 	}}}
 }
 
@@ -1312,7 +1310,7 @@ func (cli *Client) getMessageContent(
 			// and WhatsApp Web never sends one from a Linked Device.
 			content = append(content, waBinary.Node{Tag: "biz"})
 		} else if buttonType == "native_flow" {
-			content = append(content, buildNativeFlowBizNode(nativeFlowName(cli.Store, message)))
+			content = append(content, buildNativeFlowBizNode())
 		} else {
 			content = append(content, waBinary.Node{
 				Tag: "biz",

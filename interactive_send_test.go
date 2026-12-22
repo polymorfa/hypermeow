@@ -151,10 +151,8 @@ func TestCopyCodeFanoutAndRetry(t *testing.T) {
 		media, business       bool
 		primary, linked, flow string
 	}{
-		{CTACopyModeAuto, false, false, "buttons", "interactive", "mixed"},
+		{CTACopyModeAuto, false, false, "wrapped", "interactive", "mixed"},
 		{"auto", true, false, "wrapped", "interactive", "mixed"},
-		{CTACopyModeButtons, false, false, "buttons", "buttons", "cta_copy"},
-		{CTACopyModeButtons, false, true, "buttons", "buttons", "mixed"},
 		{CTACopyModeWrapped, false, false, "wrapped", "wrapped", "mixed"},
 		{CTACopyModeInteractive, false, false, "interactive", "interactive", "mixed"},
 	} {
@@ -203,12 +201,6 @@ func TestCopyCodeFanoutAndRetry(t *testing.T) {
 					inner := got.GetDocumentWithCaptionMessage().GetMessage()
 					if !proto.Equal(inner, &waE2E.Message{InteractiveMessage: msg.InteractiveMessage}) || got.InteractiveMessage != nil {
 						t.Fatalf("invalid wrapper for %s", jid)
-					}
-				case "buttons":
-					b := got.GetButtonsMessage()
-					if !isCopyButtons(b) || b.GetHeaderType() != waE2E.ButtonsMessage_EMPTY || b.GetContentText() != "Code" || b.GetFooterText() != "Footer" ||
-						!proto.Equal(b.GetContextInfo(), msg.InteractiveMessage.ContextInfo) || b.Buttons[0].NativeFlowInfo.GetParamsJSON() != msg.InteractiveMessage.GetNativeFlowMessage().Buttons[0].GetButtonParamsJSON() || got.InteractiveMessage != nil {
-						t.Fatalf("invalid copy button for %s: %v", jid, b)
 					}
 				}
 				receipt := &events.Receipt{MessageSource: types.MessageSource{Chat: r.chat, Sender: jid, IsFromMe: own}}
@@ -261,9 +253,9 @@ func TestCopyCodeRichContentAndExclusions(t *testing.T) {
 			if !proto.Equal(primary.GetDocumentWithCaptionMessage().GetMessage().GetInteractiveMessage(), msg.InteractiveMessage) || linked != msg {
 				t.Fatal("rich content lost")
 			}
-			a, b := copyCodeMessages(chat, msg, CTACopyModeButtons)
+			a, b := copyCodeMessages(chat, msg, CTACopyModeWrapped)
 			if !proto.Equal(a, primary) || a != b {
-				t.Fatal("buttons override lost rich content")
+				t.Fatal("wrapped override lost rich content")
 			}
 		})
 	}
@@ -271,7 +263,7 @@ func TestCopyCodeRichContentAndExclusions(t *testing.T) {
 	carousel := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
 		InteractiveMessage: &waE2E.InteractiveMessage_CarouselMessage_{CarouselMessage: &waE2E.InteractiveMessage_CarouselMessage{Cards: []*waE2E.InteractiveMessage{msg.InteractiveMessage}}},
 	}}
-	for _, mode := range []CTACopyMode{CTACopyModeAuto, CTACopyModeButtons, CTACopyModeWrapped, CTACopyModeInteractive} {
+	for _, mode := range []CTACopyMode{CTACopyModeAuto, CTACopyModeWrapped, CTACopyModeInteractive} {
 		if a, b := copyCodeMessages(group, msg, mode); a != msg || b != msg {
 			t.Fatal("changed group content")
 		}
@@ -298,18 +290,25 @@ func TestCopyCodeRichContentAndExclusions(t *testing.T) {
 
 func TestRawCopyButtonAdmission(t *testing.T) {
 	r := newInteractiveRelay(t, false, false)
-	msg, _ := copyCodeMessages(r.chat, copyCodeFixture(t), CTACopyModeButtons)
-	node := r.send(t, msg, SendRequestExtra{})
-	checkNativeBiz(t, node, "cta_copy")
-	b := msg.ButtonsMessage.Buttons[0]
+	copyButton := &waE2E.ButtonsMessage_Button{
+		Type: waE2E.ButtonsMessage_Button_NATIVE_FLOW.Enum(),
+		NativeFlowInfo: &waE2E.ButtonsMessage_Button_NativeFlowInfo{
+			Name:       new("cta_copy"),
+			ParamsJSON: new(`{"display_text":"Copy","copy_code":"SAVE20"}`),
+		},
+	}
+	msg := &waE2E.Message{ButtonsMessage: &waE2E.ButtonsMessage{
+		HeaderType:  waE2E.ButtonsMessage_EMPTY.Enum(),
+		ContentText: new("Code"),
+	}}
 	for _, buttons := range [][]*waE2E.ButtonsMessage_Button{
-		{}, {nil}, {b, {Type: waE2E.ButtonsMessage_Button_RESPONSE.Enum()}},
-		{{Type: waE2E.ButtonsMessage_Button_RESPONSE.Enum(), NativeFlowInfo: b.NativeFlowInfo}},
+		{copyButton}, {}, {nil}, {copyButton, {Type: waE2E.ButtonsMessage_Button_RESPONSE.Enum()}},
+		{{Type: waE2E.ButtonsMessage_Button_RESPONSE.Enum(), NativeFlowInfo: copyButton.NativeFlowInfo}},
 		{{Type: waE2E.ButtonsMessage_Button_NATIVE_FLOW.Enum(), NativeFlowInfo: &waE2E.ButtonsMessage_Button_NativeFlowInfo{Name: new("cta_url")}}},
 	} {
 		msg.ButtonsMessage.Buttons = buttons
 		if _, err := r.cli.SendMessage(t.Context(), r.chat, msg); !errors.Is(err, ErrButtonsMessageUnsupported) {
-			t.Fatalf("invalid buttons accepted: %v", err)
+			t.Fatalf("buttonsMessage accepted: %v", err)
 		}
 	}
 }
