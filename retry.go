@@ -7,6 +7,7 @@
 package whatsmeow
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -28,6 +29,7 @@ import (
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waMsgApplication"
 	"github.com/polymorfa/hypermeow/proto/waMsgTransport"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 )
@@ -173,7 +175,75 @@ func parseRecentMessage(format string, buf []byte) (*RecentMessage, error) {
 	return &rm, nil
 }
 
-const recreateSessionTimeout = 1 * time.Hour
+const (
+	recreateSessionTimeout = 1 * time.Hour
+	// baseKeyCheckRetryCount matches WAWebUpdateLocalSignalSession: retry #2
+	// saves the active session's Alice base key, and retries above 2 reset the
+	// local session if the base key is still unchanged.
+	baseKeyCheckRetryCount = 2
+)
+
+type retryBaseKeyID struct {
+	address   string
+	messageID types.MessageID
+}
+
+func (cli *Client) loadSessionBaseKey(ctx context.Context, target types.JID) []byte {
+	sess, err := cli.Store.LoadSession(ctx, target.SignalAddress())
+	if err != nil || sess == nil || sess.IsFresh() {
+		return nil
+	}
+	return bytes.Clone(sess.SessionState().SenderBaseKey())
+}
+
+func (cli *Client) saveRetryBaseKey(ctx context.Context, target types.JID, messageID types.MessageID) {
+	baseKey := cli.loadSessionBaseKey(ctx, target)
+	if len(baseKey) == 0 {
+		return
+	}
+	key := retryBaseKeyID{
+		address:   store.SignalSessionAddress(ctx, target.SignalAddress().String()),
+		messageID: messageID,
+	}
+	cli.retryBaseKeysLock.Lock()
+	putBoundedCache(ensureMap(&cli.retryBaseKeys), key, baseKey, maxRetryBaseKeyEntries)
+	cli.retryBaseKeysLock.Unlock()
+}
+
+func (cli *Client) hasSameRetryBaseKey(ctx context.Context, target types.JID, messageID types.MessageID) bool {
+	key := retryBaseKeyID{
+		address:   store.SignalSessionAddress(ctx, target.SignalAddress().String()),
+		messageID: messageID,
+	}
+	cli.retryBaseKeysLock.Lock()
+	saved, ok := cli.retryBaseKeys[key]
+	cli.retryBaseKeysLock.Unlock()
+	if !ok || len(saved) == 0 {
+		return false
+	}
+	current := cli.loadSessionBaseKey(ctx, target)
+	return len(current) > 0 && bytes.Equal(saved, current)
+}
+
+func (cli *Client) deleteRetryBaseKey(ctx context.Context, target types.JID, messageID types.MessageID) {
+	key := retryBaseKeyID{
+		address:   store.SignalSessionAddress(ctx, target.SignalAddress().String()),
+		messageID: messageID,
+	}
+	cli.retryBaseKeysLock.Lock()
+	delete(cli.retryBaseKeys, key)
+	cli.retryBaseKeysLock.Unlock()
+}
+
+// deleteRetrySessions mirrors WAWebDeleteRetrySessions for unchanged base keys:
+// default-scope resets clear both the classic and PQ pairwise sessions.
+func (cli *Client) deleteRetrySessions(ctx context.Context, target types.JID) error {
+	addr := target.SignalAddress()
+	if err := cli.Store.DeleteSession(ctx, addr); err != nil {
+		return err
+	}
+	return cli.Store.DeleteSession(store.WithPQSession(ctx), addr)
+}
 
 func (cli *Client) shouldRecreateSession(ctx context.Context, retryCount int, jid types.JID) (reason string, recreate bool) {
 	cli.sessionRecreateHistoryLock.Lock()
@@ -362,14 +432,38 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 		retryDevice = hostedSender
 		sessionJID = cli.hostedSignalJID(ctx, hostedSender)
 	}
+	encryptionIdentity := sessionJID
+	if msg.wa != nil && !isHostedSender && receipt.Sender.Server == types.DefaultUserServer {
+		lidForPN, err := cli.Store.LIDs.GetLIDForPN(ctx, receipt.Sender)
+		if err != nil {
+			cli.Log.Warnf("Failed to get LID for %s: %v", receipt.Sender, err)
+		} else if !lidForPN.IsEmpty() {
+			cli.migrateSessionStore(ctx, receipt.Sender, lidForPN)
+			encryptionIdentity = lidForPN
+		}
+	}
+	pqRetryCandidate := msg.wa != nil && !receipt.IsGroup && !isHostedSender && cli.isPQRetryPeer(node) && pqEligibleDevice(encryptionIdentity) && cli.pqSignalGates().oneToOne()
 	_, hasKeys := node.GetOptionalChildByTag("keys")
+	if !hasKeys && retryCount > baseKeyCheckRetryCount && !cli.isShadow() {
+		pqCtx := store.WithPQSession(ctx)
+		sameBaseKey := cli.hasSameRetryBaseKey(ctx, encryptionIdentity, messageID) ||
+			(pqRetryCandidate && cli.hasSameRetryBaseKey(pqCtx, encryptionIdentity, messageID))
+		if sameBaseKey {
+			cli.Log.Debugf("Deleting local session for %s due to unchanged base key on retry #%d for %s", encryptionIdentity, retryCount, messageID)
+			if err := cli.deleteRetrySessions(ctx, encryptionIdentity); err != nil {
+				cli.Log.Warnf("Failed to delete local session for %s after base key match: %v", encryptionIdentity, err)
+			}
+			cli.deleteRetryBaseKey(ctx, encryptionIdentity, messageID)
+			cli.deleteRetryBaseKey(pqCtx, encryptionIdentity, messageID)
+		}
+	}
 	var bundle *prekey.Bundle
 	if hasKeys {
 		bundle, err = nodeToPreKeyBundle(uint32(retryDevice.Device), *node)
 		if err != nil {
 			return fmt.Errorf("failed to read prekey bundle in retry receipt: %w", err)
 		}
-	} else if reason, recreate := cli.shouldRecreateSession(ctx, retryCount, sessionJID); recreate {
+	} else if reason, recreate := cli.shouldRecreateSession(ctx, retryCount, encryptionIdentity); recreate {
 		cli.Log.Debugf("Fetching prekeys for %s for handling retry receipt with no prekey bundle because %s", retryDevice, reason)
 		var keys map[types.JID]preKeyResp
 		keys, err = cli.fetchPreKeys(ctx, []types.JID{retryDevice})
@@ -398,21 +492,9 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	var encrypted *waBinary.Node
 	var includeDeviceIdentity bool
+	retryCtx := ctx
 	if msg.wa != nil {
-		encryptionIdentity := receipt.Sender
-		if isHostedSender {
-			encryptionIdentity = sessionJID
-		} else if receipt.Sender.Server == types.DefaultUserServer {
-			lidForPN, err := cli.Store.LIDs.GetLIDForPN(ctx, receipt.Sender)
-			if err != nil {
-				cli.Log.Warnf("Failed to get LID for %s: %v", receipt.Sender, err)
-			} else if !lidForPN.IsEmpty() {
-				cli.migrateSessionStore(ctx, receipt.Sender, lidForPN)
-				encryptionIdentity = lidForPN
-			}
-		}
-		retryCtx := ctx
-		if !receipt.IsGroup && !isHostedSender && cli.isPQRetryPeer(node) && pqEligibleDevice(encryptionIdentity) && cli.pqSignalGates().oneToOne() {
+		if pqRetryCandidate {
 			retryCtx, bundle, err = cli.preparePQRetrySession(ctx, encryptionIdentity, bundle, hasKeys)
 			if err != nil {
 				return fmt.Errorf("failed to prepare sessions for retry: %w", err)
@@ -430,6 +512,9 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	if err != nil {
 		return fmt.Errorf("failed to encrypt message for retry: %w", err)
+	}
+	if retryCount == baseKeyCheckRetryCount && !cli.isShadow() {
+		cli.saveRetryBaseKey(retryCtx, encryptionIdentity, messageID)
 	}
 	encrypted.Attrs["count"] = retryCount
 
