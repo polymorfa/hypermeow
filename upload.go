@@ -116,7 +116,7 @@ func (cli *Client) upload(ctx context.Context, plaintext []byte, appInfo MediaTy
 	dataHash := sha256.Sum256(dataToUpload)
 	resp.FileEncSHA256 = dataHash[:]
 
-	if appInfo == MediaVideo {
+	if appInfo == MediaVideo || appInfo == MediaAudio {
 		resp.StreamingSidecar, err = makeStreamingSidecar(iv, macKey, bytes.NewReader(dataToUpload))
 		if err != nil {
 			return
@@ -167,7 +167,7 @@ func (cli *Client) UploadReader(ctx context.Context, plaintext io.Reader, tempFi
 		err = fmt.Errorf("failed to seek to start of temporary file: %w", err)
 		return
 	}
-	if appInfo == MediaVideo {
+	if appInfo == MediaVideo || appInfo == MediaAudio {
 		resp.StreamingSidecar, err = makeStreamingSidecar(iv, macKey, tempFile)
 		if err != nil {
 			return
