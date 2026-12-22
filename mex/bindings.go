@@ -28,6 +28,7 @@ const (
 	QueryProductCollections      OperationName = "QueryProductCollections"
 	QueryProductListCatalog      OperationName = "QueryProductListCatalog"
 	QueryProductSingleCollection OperationName = "QueryProductSingleCollection"
+	TransferCommunityOwnership   OperationName = "TransferCommunityOwnership"
 )
 
 type Operation struct {
@@ -46,6 +47,7 @@ var operations = map[OperationName]Operation{
 	QueryProductCollections:      {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
 	QueryProductListCatalog:      {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
 	QueryProductSingleCollection: {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
+	TransferCommunityOwnership:   {Name: TransferCommunityOwnership, DocumentID: "29643783178598899", Kind: KindMutation, ResponseDiscriminator: "xwa2_group_update_users_role"},
 }
 
 func Lookup(name OperationName) (Operation, bool) {

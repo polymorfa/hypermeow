@@ -9,6 +9,7 @@ package whatsmeow
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"go.mau.fi/util/exslices"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/mex"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
@@ -228,6 +230,78 @@ func (cli *Client) DeleteCommunity(ctx context.Context, community types.JID) err
 		return wrapIQError(ErrGroupNotFound, err)
 	}
 	return err
+}
+
+type transferCommunityOwnershipVariables struct {
+	Input transferCommunityOwnershipInput `json:"input"`
+}
+
+type transferCommunityOwnershipInput struct {
+	GroupID     string                       `json:"group_id"`
+	RoleUpdates []communityRoleUpdatePayload `json:"role_updates"`
+}
+
+type communityRoleUpdatePayload struct {
+	NewRole string `json:"new_role"`
+	UserJID string `json:"user_jid"`
+}
+
+func buildTransferCommunityOwnershipVariables(community, newOwner types.JID) (transferCommunityOwnershipVariables, error) {
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return transferCommunityOwnershipVariables{}, err
+	}
+	newOwner, err = validateUserJID(newOwner)
+	if err != nil {
+		return transferCommunityOwnershipVariables{}, err
+	}
+	return transferCommunityOwnershipVariables{
+		Input: transferCommunityOwnershipInput{
+			GroupID: community.String(),
+			RoleUpdates: []communityRoleUpdatePayload{{
+				NewRole: "SUPERADMIN_MEMBER",
+				UserJID: newOwner.String(),
+			}},
+		},
+	}, nil
+}
+
+func decodeTransferCommunityOwnershipResponse(data json.RawMessage, community types.JID) error {
+	var resp struct {
+		Result *struct {
+			GroupID string `json:"group_id"`
+		} `json:"xwa2_group_update_users_role"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("decode transfer community ownership response: %w", err)
+	}
+	if resp.Result == nil {
+		return fmt.Errorf("transfer community ownership response is missing xwa2_group_update_users_role")
+	}
+	if resp.Result.GroupID != community.String() {
+		return fmt.Errorf("transfer community ownership response group_id %q does not match %q", resp.Result.GroupID, community)
+	}
+	return nil
+}
+
+// TransferCommunityOwnership transfers ownership of a community to another admin via MEX.
+func (cli *Client) TransferCommunityOwnership(ctx context.Context, community, newOwner types.JID) error {
+	if cli == nil {
+		return ErrClientIsNil
+	}
+	variables, err := buildTransferCommunityOwnershipVariables(community, newOwner)
+	if err != nil {
+		return err
+	}
+	binding, ok := mex.Lookup(mex.TransferCommunityOwnership)
+	if !ok {
+		return fmt.Errorf("missing TransferCommunityOwnership MEX binding")
+	}
+	data, err := cli.sendMexIQ(ctx, binding.DocumentID, variables)
+	if err != nil {
+		return fmt.Errorf("transfer community ownership: %w", err)
+	}
+	return decodeTransferCommunityOwnershipResponse(data, community)
 }
 
 // ReqCreateSubGroupSuggestion contains the parameters for suggesting a new subgroup in a community.

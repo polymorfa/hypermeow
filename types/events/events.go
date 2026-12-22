@@ -605,6 +605,17 @@ type GroupInfo struct {
 	UnknownChanges []*waBinary.Node
 }
 
+// CommunityOwnerUpdate is emitted when a community's ownership is transferred to another admin.
+type CommunityOwnerUpdate struct {
+	Mex        MexNotificationData
+	JID        types.JID
+	OldOwner   types.JID
+	OldOwnerPN types.JID
+	Notify     string
+	NewOwner   types.JID
+	Timestamp  time.Time
+}
+
 // Picture is emitted when a user's profile picture or group's photo is changed.
 //
 // You can use Client.GetProfilePictureInfo to get the actual image URL after this event.

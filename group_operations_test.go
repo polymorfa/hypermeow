@@ -6,12 +6,15 @@ package whatsmeow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/mex"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
 	waLog "github.com/polymorfa/hypermeow/util/log"
 )
 
@@ -780,6 +783,122 @@ func TestGetGroupProfilePictures(t *testing.T) {
 		})
 		if _, err := cli.GetGroupProfilePictures(ctx, []types.GroupProfilePictureTarget{{JID: sub1}}, nil); err == nil {
 			t.Fatal("expected error for invalid picture type")
+		}
+	})
+}
+
+func TestTransferCommunityOwnership(t *testing.T) {
+	ctx := context.Background()
+	community := types.NewJID("120363000000000501", types.GroupServer)
+	newOwner := types.NewJID("100000000000061", types.HiddenUserServer)
+
+	t.Run("sends exact MEX mutation and validates response", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			respJSON, _ := json.Marshal(map[string]any{
+				"data": map[string]any{
+					"xwa2_group_update_users_role": map[string]any{
+						"group_id": community.String(),
+						"lid_migration_state": map[string]any{
+							"addressing_mode": "LID",
+						},
+					},
+				},
+			})
+			return iqResult(node, waBinary.Node{Tag: "result", Content: respJSON})
+		})
+
+		if err := cli.TransferCommunityOwnership(ctx, community, newOwner); err != nil {
+			t.Fatalf("TransferCommunityOwnership failed: %v", err)
+		}
+		iqs := sent.iqs()
+		if len(iqs) != 1 {
+			t.Fatalf("sent %d IQs, want 1", len(iqs))
+		}
+		ag := iqs[0].AttrGetter()
+		if ag.String("xmlns") != "w:mex" || ag.String("type") != "get" || ag.JID("to") != types.ServerJID {
+			t.Fatalf("unexpected IQ attrs: %v", iqs[0].Attrs)
+		}
+		queryNode, ok := iqs[0].GetOptionalChildByTag("query")
+		if !ok {
+			t.Fatal("missing <query> node")
+		}
+		binding, _ := mex.Lookup(mex.TransferCommunityOwnership)
+		if queryNode.AttrGetter().String("query_id") != binding.DocumentID {
+			t.Fatalf("query_id = %q, want %q", queryNode.AttrGetter().String("query_id"), binding.DocumentID)
+		}
+		var payload struct {
+			Variables transferCommunityOwnershipVariables `json:"variables"`
+		}
+		if err := json.Unmarshal(queryNode.Content.([]byte), &payload); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		if payload.Variables.Input.GroupID != community.String() ||
+			len(payload.Variables.Input.RoleUpdates) != 1 ||
+			payload.Variables.Input.RoleUpdates[0].NewRole != "SUPERADMIN_MEMBER" ||
+			payload.Variables.Input.RoleUpdates[0].UserJID != newOwner.String() {
+			t.Fatalf("unexpected variables: %+v", payload.Variables)
+		}
+	})
+
+	t.Run("rejects invalid inputs and mismatched or malformed responses", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		if err := cli.TransferCommunityOwnership(ctx, newOwner, newOwner); err == nil {
+			t.Fatal("expected error for non-group community JID")
+		}
+		if err := cli.TransferCommunityOwnership(ctx, community, community); err == nil {
+			t.Fatal("expected error for non-user newOwner JID")
+		}
+		if err := decodeTransferCommunityOwnershipResponse(json.RawMessage(`{}`), community); err == nil {
+			t.Fatal("expected error when xwa2_group_update_users_role is missing")
+		}
+		if err := decodeTransferCommunityOwnershipResponse(json.RawMessage(`{"xwa2_group_update_users_role":{"group_id":"120363000000000999@g.us"}}`), community); err == nil {
+			t.Fatal("expected error for mismatched group_id")
+		}
+	})
+
+	t.Run("dispatches CommunityOwnerUpdate from MEX notification", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		oldOwner := types.NewJID("100000000000060", types.HiddenUserServer)
+		oldOwnerPN := types.NewJID("15550000060", types.DefaultUserServer)
+		var got *events.CommunityOwnerUpdate
+		cli.AddEventHandler(func(evt any) {
+			if e, ok := evt.(*events.CommunityOwnerUpdate); ok {
+				got = e
+			}
+		})
+		body := []byte(`{"data":{"xwa2_notify_group_on_participants_roles_change":{"id":"120363000000000501@g.us","update_time":"1700000500000","updated_by":{"id":"100000000000060@lid","notify_name":"Alice","pn":"15550000060@s.whatsapp.net"},"role_updates":[{"new_role":"SUPERADMIN_MEMBER","user_jid":"100000000000061@lid","user":{"jid":"100000000000061@lid"}}]}}}`)
+		cli.handleMexNotification(ctx, &waBinary.Node{
+			Tag:   "notification",
+			Attrs: waBinary.Attrs{"type": "mex", "t": "1700000500"},
+			Content: []waBinary.Node{{
+				Tag:     "update",
+				Attrs:   waBinary.Attrs{"op_name": "NotificationCommunityOwnerUpdate"},
+				Content: body,
+			}},
+		})
+		if got == nil {
+			t.Fatal("expected CommunityOwnerUpdate event")
+		}
+		if got.JID != community || got.OldOwner != oldOwner || got.OldOwnerPN != oldOwnerPN || got.NewOwner != newOwner ||
+			got.Notify != "Alice" || got.Timestamp.UnixMilli() != 1700000500000 || got.Mex.OpName != "NotificationCommunityOwnerUpdate" {
+			t.Fatalf("unexpected event: %+v", got)
+		}
+
+		// Non-SUPERADMIN_MEMBER role update must be ignored.
+		got = nil
+		badRole := []byte(`{"data":{"xwa2_notify_group_on_participants_roles_change":{"id":"120363000000000501@g.us","update_time":"1700000500000","role_updates":[{"new_role":"ADMIN","user_jid":"100000000000061@lid"}]}}}`)
+		cli.handleMexNotification(ctx, &waBinary.Node{
+			Tag:   "notification",
+			Attrs: waBinary.Attrs{"type": "mex", "t": "1700000500"},
+			Content: []waBinary.Node{{
+				Tag:     "update",
+				Attrs:   waBinary.Attrs{"op_name": "NotificationCommunityOwnerUpdate"},
+				Content: badRole,
+			}},
+		})
+		if got != nil {
+			t.Fatalf("expected non-SUPERADMIN_MEMBER notification to be ignored, got %+v", got)
 		}
 	})
 }
