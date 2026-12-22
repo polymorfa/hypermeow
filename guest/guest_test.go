@@ -1025,3 +1025,17 @@ func TestGuestPreKeyUploadAttemptsAreSerializedAndThrottled(t *testing.T) {
 		}
 	}
 }
+
+func TestGuestNewDeviceRegistrationIDRange(t *testing.T) {
+	seen := make(map[uint32]struct{}, 64)
+	for range 256 {
+		id := NewDevice(nil).RegistrationID
+		if id < 1 || id > 16380 {
+			t.Fatalf("NewDevice().RegistrationID = %d, want in [1, 16380]", id)
+		}
+		seen[id] = struct{}{}
+	}
+	if len(seen) < 2 {
+		t.Fatalf("NewDevice().RegistrationID produced only %d distinct values", len(seen))
+	}
+}
