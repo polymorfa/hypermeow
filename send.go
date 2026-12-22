@@ -359,6 +359,11 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 				// Why is this set to PN?
 				extraParams.addressingMode = types.AddressingModePN
 			}
+		} else if isStatusReaction(to, message) {
+			groupParticipants, ownID, err = cli.getStatusReactionRecipients(ctx, message)
+			if err != nil {
+				return
+			}
 		} else {
 			groupParticipants, err = cli.getBroadcastListParticipants(ctx, to)
 			if err != nil {
@@ -454,7 +459,11 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	var data []byte
 	switch to.Server {
 	case types.GroupServer, types.BroadcastServer:
-		phash, data, err = cli.sendGroup(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
+		if isStatusReaction(to, message) {
+			phash, data, err = cli.sendStatusDirect(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
+		} else {
+			phash, data, err = cli.sendGroup(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
+		}
 	case types.DefaultUserServer, types.BotServer, types.HiddenUserServer:
 		if req.Peer {
 			data, err = cli.sendPeerMessage(ctx, to, req.ID, message, &resp.DebugTimings)
@@ -807,6 +816,143 @@ type nodeExtraParams struct {
 	peerRecipientPN types.JID
 }
 
+func getStatusReactionKey(msg *waE2E.Message) (*waCommon.MessageKey, bool) {
+	for range 4 {
+		if msg == nil {
+			return nil, false
+		}
+		switch {
+		case msg.GetDeviceSentMessage().GetMessage() != nil:
+			msg = msg.DeviceSentMessage.Message
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			msg = msg.EphemeralMessage.Message
+		case msg.ReactionMessage != nil:
+			return msg.ReactionMessage.GetKey(), true
+		case msg.EncReactionMessage != nil:
+			return msg.EncReactionMessage.GetTargetMessageKey(), true
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func isStatusReaction(to types.JID, msg *waE2E.Message) bool {
+	if to != types.StatusBroadcastJID {
+		return false
+	}
+	_, ok := getStatusReactionKey(msg)
+	return ok
+}
+
+// getStatusReactionRecipients returns the pairwise fanout targets for a status
+// reaction (the status poster and own account, matching WAWebSendStatusReactionAction)
+// and the sender identity to report.
+func (cli *Client) getStatusReactionRecipients(ctx context.Context, message *waE2E.Message) ([]types.JID, types.JID, error) {
+	ownPN := cli.getOwnID()
+	ownLID := cli.getOwnLID()
+	ownID := ownLID
+	if ownID.IsEmpty() {
+		ownID = ownPN
+	}
+	if ownID.IsEmpty() {
+		return nil, types.EmptyJID, ErrNotLoggedIn
+	}
+	ownUser := ownID.ToNonAD()
+
+	key, _ := getStatusReactionKey(message)
+	if key == nil {
+		return nil, types.EmptyJID, errors.New("status reaction message is missing reaction key")
+	}
+
+	var poster types.JID
+	if rawParticipant := key.GetParticipant(); rawParticipant != "" {
+		parsed, err := types.ParseJID(rawParticipant)
+		if err != nil {
+			return nil, types.EmptyJID, fmt.Errorf("invalid status reaction participant %q: %w", rawParticipant, err)
+		}
+		parsed = parsed.ToNonAD()
+		if parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer {
+			return nil, types.EmptyJID, fmt.Errorf("status reaction participant %s is not a user JID", parsed)
+		}
+		poster = parsed
+	} else if !key.GetFromMe() {
+		return nil, types.EmptyJID, errors.New("status reaction key is missing participant for non-self status")
+	}
+
+	// WAWebLidStatusMigrationUtils.matWidConvert: resolve PN to LID when mapped.
+	if !poster.IsEmpty() && poster.Server == types.DefaultUserServer && cli.Store != nil && cli.Store.LIDs != nil {
+		if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, poster); err == nil && !lid.IsEmpty() {
+			poster = lid.ToNonAD()
+		}
+	}
+
+	isOwnPoster := poster.IsEmpty() ||
+		(!ownPN.IsEmpty() && poster.User == ownPN.User && poster.Server == ownPN.Server) ||
+		(!ownLID.IsEmpty() && poster.User == ownLID.User && poster.Server == ownLID.Server)
+	if isOwnPoster {
+		return []types.JID{ownUser}, ownID, nil
+	}
+	return []types.JID{poster, ownUser}, ownID, nil
+}
+
+// statusReactionMetaNode marks a status reaction as an add-on, keeping the attributes of extra.
+func statusReactionMetaNode(extra *waBinary.Node) *waBinary.Node {
+	meta := waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{}}
+	if extra != nil {
+		meta.Content = extra.Content
+		maps.Copy(meta.Attrs, extra.Attrs)
+	}
+	meta.Attrs["content_type"] = "add_on"
+	return &meta
+}
+
+// sendStatusDirect encrypts a status add-on pairwise to the target devices
+// (WAWebEncryptAndSendStatusMsg.encryptAndSendStatusDirectMsg / FanoutType.GROUP_DIRECT)
+// with an empty skmsg <enc> and no sender-key broadcast.
+func (cli *Client) sendStatusDirect(
+	ctx context.Context,
+	ownID,
+	to types.JID,
+	participants []types.JID,
+	id types.MessageID,
+	message *waE2E.Message,
+	timings *MessageDebugTimings,
+	extraParams nodeExtraParams,
+) (string, []byte, error) {
+	start := time.Now()
+	plaintext, dsmPlaintext, err := marshalMessage(to, message)
+	timings.Marshal = time.Since(start)
+	if err != nil {
+		return "", nil, err
+	}
+
+	extraParams.metaNode = statusReactionMetaNode(extraParams.metaNode)
+	node, allDevices, err := cli.prepareMessageNode(
+		ctx, to, id, message, participants, plaintext, dsmPlaintext, timings, extraParams,
+	)
+	if err != nil {
+		return "", nil, err
+	}
+	phash := participantListHashV2(allDevices)
+
+	node.Content = append(node.GetChildren(), waBinary.Node{
+		Tag:   "enc",
+		Attrs: waBinary.Attrs{"v": "2", "type": "skmsg"},
+	})
+	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
+		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(plaintext, message, ownID, to, id))
+	}
+
+	start = time.Now()
+	data, err := cli.sendNodeAndGetData(ctx, *node)
+	timings.Send = time.Since(start)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to send message node: %w", err)
+	}
+	return phash, data, nil
+}
+
 func (cli *Client) sendGroup(
 	ctx context.Context,
 	ownID,
@@ -974,6 +1120,8 @@ func (cli *Client) sendDM(
 
 func getTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		return getTypeFromMessage(msg.DeviceSentMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -1006,6 +1154,8 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 
 func getMediaTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		return getMediaTypeFromMessage(msg.DeviceSentMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getMediaTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -1263,7 +1413,6 @@ func (cli *Client) getMessageContent(
 			},
 		})
 	}
-
 	if extraParams.botNode != nil {
 		content = append(content, *extraParams.botNode)
 	}
@@ -1312,9 +1461,9 @@ func (cli *Client) prepareMessageNode(
 		return nil, nil, fmt.Errorf("failed to get device list: %w", err)
 	}
 
-	if to.Server == types.GroupServer {
+	if to.Server == types.GroupServer || to == types.StatusBroadcastJID {
 		allDevices = slices.DeleteFunc(allDevices, func(jid types.JID) bool {
-			return jid.Server == types.HostedServer || jid.Server == types.HostedLIDServer
+			return jid.Server == types.HostedServer || jid.Server == types.HostedLIDServer || jid.Device == HostedDeviceID
 		})
 	}
 
