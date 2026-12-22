@@ -214,6 +214,11 @@ type Client struct {
 	recentMessagesList []recentMessageKey
 	recentMessagesPtr  int
 	recentMessagesLock sync.RWMutex
+	// RecentMessageBufferSize sets how many recently sent messages are kept in
+	// memory for handling retry receipts. Zero uses [DefaultRecentMessageBufferSize].
+	// A negative value disables the in-memory cache; UseRetryMessageStore and
+	// GetMessageForRetry continue to work.
+	RecentMessageBufferSize int
 
 	sessionRecreateHistory     map[types.JID]time.Time
 	sessionRecreateHistoryLock sync.Mutex
