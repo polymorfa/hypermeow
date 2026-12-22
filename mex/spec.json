@@ -7,6 +7,26 @@
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_delete_v2"
     },
+    "NewsletterDirectoryCategoriesPreview": {
+      "documentId": "35266481849605779",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_category_preview"
+    },
+    "NewsletterDirectoryList": {
+      "documentId": "26125047313831973",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_list"
+    },
+    "NewsletterDirectorySearch": {
+      "documentId": "26301059626252132",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_search"
+    },
+    "NewsletterSimilar": {
+      "documentId": "26217043484590756",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_similar"
+    },
     "BizCreateOrder": {
       "documentId": "26486627094287046",
       "kind": "mutation",

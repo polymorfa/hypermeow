@@ -11,14 +11,18 @@ func TestCatalogBindingsMatchPinnedSpec(t *testing.T) {
 		t.Fatalf("source revision = %q", SourceRevision)
 	}
 	tests := map[OperationName]string{
-		DeleteNewsletter:             "30062808666639665",
-		QueryCatalog:                 "30445081048424116",
-		QueryCatalogProduct:          "9660926520672123",
-		QueryProductCollections:      "9430970660362540",
-		QueryProductListCatalog:      "30125049463760630",
-		QueryProductSingleCollection: "9546992575408789",
-		BizCreateOrder:               "26486627094287046",
-		BizQueryOrder:                "26593811266898374",
+		DeleteNewsletter:                     "30062808666639665",
+		NewsletterDirectoryCategoriesPreview: "35266481849605779",
+		NewsletterDirectoryList:              "26125047313831973",
+		NewsletterDirectorySearch:            "26301059626252132",
+		NewsletterSimilar:                    "26217043484590756",
+		QueryCatalog:                         "30445081048424116",
+		QueryCatalogProduct:                  "9660926520672123",
+		QueryProductCollections:              "9430970660362540",
+		QueryProductListCatalog:              "30125049463760630",
+		QueryProductSingleCollection:         "9546992575408789",
+		BizCreateOrder:                       "26486627094287046",
+		BizQueryOrder:                        "26593811266898374",
 	}
 	for name, wantID := range tests {
 		binding, ok := Lookup(name)

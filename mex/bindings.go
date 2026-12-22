@@ -20,14 +20,18 @@ const SourceRevision = "74509efe262b37b26bed05486c9f4160db5e841b"
 const WebVersion = "2.3000.1044776264"
 
 const (
-	BizCreateOrder               OperationName = "BizCreateOrder"
-	BizQueryOrder                OperationName = "BizQueryOrder"
-	DeleteNewsletter             OperationName = "DeleteNewsletter"
-	QueryCatalog                 OperationName = "QueryCatalog"
-	QueryCatalogProduct          OperationName = "QueryCatalogProduct"
-	QueryProductCollections      OperationName = "QueryProductCollections"
-	QueryProductListCatalog      OperationName = "QueryProductListCatalog"
-	QueryProductSingleCollection OperationName = "QueryProductSingleCollection"
+	BizCreateOrder                       OperationName = "BizCreateOrder"
+	BizQueryOrder                        OperationName = "BizQueryOrder"
+	DeleteNewsletter                     OperationName = "DeleteNewsletter"
+	NewsletterDirectoryCategoriesPreview OperationName = "NewsletterDirectoryCategoriesPreview"
+	NewsletterDirectoryList              OperationName = "NewsletterDirectoryList"
+	NewsletterDirectorySearch            OperationName = "NewsletterDirectorySearch"
+	NewsletterSimilar                    OperationName = "NewsletterSimilar"
+	QueryCatalog                         OperationName = "QueryCatalog"
+	QueryCatalogProduct                  OperationName = "QueryCatalogProduct"
+	QueryProductCollections              OperationName = "QueryProductCollections"
+	QueryProductListCatalog              OperationName = "QueryProductListCatalog"
+	QueryProductSingleCollection         OperationName = "QueryProductSingleCollection"
 )
 
 type Operation struct {
@@ -38,14 +42,18 @@ type Operation struct {
 }
 
 var operations = map[OperationName]Operation{
-	BizCreateOrder:               {Name: BizCreateOrder, DocumentID: "26486627094287046", Kind: KindMutation, ResponseDiscriminator: "xwa_checkout_place_order"},
-	BizQueryOrder:                {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
-	DeleteNewsletter:             {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
-	QueryCatalog:                 {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
-	QueryCatalogProduct:          {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},
-	QueryProductCollections:      {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
-	QueryProductListCatalog:      {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
-	QueryProductSingleCollection: {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
+	BizCreateOrder:                       {Name: BizCreateOrder, DocumentID: "26486627094287046", Kind: KindMutation, ResponseDiscriminator: "xwa_checkout_place_order"},
+	BizQueryOrder:                        {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
+	DeleteNewsletter:                     {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
+	NewsletterDirectoryCategoriesPreview: {Name: NewsletterDirectoryCategoriesPreview, DocumentID: "35266481849605779", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_directory_category_preview"},
+	NewsletterDirectoryList:              {Name: NewsletterDirectoryList, DocumentID: "26125047313831973", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_directory_list"},
+	NewsletterDirectorySearch:            {Name: NewsletterDirectorySearch, DocumentID: "26301059626252132", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_directory_search"},
+	NewsletterSimilar:                    {Name: NewsletterSimilar, DocumentID: "26217043484590756", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_similar"},
+	QueryCatalog:                         {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
+	QueryCatalogProduct:                  {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},
+	QueryProductCollections:              {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
+	QueryProductListCatalog:              {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
+	QueryProductSingleCollection:         {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
 }
 
 func Lookup(name OperationName) (Operation, bool) {

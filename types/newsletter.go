@@ -102,6 +102,12 @@ type NewsletterMetadata struct {
 	State      WrappedNewsletterState    `json:"state"`
 	ThreadMeta NewsletterThreadMetadata  `json:"thread_metadata"`
 	ViewerMeta *NewsletterViewerMetadata `json:"viewer_metadata"`
+	StatusMeta *NewsletterStatusMetadata `json:"status_metadata,omitempty"`
+}
+
+type NewsletterStatusMetadata struct {
+	LastStatusServerID string              `json:"last_status_server_id,omitempty"`
+	LastStatusSentTime jsontime.UnixString `json:"last_status_sent_time,omitempty"`
 }
 
 type NewsletterViewerMetadata struct {
@@ -127,6 +133,7 @@ type NewsletterSettings struct {
 type NewsletterThreadMetadata struct {
 	CreationTime      jsontime.UnixString         `json:"creation_time"`
 	InviteCode        string                      `json:"invite"`
+	Handle            string                      `json:"handle,omitempty"`
 	Name              NewsletterText              `json:"name"`
 	Description       NewsletterText              `json:"description"`
 	SubscriberCount   int                         `json:"subscribers_count,string"`
@@ -139,6 +146,51 @@ type NewsletterThreadMetadata struct {
 	//PrivacyType     NewsletterPrivacy       `json:"-"`
 	//ReactionsMode   NewsletterReactionsMode `json:"-"`
 	//State           NewsletterState         `json:"-"`
+}
+
+type NewsletterDirectoryView string
+
+const (
+	NewsletterDirectoryViewRecommended NewsletterDirectoryView = "RECOMMENDED"
+	NewsletterDirectoryViewNew         NewsletterDirectoryView = "NEW"
+	NewsletterDirectoryViewPopular     NewsletterDirectoryView = "POPULAR"
+	NewsletterDirectoryViewFeatured    NewsletterDirectoryView = "FEATURED"
+	NewsletterDirectoryViewTrending    NewsletterDirectoryView = "TRENDING"
+)
+
+type NewsletterDirectoryCategory string
+
+const (
+	NewsletterDirectoryCategoryBusiness       NewsletterDirectoryCategory = "BUSINESS"
+	NewsletterDirectoryCategoryEntertainment  NewsletterDirectoryCategory = "ENTERTAINMENT"
+	NewsletterDirectoryCategoryLifestyle      NewsletterDirectoryCategory = "LIFESTYLE"
+	NewsletterDirectoryCategoryNews           NewsletterDirectoryCategory = "NEWS"
+	NewsletterDirectoryCategoryOrganizations  NewsletterDirectoryCategory = "ORGANIZATIONS"
+	NewsletterDirectoryCategoryPeople         NewsletterDirectoryCategory = "PEOPLE"
+	NewsletterDirectoryCategorySports         NewsletterDirectoryCategory = "SPORTS"
+	NewsletterDirectoryCategorySpecialEvents  NewsletterDirectoryCategory = "SPECIAL_EVENTS"
+	NewsletterDirectoryCategorySpecialEvents2 NewsletterDirectoryCategory = "SPECIAL_EVENTS_2"
+	NewsletterDirectoryCategorySpecialEvents3 NewsletterDirectoryCategory = "SPECIAL_EVENTS_3"
+	NewsletterDirectoryCategorySpecialEvents4 NewsletterDirectoryCategory = "SPECIAL_EVENTS_4"
+	NewsletterDirectoryCategorySpecialEvents5 NewsletterDirectoryCategory = "SPECIAL_EVENTS_5"
+)
+
+type NewsletterDirectoryPageInfo struct {
+	HasNextPage     bool   `json:"hasNextPage"`
+	HasPreviousPage bool   `json:"hasPreviousPage"`
+	StartCursor     string `json:"startCursor"`
+	EndCursor       string `json:"endCursor"`
+}
+
+type NewsletterDirectoryPage struct {
+	PageInfo    *NewsletterDirectoryPageInfo `json:"page_info"`
+	Newsletters []*NewsletterMetadata        `json:"result"`
+}
+
+type NewsletterDirectoryCategoryPreview struct {
+	Category      NewsletterDirectoryCategory `json:"category"`
+	CategoryTitle string                      `json:"category_title"`
+	Newsletters   []*NewsletterMetadata       `json:"newsletters"`
 }
 
 type NewsletterText struct {
