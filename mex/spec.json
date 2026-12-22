@@ -2,15 +2,60 @@
   "sourceRevision": "74509efe262b37b26bed05486c9f4160db5e841b",
   "waVersion": "2.3000.1044776264",
   "operations": {
+    "AcceptNewsletterAdminInvite": {
+      "documentId": "9580828702035549",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_invite_accept"
+    },
+    "BlockNewsletterUser": {
+      "documentId": "24021389470875463",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_block_user"
+    },
+    "ChangeNewsletterOwner": {
+      "documentId": "9546742745432473",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_change_owner"
+    },
     "CreateNewsletter": {
       "documentId": "25149874324715067",
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_create"
     },
+    "CreateNewsletterAdminInvite": {
+      "documentId": "9387141988078609",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_invite_create"
+    },
     "DeleteNewsletter": {
       "documentId": "30062808666639665",
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_delete_v2"
+    },
+    "DemoteNewsletterAdmin": {
+      "documentId": "9880997548630971",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_demote"
+    },
+    "GetNewsletterAdminCapabilities": {
+      "documentId": "9801384413216421",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin"
+    },
+    "GetNewsletterAdminInfo": {
+      "documentId": "26278439461859188",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin"
+    },
+    "GetNewsletterAdminProfiles": {
+      "documentId": "29890172817338492",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin_profiles"
+    },
+    "GetNewsletterPendingAdminInvites": {
+      "documentId": "28049623068067370",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin"
     },
     "JoinNewsletter": {
       "documentId": "24404358912487870",
@@ -22,8 +67,23 @@
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_leave_v2"
     },
+    "RevokeNewsletterAdminInvite": {
+      "documentId": "9656078347839416",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_invite_revoke"
+    },
     "UpdateNewsletter": {
       "documentId": "24250201037901610",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_update"
+    },
+    "UpdateNewsletterAdminProfile": {
+      "documentId": "27871895895845117",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_profile_update"
+    },
+    "UpdateNewsletterAdminProfileSetting": {
+      "documentId": "28226671310350649",
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_update"
     },

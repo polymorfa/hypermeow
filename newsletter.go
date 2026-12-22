@@ -597,7 +597,19 @@ func (cli *Client) UnfollowNewsletter(ctx context.Context, jid types.JID) error 
 }
 
 var webOnlyNewsletterMexOps = []mex.OperationName{
+	mex.AcceptNewsletterAdminInvite,
+	mex.BlockNewsletterUser,
+	mex.ChangeNewsletterOwner,
+	mex.CreateNewsletterAdminInvite,
 	mex.DeleteNewsletter,
+	mex.DemoteNewsletterAdmin,
+	mex.GetNewsletterAdminCapabilities,
+	mex.GetNewsletterAdminInfo,
+	mex.GetNewsletterAdminProfiles,
+	mex.GetNewsletterPendingAdminInvites,
+	mex.RevokeNewsletterAdminInvite,
+	mex.UpdateNewsletterAdminProfile,
+	mex.UpdateNewsletterAdminProfileSetting,
 	mex.UpdateNewsletterUserSetting,
 }
 

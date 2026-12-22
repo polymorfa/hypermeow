@@ -20,19 +20,31 @@ const SourceRevision = "74509efe262b37b26bed05486c9f4160db5e841b"
 const WebVersion = "2.3000.1044776264"
 
 const (
-	BizCreateOrder               OperationName = "BizCreateOrder"
-	BizQueryOrder                OperationName = "BizQueryOrder"
-	CreateNewsletter             OperationName = "CreateNewsletter"
-	DeleteNewsletter             OperationName = "DeleteNewsletter"
-	JoinNewsletter               OperationName = "JoinNewsletter"
-	LeaveNewsletter              OperationName = "LeaveNewsletter"
-	QueryCatalog                 OperationName = "QueryCatalog"
-	QueryCatalogProduct          OperationName = "QueryCatalogProduct"
-	QueryProductCollections      OperationName = "QueryProductCollections"
-	QueryProductListCatalog      OperationName = "QueryProductListCatalog"
-	QueryProductSingleCollection OperationName = "QueryProductSingleCollection"
-	UpdateNewsletter             OperationName = "UpdateNewsletter"
-	UpdateNewsletterUserSetting  OperationName = "UpdateNewsletterUserSetting"
+	AcceptNewsletterAdminInvite         OperationName = "AcceptNewsletterAdminInvite"
+	BizCreateOrder                      OperationName = "BizCreateOrder"
+	BizQueryOrder                       OperationName = "BizQueryOrder"
+	BlockNewsletterUser                 OperationName = "BlockNewsletterUser"
+	ChangeNewsletterOwner               OperationName = "ChangeNewsletterOwner"
+	CreateNewsletter                    OperationName = "CreateNewsletter"
+	CreateNewsletterAdminInvite         OperationName = "CreateNewsletterAdminInvite"
+	DeleteNewsletter                    OperationName = "DeleteNewsletter"
+	DemoteNewsletterAdmin               OperationName = "DemoteNewsletterAdmin"
+	GetNewsletterAdminCapabilities      OperationName = "GetNewsletterAdminCapabilities"
+	GetNewsletterAdminInfo              OperationName = "GetNewsletterAdminInfo"
+	GetNewsletterAdminProfiles          OperationName = "GetNewsletterAdminProfiles"
+	GetNewsletterPendingAdminInvites    OperationName = "GetNewsletterPendingAdminInvites"
+	JoinNewsletter                      OperationName = "JoinNewsletter"
+	LeaveNewsletter                     OperationName = "LeaveNewsletter"
+	QueryCatalog                        OperationName = "QueryCatalog"
+	QueryCatalogProduct                 OperationName = "QueryCatalogProduct"
+	QueryProductCollections             OperationName = "QueryProductCollections"
+	QueryProductListCatalog             OperationName = "QueryProductListCatalog"
+	QueryProductSingleCollection        OperationName = "QueryProductSingleCollection"
+	RevokeNewsletterAdminInvite         OperationName = "RevokeNewsletterAdminInvite"
+	UpdateNewsletter                    OperationName = "UpdateNewsletter"
+	UpdateNewsletterAdminProfile        OperationName = "UpdateNewsletterAdminProfile"
+	UpdateNewsletterAdminProfileSetting OperationName = "UpdateNewsletterAdminProfileSetting"
+	UpdateNewsletterUserSetting         OperationName = "UpdateNewsletterUserSetting"
 )
 
 type Operation struct {
@@ -43,19 +55,31 @@ type Operation struct {
 }
 
 var operations = map[OperationName]Operation{
-	BizCreateOrder:               {Name: BizCreateOrder, DocumentID: "26486627094287046", Kind: KindMutation, ResponseDiscriminator: "xwa_checkout_place_order"},
-	BizQueryOrder:                {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
-	CreateNewsletter:             {Name: CreateNewsletter, DocumentID: "25149874324715067", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_create"},
-	DeleteNewsletter:             {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
-	JoinNewsletter:               {Name: JoinNewsletter, DocumentID: "24404358912487870", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_join_v2"},
-	LeaveNewsletter:              {Name: LeaveNewsletter, DocumentID: "9767147403369991", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_leave_v2"},
-	QueryCatalog:                 {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
-	QueryCatalogProduct:          {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},
-	QueryProductCollections:      {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
-	QueryProductListCatalog:      {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
-	QueryProductSingleCollection: {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
-	UpdateNewsletter:             {Name: UpdateNewsletter, DocumentID: "24250201037901610", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update"},
-	UpdateNewsletterUserSetting:  {Name: UpdateNewsletterUserSetting, DocumentID: "31938993655691868", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update_user_setting"},
+	AcceptNewsletterAdminInvite:         {Name: AcceptNewsletterAdminInvite, DocumentID: "9580828702035549", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_admin_invite_accept"},
+	BizCreateOrder:                      {Name: BizCreateOrder, DocumentID: "26486627094287046", Kind: KindMutation, ResponseDiscriminator: "xwa_checkout_place_order"},
+	BizQueryOrder:                       {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
+	BlockNewsletterUser:                 {Name: BlockNewsletterUser, DocumentID: "24021389470875463", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_block_user"},
+	ChangeNewsletterOwner:               {Name: ChangeNewsletterOwner, DocumentID: "9546742745432473", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_change_owner"},
+	CreateNewsletter:                    {Name: CreateNewsletter, DocumentID: "25149874324715067", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_create"},
+	CreateNewsletterAdminInvite:         {Name: CreateNewsletterAdminInvite, DocumentID: "9387141988078609", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_admin_invite_create"},
+	DeleteNewsletter:                    {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
+	DemoteNewsletterAdmin:               {Name: DemoteNewsletterAdmin, DocumentID: "9880997548630971", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_admin_demote"},
+	GetNewsletterAdminCapabilities:      {Name: GetNewsletterAdminCapabilities, DocumentID: "9801384413216421", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin"},
+	GetNewsletterAdminInfo:              {Name: GetNewsletterAdminInfo, DocumentID: "26278439461859188", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin"},
+	GetNewsletterAdminProfiles:          {Name: GetNewsletterAdminProfiles, DocumentID: "29890172817338492", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin_profiles"},
+	GetNewsletterPendingAdminInvites:    {Name: GetNewsletterPendingAdminInvites, DocumentID: "28049623068067370", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin"},
+	JoinNewsletter:                      {Name: JoinNewsletter, DocumentID: "24404358912487870", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_join_v2"},
+	LeaveNewsletter:                     {Name: LeaveNewsletter, DocumentID: "9767147403369991", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_leave_v2"},
+	QueryCatalog:                        {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
+	QueryCatalogProduct:                 {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},
+	QueryProductCollections:             {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
+	QueryProductListCatalog:             {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
+	QueryProductSingleCollection:        {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
+	RevokeNewsletterAdminInvite:         {Name: RevokeNewsletterAdminInvite, DocumentID: "9656078347839416", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_admin_invite_revoke"},
+	UpdateNewsletter:                    {Name: UpdateNewsletter, DocumentID: "24250201037901610", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update"},
+	UpdateNewsletterAdminProfile:        {Name: UpdateNewsletterAdminProfile, DocumentID: "27871895895845117", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_admin_profile_update"},
+	UpdateNewsletterAdminProfileSetting: {Name: UpdateNewsletterAdminProfileSetting, DocumentID: "28226671310350649", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update"},
+	UpdateNewsletterUserSetting:         {Name: UpdateNewsletterUserSetting, DocumentID: "31938993655691868", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update_user_setting"},
 }
 
 func Lookup(name OperationName) (Operation, bool) {

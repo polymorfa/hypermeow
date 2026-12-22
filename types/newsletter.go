@@ -167,6 +167,47 @@ type NewsletterPinnedMessage struct {
 	Expiry   time.Time       `json:"expiry_ts"`
 }
 
+type NewsletterAdminProfile struct {
+	ID      string              `json:"id"`
+	Name    string              `json:"name"`
+	Picture *ProfilePictureInfo `json:"picture,omitempty"`
+}
+
+type NewsletterAdminSettings struct {
+	AdminProfilesEnabled bool `json:"admin_profiles_enabled"`
+}
+
+type NewsletterAdminInfo struct {
+	AdminCount           int                     `json:"admin_count"`
+	AdminProfile         *NewsletterAdminProfile `json:"admin_profile,omitempty"`
+	AdminProfilesEnabled bool                    `json:"admin_profiles_enabled"`
+}
+
+type NewsletterCapability string
+
+const (
+	NewsletterCapabilityInsights                   NewsletterCapability = "INSIGHTS"
+	NewsletterCapabilityPhotoPolls                 NewsletterCapability = "PHOTO_POLLS"
+	NewsletterCapabilityQuestions                  NewsletterCapability = "QUESTIONS"
+	NewsletterCapabilityInviteAdminsButton         NewsletterCapability = "INVITE_ADMINS_BUTTON"
+	NewsletterCapabilityInviteFollowers            NewsletterCapability = "INVITE_FOLLOWERS"
+	NewsletterCapabilityAdminNotifications         NewsletterCapability = "ADMIN_NOTIFICATIONS"
+	NewsletterCapabilityQuiz                       NewsletterCapability = "QUIZ"
+	NewsletterCapabilityShareStickerPacks          NewsletterCapability = "SHARE_STICKER_PACKS"
+	NewsletterCapabilityMusic                      NewsletterCapability = "MUSIC"
+	NewsletterCapabilityThreadMenu                 NewsletterCapability = "THREAD_MENU"
+	NewsletterCapabilityAdminProfile               NewsletterCapability = "ADMIN_PROFILE"
+	NewsletterCapabilityChannelStatusProducer      NewsletterCapability = "CHANNEL_STATUS_PRODUCER"
+	NewsletterCapabilityPinnedMessages             NewsletterCapability = "PINNED_MESSAGES"
+	NewsletterCapabilityChannelStatusMusic         NewsletterCapability = "CHANNEL_STATUS_MUSIC"
+	NewsletterCapabilityQuestionsStarring          NewsletterCapability = "QUESTIONS_STARRING"
+	NewsletterCapabilityScheduledUpdates           NewsletterCapability = "SCHEDULED_UPDATES"
+	NewsletterCapabilityChannelStatusAPI           NewsletterCapability = "CHANNEL_STATUS_API"
+	NewsletterCapabilityChannelStatusAdminInsights NewsletterCapability = "CHANNEL_STATUS_ADMIN_INSIGHTS"
+	NewsletterCapabilityQuestionResponseLikes      NewsletterCapability = "QUESTION_RESPONSE_LIKES"
+	NewsletterCapabilityQuestionsChannelStatus     NewsletterCapability = "QUESTIONS_CHANNEL_STATUS"
+)
+
 func (npm *NewsletterPinnedMessage) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		MessageID json.RawMessage `json:"message_id"`
