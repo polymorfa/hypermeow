@@ -8,6 +8,7 @@ package whatsmeow
 
 import (
 	"context"
+	"strconv"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/types"
@@ -119,4 +120,45 @@ func (cli *Client) RejectCall(ctx context.Context, callFrom types.JID, callID st
 		Attrs:   waBinary.Attrs{"id": cli.GenerateMessageID(), "from": ownID, "to": callFrom},
 		Content: []waBinary.Node{rejectNode},
 	})
+}
+
+func isCallNackNode(node *waBinary.Node) bool {
+	if node == nil || node.Tag != "ack" {
+		return false
+	}
+	class, _ := node.Attrs["class"].(string)
+	if class != "call" {
+		return false
+	}
+	rawErr, _ := node.Attrs["error"].(string)
+	if rawErr == "" {
+		return false
+	}
+	code, err := strconv.Atoi(rawErr)
+	return err == nil && code > 0
+}
+
+func parseCallNack(node *waBinary.Node) (*events.CallNack, bool) {
+	if !isCallNackNode(node) {
+		return nil, false
+	}
+	ag := node.AttrGetter()
+	code, err := strconv.Atoi(ag.OptionalString("error"))
+	if err != nil || code <= 0 {
+		return nil, false
+	}
+	return &events.CallNack{
+		ID:        ag.OptionalString("id"),
+		From:      ag.OptionalJIDOrEmpty("from"),
+		Type:      ag.OptionalString("type"),
+		Code:      types.CallNackCode(code),
+		Timestamp: ag.OptionalUnixTime("t"),
+		Data:      node,
+	}, true
+}
+
+func (cli *Client) handleCallNack(ctx context.Context, node *waBinary.Node) {
+	if evt, ok := parseCallNack(node); ok {
+		cli.dispatchEvent(evt)
+	}
 }
