@@ -20,9 +20,24 @@ func (cli *Client) handleStreamError(ctx context.Context, node *waBinary.Node) {
 	cli.isLoggedIn.Store(false)
 	cli.clearResponseWaiters(node)
 	code, _ := node.Attrs["code"].(string)
-	conflict, _ := node.GetOptionalChildByTag("conflict")
+	conflict, hasConflict := node.GetOptionalChildByTag("conflict")
 	conflictType := conflict.AttrGetter().OptionalString("type")
 	switch {
+	case hasConflict && conflictType == "replaced":
+		cli.expectDisconnect()
+		cli.Log.Infof("Got replaced stream error, sending StreamReplaced event")
+		go cli.dispatchConnectionEvent(ctx, &events.StreamReplaced{})
+	case hasConflict && conflictType != "":
+		cli.expectDisconnect()
+		cli.Log.Infof("Got %s conflict stream error, sending LoggedOut event and deleting session", conflictType)
+		go cli.dispatchConnectionEvent(ctx, &events.LoggedOut{OnConnect: false, Reason: events.ConnectFailureLoggedOut})
+		err := cli.Store.Delete(ctx)
+		if err != nil {
+			cli.Log.Warnf("Failed to delete store after %s conflict error: %v", conflictType, err)
+		}
+	case hasConflict:
+		cli.Log.Errorf("Unknown stream error: %s", node)
+		go cli.dispatchEvent(&events.StreamError{Code: code, Raw: node})
 	case code == "515":
 		if cli.DisableLoginAutoReconnect {
 			cli.Log.Infof("Got 515 code, but login autoreconnect is disabled, not reconnecting")
@@ -37,18 +52,14 @@ func (cli *Client) handleStreamError(ctx context.Context, node *waBinary.Node) {
 				cli.Log.Errorf("Failed to reconnect after 515 code: %v", err)
 			}
 		}()
-	case code == "401" && conflictType == "device_removed":
+	case code == "516":
 		cli.expectDisconnect()
-		cli.Log.Infof("Got device removed stream error, sending LoggedOut event and deleting session")
+		cli.Log.Infof("Got 516 stream error, sending LoggedOut event and deleting session")
 		go cli.dispatchConnectionEvent(ctx, &events.LoggedOut{OnConnect: false, Reason: events.ConnectFailureLoggedOut})
 		err := cli.Store.Delete(ctx)
 		if err != nil {
-			cli.Log.Warnf("Failed to delete store after device_removed error: %v", err)
+			cli.Log.Warnf("Failed to delete store after 516 error: %v", err)
 		}
-	case conflictType == "replaced":
-		cli.expectDisconnect()
-		cli.Log.Infof("Got replaced stream error, sending StreamReplaced event")
-		go cli.dispatchConnectionEvent(ctx, &events.StreamReplaced{})
 	case code == "503":
 		// This seems to happen when the server wants to restart or something.
 		// The disconnection will be emitted as an events.Disconnected and then the auto-reconnect will do its thing.
