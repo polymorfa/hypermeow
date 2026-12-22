@@ -454,6 +454,92 @@ func TestAssociatedChildMessageStanzaAttributes(t *testing.T) {
 	}
 }
 
+func TestExtendedTextMessageLinkPreviewAttributes(t *testing.T) {
+	cases := []struct {
+		name      string
+		msg       *waE2E.Message
+		wantType  string
+		wantMedia string
+	}{
+		{
+			name: "matchedText without title",
+			msg: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String("https://example.com"),
+				MatchedText: proto.String("https://example.com"),
+			}},
+			wantType:  "media",
+			wantMedia: "url",
+		},
+		{
+			name: "matchedText with title",
+			msg: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String("https://example.com"),
+				MatchedText: proto.String("https://example.com"),
+				Title:       proto.String("Example"),
+			}},
+			wantType:  "media",
+			wantMedia: "url",
+		},
+		{
+			name: "title without matchedText",
+			msg: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:  proto.String("hello"),
+				Title: proto.String("Title only"),
+			}},
+			wantType:  "text",
+			wantMedia: "",
+		},
+		{
+			name: "whitespace matchedText with title",
+			msg: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String("hello"),
+				MatchedText: proto.String(" \t\n "),
+				Title:       proto.String("Title only"),
+			}},
+			wantType:  "text",
+			wantMedia: "",
+		},
+		{
+			name: "empty matchedText",
+			msg: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String("hello"),
+				MatchedText: proto.String(""),
+			}},
+			wantType:  "text",
+			wantMedia: "",
+		},
+		{
+			name: "plain extended text",
+			msg: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text: proto.String("hello"),
+			}},
+			wantType:  "text",
+			wantMedia: "",
+		},
+		{
+			name: "ephemeral wrapped matchedText without title",
+			msg: &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{
+				Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+					Text:        proto.String("https://example.com"),
+					MatchedText: proto.String("https://example.com"),
+				}},
+			}},
+			wantType:  "media",
+			wantMedia: "url",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := getTypeFromMessage(tc.msg); got != tc.wantType {
+				t.Errorf("getTypeFromMessage() = %q, want %q", got, tc.wantType)
+			}
+			if got := getMediaTypeFromMessage(tc.msg); got != tc.wantMedia {
+				t.Errorf("getMediaTypeFromMessage() = %q, want %q", got, tc.wantMedia)
+			}
+		})
+	}
+}
+
 func TestUnwrapRawAssociatedChildMessage(t *testing.T) {
 	assoc := &waE2E.MessageAssociation{
 		AssociationType: waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD.Enum(),
