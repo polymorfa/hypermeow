@@ -1,8 +1,6 @@
 // Copyright (c) 2026 Rajeh Taher
 //
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// Licensed under the MIT License. See LICENSE-MIT for details.
 
 package whatsmeow
 
@@ -205,6 +203,269 @@ func TestHandleCallEventTransferMalformed(t *testing.T) {
 		}
 		if _, ok := got[0].(*events.UnknownCallEvent); !ok {
 			t.Fatalf("event type = %T, want *events.UnknownCallEvent", got[0])
+		}
+	})
+}
+
+func TestHandleCallEventTerminateHintAndIsCallEnded(t *testing.T) {
+	from := types.JID{User: "100000000000001", Server: types.HiddenUserServer}
+	makeOffer := func(attrs waBinary.Attrs, children ...waBinary.Node) *waBinary.Node {
+		merged := waBinary.Attrs{
+			"call-id":      "call-ended-1",
+			"call-creator": from,
+		}
+		for k, v := range attrs {
+			merged[k] = v
+		}
+		return &waBinary.Node{
+			Tag: "call",
+			Attrs: waBinary.Attrs{
+				"from": from,
+				"id":   "stanza-ended-1",
+				"t":    "1700000200",
+			},
+			Content: []waBinary.Node{{
+				Tag:     "offer",
+				Attrs:   merged,
+				Content: children,
+			}},
+		}
+	}
+
+	t.Run("ended offer with terminate_hint and transaction id", func(t *testing.T) {
+		cli := newTestShadow(t, &fakeShadowRelay{})
+		cli.SynchronousAck = true
+		var got *events.CallOffer
+		cli.AddEventHandler(func(evt any) {
+			if o, ok := evt.(*events.CallOffer); ok {
+				got = o
+			}
+		})
+
+		cli.handleCallEvent(context.Background(), makeOffer(
+			waBinary.Attrs{"is_call_ended": "1", "terminate_reason": "ignored_when_hint_present"},
+			waBinary.Node{
+				Tag: "terminate_hint",
+				Attrs: waBinary.Attrs{
+					"terminate_reason":         "timeout",
+					"terminate_transaction_id": "tx-42",
+				},
+			},
+		))
+
+		if got == nil {
+			t.Fatal("expected CallOffer event")
+		}
+		if !got.IsCallEnded {
+			t.Error("IsCallEnded = false, want true")
+		}
+		if got.TerminateReason != "timeout" {
+			t.Errorf("TerminateReason = %q, want %q", got.TerminateReason, "timeout")
+		}
+		if got.TerminateTransactionID != "tx-42" {
+			t.Errorf("TerminateTransactionID = %q, want tx-42", got.TerminateTransactionID)
+		}
+	})
+
+	t.Run("ended offer with terminate_hint missing reason does not fall back to offer attr", func(t *testing.T) {
+		cli := newTestShadow(t, &fakeShadowRelay{})
+		cli.SynchronousAck = true
+		var got *events.CallOffer
+		cli.AddEventHandler(func(evt any) {
+			if o, ok := evt.(*events.CallOffer); ok {
+				got = o
+			}
+		})
+
+		cli.handleCallEvent(context.Background(), makeOffer(
+			waBinary.Attrs{"is_call_ended": "1", "terminate_reason": "offer_reason"},
+			waBinary.Node{
+				Tag:   "terminate_hint",
+				Attrs: waBinary.Attrs{"terminate_transaction_id": "tx-43"},
+			},
+		))
+
+		if got == nil {
+			t.Fatal("expected CallOffer event")
+		}
+		if !got.IsCallEnded {
+			t.Error("IsCallEnded = false, want true")
+		}
+		if got.TerminateReason != "" {
+			t.Errorf("TerminateReason = %q, want empty", got.TerminateReason)
+		}
+		if got.TerminateTransactionID != "tx-43" {
+			t.Errorf("TerminateTransactionID = %q, want tx-43", got.TerminateTransactionID)
+		}
+	})
+
+	t.Run("ended offer with empty terminate_hint node", func(t *testing.T) {
+		cli := newTestShadow(t, &fakeShadowRelay{})
+		cli.SynchronousAck = true
+		var got *events.CallOffer
+		cli.AddEventHandler(func(evt any) {
+			if o, ok := evt.(*events.CallOffer); ok {
+				got = o
+			}
+		})
+
+		cli.handleCallEvent(context.Background(), makeOffer(
+			waBinary.Attrs{"is_call_ended": "1"},
+			waBinary.Node{Tag: "terminate_hint"},
+		))
+
+		if got == nil {
+			t.Fatal("expected CallOffer event")
+		}
+		if !got.IsCallEnded || got.TerminateReason != "" {
+			t.Errorf("got IsCallEnded=%v TerminateReason=%q, want true and empty", got.IsCallEnded, got.TerminateReason)
+		}
+	})
+
+	t.Run("ended offer without terminate_hint reads child terminate_reason", func(t *testing.T) {
+		cli := newTestShadow(t, &fakeShadowRelay{})
+		cli.SynchronousAck = true
+		var got *events.CallOffer
+		cli.AddEventHandler(func(evt any) {
+			if o, ok := evt.(*events.CallOffer); ok {
+				got = o
+			}
+		})
+
+		cli.handleCallEvent(context.Background(), makeOffer(
+			waBinary.Attrs{"is_call_ended": "1", "terminate_reason": "accepted_elsewhere"},
+		))
+
+		if got == nil {
+			t.Fatal("expected CallOffer event")
+		}
+		if !got.IsCallEnded {
+			t.Error("IsCallEnded = false, want true")
+		}
+		if got.TerminateReason != "accepted_elsewhere" {
+			t.Errorf("TerminateReason = %q, want %q", got.TerminateReason, "accepted_elsewhere")
+		}
+		if got.TerminateTransactionID != "" {
+			t.Errorf("TerminateTransactionID = %q, want empty", got.TerminateTransactionID)
+		}
+	})
+
+	t.Run("non-1 is_call_ended ignores terminate_hint and terminate_reason", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			val  any
+		}{
+			{name: "absent", val: nil},
+			{name: "zero", val: "0"},
+			{name: "true_string", val: "true"},
+			{name: "malformed_int", val: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cli := newTestShadow(t, &fakeShadowRelay{})
+				cli.SynchronousAck = true
+				var got *events.CallOffer
+				cli.AddEventHandler(func(evt any) {
+					if o, ok := evt.(*events.CallOffer); ok {
+						got = o
+					}
+				})
+
+				attrs := waBinary.Attrs{"terminate_reason": "timeout"}
+				if tc.val != nil {
+					attrs["is_call_ended"] = tc.val
+				}
+				cli.handleCallEvent(context.Background(), makeOffer(
+					attrs,
+					waBinary.Node{
+						Tag: "terminate_hint",
+						Attrs: waBinary.Attrs{
+							"terminate_reason":         "timeout",
+							"terminate_transaction_id": "tx-1",
+						},
+					},
+				))
+
+				if got == nil {
+					t.Fatal("expected CallOffer event")
+				}
+				if got.IsCallEnded || got.TerminateReason != "" || got.TerminateTransactionID != "" {
+					t.Errorf("got IsCallEnded=%v TerminateReason=%q TerminateTransactionID=%q, want zero values", got.IsCallEnded, got.TerminateReason, got.TerminateTransactionID)
+				}
+			})
+		}
+	})
+
+	t.Run("terminate stanza does not set IsCallEnded or its details", func(t *testing.T) {
+		cli := newTestShadow(t, &fakeShadowRelay{})
+		cli.SynchronousAck = true
+		var got *events.CallTerminate
+		cli.AddEventHandler(func(evt any) {
+			if term, ok := evt.(*events.CallTerminate); ok {
+				got = term
+			}
+		})
+
+		cli.handleCallEvent(context.Background(), &waBinary.Node{
+			Tag:   "call",
+			Attrs: waBinary.Attrs{"from": from, "id": "stanza-term-1", "t": "1700000201"},
+			Content: []waBinary.Node{{
+				Tag: "terminate",
+				Attrs: waBinary.Attrs{
+					"call-id":       "call-ended-1",
+					"call-creator":  from,
+					"reason":        "group_call_ended",
+					"is_call_ended": "1",
+				},
+				Content: []waBinary.Node{{
+					Tag:   "terminate_hint",
+					Attrs: waBinary.Attrs{"terminate_reason": "other", "terminate_transaction_id": "tx-9"},
+				}},
+			}},
+		})
+
+		if got == nil {
+			t.Fatal("expected CallTerminate event")
+		}
+		if got.Reason != "group_call_ended" {
+			t.Errorf("Reason = %q, want %q", got.Reason, "group_call_ended")
+		}
+		if got.IsCallEnded || got.TerminateReason != "" || got.TerminateTransactionID != "" {
+			t.Errorf("got IsCallEnded=%v TerminateReason=%q TerminateTransactionID=%q, want zero values on terminate", got.IsCallEnded, got.TerminateReason, got.TerminateTransactionID)
+		}
+	})
+
+	t.Run("ended transfer also populates IsCallEnded and TerminateReason", func(t *testing.T) {
+		cli := newTestShadow(t, &fakeShadowRelay{})
+		cli.SynchronousAck = true
+		var got *events.CallTransfer
+		cli.AddEventHandler(func(evt any) {
+			if tr, ok := evt.(*events.CallTransfer); ok {
+				got = tr
+			}
+		})
+
+		cli.handleCallEvent(context.Background(), &waBinary.Node{
+			Tag:   "call",
+			Attrs: waBinary.Attrs{"from": from, "id": "stanza-tr-ended", "t": "1700000202"},
+			Content: []waBinary.Node{{
+				Tag: "transfer",
+				Attrs: waBinary.Attrs{
+					"call-id":       "call-tr-1",
+					"call-creator":  from,
+					"is_call_ended": "1",
+				},
+				Content: []waBinary.Node{{
+					Tag:   "terminate_hint",
+					Attrs: waBinary.Attrs{"terminate_reason": "device_switch"},
+				}},
+			}},
+		})
+
+		if got == nil {
+			t.Fatal("expected CallTransfer event")
+		}
+		if !got.IsCallEnded || got.TerminateReason != "device_switch" {
+			t.Errorf("unexpected transfer end metadata: %+v", got)
 		}
 	})
 }

@@ -15,6 +15,13 @@ type BasicCallMeta struct {
 	CallCreatorAlt JID
 	CallID         string
 	GroupJID       JID
+
+	// IsCallEnded is set when the stanza is about a call that has already ended,
+	// for example an offer received after the caller hung up. The fields below are
+	// only set together with it. They stay empty on terminate stanzas.
+	IsCallEnded            bool
+	TerminateReason        string
+	TerminateTransactionID string
 }
 
 type CallRemoteMeta struct {
