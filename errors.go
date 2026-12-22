@@ -111,6 +111,7 @@ var (
 // Some errors that Client.SendMessage can return
 var (
 	ErrBroadcastListUnsupported = errors.New("sending to non-status broadcast lists is not yet supported")
+	ErrTextStatusUpdateFailed   = errors.New("text status update failed")
 	ErrUnknownServer            = errors.New("can't send message to unknown server")
 	ErrRecipientADJID           = errors.New("message recipient must be a user JID with no device part")
 	// ErrButtonsMessageUnsupported is returned for an outgoing buttonsMessage. WhatsApp Web drops
