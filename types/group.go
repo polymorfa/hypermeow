@@ -34,6 +34,7 @@ type GroupInfo struct {
 	GroupLinkedParent
 	GroupIsDefaultSub
 	GroupMembershipApprovalMode
+	GroupAllowAdminReports
 
 	AddressingMode     AddressingMode
 	GroupCreated       time.Time
@@ -51,6 +52,11 @@ type GroupInfo struct {
 
 type GroupMembershipApprovalMode struct {
 	IsJoinApprovalRequired bool
+}
+
+// GroupAllowAdminReports specifies whether members can report messages to group admins.
+type GroupAllowAdminReports struct {
+	AllowAdminReports bool
 }
 
 type GroupParent struct {
@@ -166,4 +172,18 @@ type GroupLinkChange struct {
 type GroupParticipantRequest struct {
 	JID         JID
 	RequestedAt time.Time
+}
+
+// GroupAdminReport describes a group message reported to admins and the members who reported it.
+type GroupAdminReport struct {
+	MessageID MessageID
+	Reporters []GroupAdminReporter
+}
+
+// GroupAdminReporter identifies a group member who reported a message to admins.
+type GroupAdminReporter struct {
+	JID         JID
+	PhoneNumber JID
+	Username    string
+	Timestamp   time.Time
 }
