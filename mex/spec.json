@@ -7,6 +7,71 @@
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_delete_v2"
     },
+    "NewsletterAddPaidPartnershipLabel": {
+      "documentId": "26102375079404865",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_label_paid_partnership"
+    },
+    "NewsletterCreateEnforcementAppeal": {
+      "documentId": "9848815108513025",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_create_enforcement_appeal"
+    },
+    "NewsletterCreateReportAppeal": {
+      "documentId": "27103316329328467",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_create_channel_report_appeal_v2"
+    },
+    "NewsletterDirectoryCategoriesPreview": {
+      "documentId": "35266481849605779",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_category_preview"
+    },
+    "NewsletterDirectoryList": {
+      "documentId": "26125047313831973",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_list"
+    },
+    "NewsletterDirectorySearch": {
+      "documentId": "26301059626252132",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_search"
+    },
+    "NewsletterEnforcements": {
+      "documentId": "27835373536068060",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_channel_enforcements"
+    },
+    "NewsletterLabelAIContent": {
+      "documentId": "27909718265289596",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_label_ai_content"
+    },
+    "NewsletterPollVoters": {
+      "documentId": "9407762219322536",
+      "kind": "query",
+      "responseDiscriminator": "voter_list"
+    },
+    "NewsletterQuestionResponseStateUpdate": {
+      "documentId": "24636260219323456",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_question_response_state_update"
+    },
+    "NewsletterReactionSenders": {
+      "documentId": "29575462448733991",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_reaction_sender_list"
+    },
+    "NewsletterReports": {
+      "documentId": "35936238352686172",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_channels_reports"
+    },
+    "NewsletterSimilar": {
+      "documentId": "26217043484590756",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_similar"
+    },
     "BizCreateOrder": {
       "documentId": "26486627094287046",
       "kind": "mutation",

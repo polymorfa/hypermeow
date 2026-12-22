@@ -433,6 +433,13 @@ func (cli *Client) parseNewsletterMessages(node *waBinary.Node) []*types.Newslet
 						msg.Message = nil
 					}
 				}
+			case "meta":
+				if _, ok := subchild.GetOptionalChildByTag("ai_content"); ok {
+					msg.HasAIContentLabel = true
+				}
+				if _, ok := subchild.GetOptionalChildByTag("paid_partnership"); ok {
+					msg.HasPaidPartnershipLabel = true
+				}
 			}
 		}
 		output = append(output, &msg)
@@ -442,6 +449,10 @@ func (cli *Client) parseNewsletterMessages(node *waBinary.Node) []*types.Newslet
 
 func (cli *Client) handleNewsletterNotification(ctx context.Context, node *waBinary.Node) {
 	ag := node.AttrGetter()
+	if qrr, ok := node.GetOptionalChildByTag("question_response_reaction"); ok {
+		cli.handleNewsletterQuestionResponseReactionNotification(node, &qrr)
+		return
+	}
 	liveUpdates := node.GetChildByTag("live_updates")
 	messages, ok := liveUpdates.GetOptionalChildByTag("messages")
 	if !ok {
@@ -454,15 +465,52 @@ func (cli *Client) handleNewsletterNotification(ctx context.Context, node *waBin
 	})
 }
 
+func (cli *Client) handleNewsletterQuestionResponseReactionNotification(node, qrr *waBinary.Node) {
+	ag := node.AttrGetter()
+	from := ag.JID("from")
+	ts := ag.UnixTime("t")
+	offline := ag.OptionalString("offline") != ""
+	qag := qrr.AttrGetter()
+	responseID := types.MessageID(qag.String("id"))
+	serverID := types.MessageServerID(qag.Int("server_id"))
+	reactionNode, ok := qrr.GetOptionalChildByTag("reaction")
+	if !ok || !ag.OK() || !qag.OK() || from.Server != types.NewsletterServer || responseID == "" || serverID <= 0 {
+		cli.Log.Warnf("Ignoring malformed newsletter question response reaction notification")
+		return
+	}
+	evt := &events.NewsletterQuestionResponseReaction{
+		JID:              from,
+		Time:             ts,
+		QuestionServerID: serverID,
+		ResponseID:       responseID,
+		ReactionCode:     reactionNode.AttrGetter().OptionalString("code"),
+		Offline:          offline,
+	}
+	if plaintext, ok := qrr.GetOptionalChildByTag("plaintext"); ok {
+		if body, ok := plaintext.Content.([]byte); ok && len(body) > 0 {
+			msg := new(waE2E.Message)
+			if err := proto.Unmarshal(body, msg); err != nil {
+				cli.Log.Warnf("Failed to unmarshal newsletter question response reaction message: %v", err)
+			} else {
+				evt.Message = msg
+			}
+		}
+	}
+	cli.dispatchEvent(evt)
+}
+
 type newsLetterEventWrapper struct {
 	Data newsletterEvent `json:"data"`
 }
 
 type newsletterEvent struct {
-	Join       *events.NewsletterJoin       `json:"xwa2_notify_newsletter_on_join"`
-	Leave      *events.NewsletterLeave      `json:"xwa2_notify_newsletter_on_leave"`
-	MuteChange *events.NewsletterMuteChange `json:"xwa2_notify_newsletter_on_mute_change"`
-	Milestone  *events.NewsletterMilestone  `json:"xwa2_notify_newsletter_milestone"`
+	Join                        *events.NewsletterJoin                        `json:"xwa2_notify_newsletter_on_join"`
+	Leave                       *events.NewsletterLeave                       `json:"xwa2_notify_newsletter_on_leave"`
+	MuteChange                  *events.NewsletterMuteChange                  `json:"xwa2_notify_newsletter_on_mute_change"`
+	Milestone                   *events.NewsletterMilestone                   `json:"xwa2_notify_newsletter_milestone"`
+	AIContentUpdate             *events.NewsletterAIContentUpdate             `json:"xwa2_notify_newsletter_ai_content_update"`
+	PaidPartnershipUpdate       *events.NewsletterPaidPartnershipUpdate       `json:"xwa2_notify_newsletter_paid_partnership_update"`
+	QuestionResponseStateChange *events.NewsletterQuestionResponseStateChange `json:"xwa2_notify_newsletter_response_state_update"`
 	// _on_admin_metadata_update -> id, thread_metadata, messages
 	// _on_metadata_update
 	// _on_state_change -> id, is_requestor, state
@@ -500,6 +548,15 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		} else if wrapper.Data.Milestone != nil {
 			wrapper.Data.Milestone.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Milestone)
+		} else if wrapper.Data.AIContentUpdate != nil {
+			wrapper.Data.AIContentUpdate.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.AIContentUpdate)
+		} else if wrapper.Data.PaidPartnershipUpdate != nil {
+			wrapper.Data.PaidPartnershipUpdate.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.PaidPartnershipUpdate)
+		} else if wrapper.Data.QuestionResponseStateChange != nil {
+			wrapper.Data.QuestionResponseStateChange.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.QuestionResponseStateChange)
 		} else if wrapper.Data.NotifyAccountReachoutTimelock != nil {
 			wrapper.Data.NotifyAccountReachoutTimelock.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.NotifyAccountReachoutTimelock)
