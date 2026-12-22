@@ -976,6 +976,123 @@ func (cli *Client) GetGroupInfo(ctx context.Context, jid types.JID) (*types.Grou
 	return cli.getGroupInfo(ctx, jid, true)
 }
 
+// BatchGroupInfoParams contains optional parameters for BatchGetGroupInfo.
+type BatchGroupInfoParams struct {
+	// Context sets the optional context attribute on the <query> node
+	// (for example "get_participating_groups_paginated").
+	Context string
+}
+
+// BatchGetGroupInfo fetches metadata for up to 10,000 groups in a single query.
+//
+// Each entry in the returned slice corresponds to a <group> child in the server response:
+// full metadata sets GroupInfo, truncated entries set Truncated and Size, and per-group
+// failures (such as 403 or 404) set Error.
+func (cli *Client) BatchGetGroupInfo(ctx context.Context, jids []types.JID, params *BatchGroupInfoParams) ([]types.BatchGroupInfoResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	if len(jids) == 0 || len(jids) > 10000 {
+		return nil, fmt.Errorf("batch group info requires between 1 and 10000 group JIDs, got %d", len(jids))
+	}
+	groupNodes := make([]waBinary.Node, len(jids))
+	for i, jid := range jids {
+		jid, err := validateGroupJID(jid)
+		if err != nil {
+			return nil, fmt.Errorf("invalid group JID at index %d: %w", i, err)
+		}
+		groupNodes[i] = waBinary.Node{
+			Tag:   "group",
+			Attrs: waBinary.Attrs{"jid": jid},
+		}
+	}
+	queryAttrs := waBinary.Attrs{}
+	if params != nil && params.Context != "" {
+		queryAttrs["context"] = params.Context
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqGet, types.GroupServerJID, waBinary.Node{
+		Tag:     "query",
+		Attrs:   queryAttrs,
+		Content: groupNodes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cli.parseBatchGroupInfoResponse(ctx, resp)
+}
+
+func (cli *Client) parseBatchGroupInfoResponse(ctx context.Context, resp *waBinary.Node) ([]types.BatchGroupInfoResult, error) {
+	groupsNode, ok := resp.GetOptionalChildByTag("groups")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "groups", In: "response to batch group info query"}
+	}
+	children := groupsNode.GetChildrenByTag("group")
+	if len(children) == 0 {
+		return nil, &ElementMissingError{Tag: "group", In: "response to batch group info query"}
+	}
+	results := make([]types.BatchGroupInfoResult, 0, len(children))
+	var allLIDPairs []store.LIDMapping
+	var allRedactedPhones []store.RedactedPhoneEntry
+	var allUsernames []store.ContactUsernameEntry
+	for i := range children {
+		child := &children[i]
+		ag := child.AttrGetter()
+		id := ag.String("id")
+		if !ag.OK() || id == "" {
+			return nil, fmt.Errorf("malformed group element in batch group info response: %w", ag.Error())
+		}
+		jid := types.NewJID(id, types.GroupServer)
+		if _, hasErr := child.Attrs["error"]; hasErr {
+			errCode := ag.Int("error")
+			if !ag.OK() {
+				return nil, fmt.Errorf("malformed error attribute on group %s: %w", jid, ag.Error())
+			}
+			results = append(results, types.BatchGroupInfoResult{
+				JID:   jid,
+				Error: errCode,
+			})
+			continue
+		}
+		if ag.OptionalString("truncated") == "true" {
+			size := ag.Int("size")
+			if !ag.OK() {
+				return nil, fmt.Errorf("malformed truncated group %s: %w", jid, ag.Error())
+			}
+			results = append(results, types.BatchGroupInfoResult{
+				JID:       jid,
+				Truncated: true,
+				Size:      size,
+			})
+			continue
+		}
+		parsed, parseErr := cli.parseGroupNode(child)
+		if parseErr != nil {
+			return nil, fmt.Errorf("failed to parse group %s in batch response: %w", jid, parseErr)
+		}
+		lidPairs, redactedPhones := cli.cacheGroupInfo(parsed, true)
+		allLIDPairs = append(allLIDPairs, lidPairs...)
+		allRedactedPhones = append(allRedactedPhones, redactedPhones...)
+		allUsernames = append(allUsernames, groupContactUsernames(parsed)...)
+		results = append(results, types.BatchGroupInfoResult{
+			JID:       parsed.JID,
+			GroupInfo: parsed,
+			Size:      parsed.ParticipantCount,
+		})
+	}
+	if len(allLIDPairs) > 0 && cli.Store != nil && cli.Store.LIDs != nil {
+		if err := cli.Store.LIDs.PutManyLIDMappings(ctx, allLIDPairs); err != nil {
+			cli.Log.Warnf("Failed to store LID mappings from batch group info: %v", err)
+		}
+	}
+	if len(allRedactedPhones) > 0 && cli.Store != nil && cli.Store.Contacts != nil {
+		if err := cli.Store.Contacts.PutManyRedactedPhones(ctx, allRedactedPhones); err != nil {
+			cli.Log.Warnf("Failed to store redacted phones from batch group info: %v", err)
+		}
+	}
+	cli.storeContactUsernamesBestEffort(ctx, allUsernames)
+	return results, nil
+}
+
 func (cli *Client) cacheGroupInfo(groupInfo *types.GroupInfo, lock bool) ([]store.LIDMapping, []store.RedactedPhoneEntry) {
 	participants := make([]types.JID, len(groupInfo.Participants))
 	lidPairs := make([]store.LIDMapping, len(groupInfo.Participants))

@@ -392,3 +392,127 @@ func TestUpdateSubGroupSuggestions(t *testing.T) {
 		}
 	})
 }
+
+func TestBatchGetGroupInfo(t *testing.T) {
+	ctx := context.Background()
+	g1 := types.NewJID("120363000000000101", types.GroupServer)
+	g2 := types.NewJID("120363000000000102", types.GroupServer)
+	g3 := types.NewJID("120363000000000103", types.GroupServer)
+	g4 := types.NewJID("120363000000000104", types.GroupServer)
+	member := types.NewJID("100000000000030", types.HiddenUserServer)
+
+	t.Run("sends query with optional context and parses mixed results", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "groups",
+				Content: []waBinary.Node{
+					{
+						Tag: "group",
+						Attrs: waBinary.Attrs{
+							"id":       g1.User,
+							"subject":  "Full Group",
+							"creation": "1700000000",
+							"size":     "1",
+						},
+						Content: []waBinary.Node{
+							{Tag: "participant", Attrs: waBinary.Attrs{"jid": member, "type": "admin"}},
+						},
+					},
+					{Tag: "group", Attrs: waBinary.Attrs{"id": g2.User, "truncated": "true", "size": "512"}},
+					{Tag: "group", Attrs: waBinary.Attrs{"id": g3.User, "error": "403"}},
+					{Tag: "group", Attrs: waBinary.Attrs{"id": g4.User, "error": "404"}},
+				},
+			})
+		})
+
+		results, err := cli.BatchGetGroupInfo(ctx, []types.JID{g1, g2, g3, g4}, &BatchGroupInfoParams{
+			Context: "get_participating_groups_paginated",
+		})
+		if err != nil {
+			t.Fatalf("BatchGetGroupInfo failed: %v", err)
+		}
+		iqs := sent.iqs()
+		if len(iqs) != 1 {
+			t.Fatalf("sent %d IQs, want 1", len(iqs))
+		}
+		ag := iqs[0].AttrGetter()
+		if ag.String("xmlns") != "w:g2" || ag.String("type") != "get" || ag.JID("to") != types.GroupServerJID {
+			t.Fatalf("unexpected IQ attrs: %v", iqs[0].Attrs)
+		}
+		queryNode, ok := iqs[0].GetOptionalChildByTag("query")
+		if !ok || queryNode.AttrGetter().String("context") != "get_participating_groups_paginated" {
+			t.Fatalf("unexpected query node: %#v", queryNode)
+		}
+		reqGroups := queryNode.GetChildrenByTag("group")
+		if len(reqGroups) != 4 || reqGroups[0].AttrGetter().JID("jid") != g1 || reqGroups[3].AttrGetter().JID("jid") != g4 {
+			t.Fatalf("unexpected requested groups: %#v", reqGroups)
+		}
+
+		if len(results) != 4 {
+			t.Fatalf("got %d results, want 4", len(results))
+		}
+		if results[0].JID != g1 || results[0].GroupInfo == nil || results[0].GroupInfo.Name != "Full Group" || results[0].Truncated || results[0].Error != 0 {
+			t.Fatalf("unexpected results[0]: %+v", results[0])
+		}
+		if results[1].JID != g2 || results[1].GroupInfo != nil || !results[1].Truncated || results[1].Size != 512 || results[1].Error != 0 {
+			t.Fatalf("unexpected results[1]: %+v", results[1])
+		}
+		if results[2].JID != g3 || results[2].Error != 403 || results[2].GroupInfo != nil {
+			t.Fatalf("unexpected results[2]: %+v", results[2])
+		}
+		if results[3].JID != g4 || results[3].Error != 404 || results[3].GroupInfo != nil {
+			t.Fatalf("unexpected results[3]: %+v", results[3])
+		}
+		// Only full group info is cached.
+		cli.groupCacheLock.Lock()
+		_, hasG1 := cli.groupCache[g1]
+		_, hasG2 := cli.groupCache[g2]
+		cli.groupCacheLock.Unlock()
+		if !hasG1 || hasG2 {
+			t.Fatalf("cache mismatch: hasG1=%v hasG2=%v", hasG1, hasG2)
+		}
+	})
+
+	t.Run("omits context attr when params nil", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag:     "groups",
+				Content: []waBinary.Node{{Tag: "group", Attrs: waBinary.Attrs{"id": g1.User, "error": "404"}}},
+			})
+		})
+		if _, err := cli.BatchGetGroupInfo(ctx, []types.JID{g1}, nil); err != nil {
+			t.Fatalf("BatchGetGroupInfo failed: %v", err)
+		}
+		queryNode := sent.iqs()[0].GetChildByTag("query")
+		if _, hasCtx := queryNode.Attrs["context"]; hasCtx {
+			t.Fatalf("expected no context attr, got %v", queryNode.Attrs)
+		}
+	})
+
+	t.Run("validates arguments and malformed responses", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		if _, err := cli.BatchGetGroupInfo(ctx, nil, nil); err == nil {
+			t.Fatal("expected error for empty JID list")
+		}
+		if _, err := cli.BatchGetGroupInfo(ctx, []types.JID{member}, nil); err == nil {
+			t.Fatal("expected error for non-group JID")
+		}
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node)
+		})
+		if _, err := cli.BatchGetGroupInfo(ctx, []types.JID{g1}, nil); err == nil {
+			t.Fatal("expected error for missing <groups>")
+		}
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag:     "groups",
+				Content: []waBinary.Node{{Tag: "group", Attrs: waBinary.Attrs{"id": g1.User, "truncated": "true"}}},
+			})
+		})
+		if _, err := cli.BatchGetGroupInfo(ctx, []types.JID{g1}, nil); err == nil {
+			t.Fatal("expected error for truncated group missing size")
+		}
+	})
+}

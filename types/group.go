@@ -196,3 +196,12 @@ type SubGroupSuggestionResult struct {
 	CreatorUsername string
 	Error           int
 }
+
+// BatchGroupInfoResult contains the outcome for one group returned by BatchGetGroupInfo.
+type BatchGroupInfoResult struct {
+	JID       JID
+	GroupInfo *GroupInfo
+	Truncated bool
+	Size      int
+	Error     int
+}
