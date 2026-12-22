@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Rajeh Taher
+//
+// Licensed under the MIT License. See LICENSE-MIT for details.
+
+package events
+
+import (
+	"time"
+
+	"github.com/polymorfa/hypermeow/proto/waChatLockSettings"
+	"github.com/polymorfa/hypermeow/proto/waSyncAction"
+	"github.com/polymorfa/hypermeow/types"
+)
+
+// LockChat is emitted when a chat is explicitly locked or unlocked from another device.
+// Locked is always populated from a present Action.Locked field; mutations missing an
+// explicit lock state are dropped.
+type LockChat struct {
+	JID          types.JID
+	Timestamp    time.Time
+	Locked       bool
+	Action       *waSyncAction.LockChatAction
+	FromFullSync bool
+}
+
+// ChatLockSettings is emitted when the account's chat lock settings change from another device.
+type ChatLockSettings struct {
+	Timestamp       time.Time
+	HideLockedChats bool
+	HasSecretCode   bool
+	Action          *waChatLockSettings.ChatLockSettings
+	FromFullSync    bool
+}

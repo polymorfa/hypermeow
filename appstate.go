@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -352,6 +353,40 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 		eventToDispatch = &events.Archive{JID: jid, Timestamp: ts, Action: act, FromFullSync: fullSync}
 		if cli.Store.ChatSettings != nil {
 			storeUpdateError = cli.Store.ChatSettings.PutArchived(ctx, jid, act.GetArchived())
+		}
+	case appstate.IndexLock:
+		if len(mutation.Index) != 2 {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(mutation.Index[1])
+		act := mutation.Action.GetLockChatAction()
+		if !ok || act == nil || act.Locked == nil {
+			return
+		}
+		eventToDispatch = &events.LockChat{
+			JID:          chatJID,
+			Timestamp:    ts,
+			Locked:       act.GetLocked(),
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexSettingChatLock:
+		if len(mutation.Index) != 1 {
+			return
+		}
+		act := mutation.Action.GetChatLockSettings()
+		if act == nil || act.HideLockedChats == nil {
+			return
+		}
+		if act.GetSecretCode() != nil && !appstate.IsValidChatLockSecretCode(act.GetSecretCode()) {
+			return
+		}
+		eventToDispatch = &events.ChatLockSettings{
+			Timestamp:       ts,
+			HideLockedChats: act.GetHideLockedChats(),
+			HasSecretCode:   act.GetSecretCode() != nil,
+			Action:          act,
+			FromFullSync:    fullSync,
 		}
 	case appstate.IndexContact:
 		act := mutation.Action.GetContactAction()
@@ -786,10 +821,21 @@ func BuildAppStateRecoveryRequest(collection appstate.WAPatchName) *waE2E.Messag
 	}
 }
 
+func parseAppStateChatJID(raw string) (types.JID, bool) {
+	if strings.Count(raw, "@") != 1 {
+		return types.EmptyJID, false
+	}
+	parsed, err := types.ParseJID(raw)
+	if err != nil || parsed.User == "" || parsed.Server == "" {
+		return types.EmptyJID, false
+	}
+	return parsed, true
+}
+
 // appStateActionForLog returns the action with secret material cleared, so
-// trace logs never contain shared-device or root secrets.
+// trace logs never contain shared-device, root or chat-lock secret material.
 func appStateActionForLog(action *waSyncAction.SyncActionValue) *waSyncAction.SyncActionValue {
-	if action.GetSharedDeviceSecretAction() == nil && action.GetWasaRootSecretAction() == nil {
+	if action.GetSharedDeviceSecretAction() == nil && action.GetWasaRootSecretAction() == nil && action.GetChatLockSettings().GetSecretCode() == nil {
 		return action
 	}
 	redacted := proto.Clone(action).(*waSyncAction.SyncActionValue)
@@ -798,6 +844,10 @@ func appStateActionForLog(action *waSyncAction.SyncActionValue) *waSyncAction.Sy
 	}
 	for _, entry := range redacted.GetWasaRootSecretAction().GetSecrets() {
 		entry.RootSecret = nil
+	}
+	if secretCode := redacted.GetChatLockSettings().GetSecretCode(); secretCode != nil {
+		secretCode.TransformedData = nil
+		secretCode.TransformerArg = nil
 	}
 	return redacted
 }

@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Rajeh Taher
+//
+// Licensed under the MIT License. See LICENSE-MIT for details.
+
+package whatsmeow
+
+import (
+	"bytes"
+	"context"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/polymorfa/hypermeow/appstate"
+	"github.com/polymorfa/hypermeow/proto/waChatLockSettings"
+	"github.com/polymorfa/hypermeow/proto/waServerSync"
+	"github.com/polymorfa/hypermeow/proto/waSyncAction"
+	"github.com/polymorfa/hypermeow/proto/waUserPassword"
+	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
+)
+
+func testChatLockSecretCode() *waUserPassword.UserPassword {
+	return &waUserPassword.UserPassword{
+		Encoding:        waUserPassword.UserPassword_UTF8.Enum(),
+		Transformer:     waUserPassword.UserPassword_PBKDF2_HMAC_SHA512.Enum(),
+		TransformedData: bytes.Repeat([]byte{0x11}, 32),
+		TransformerArg: []*waUserPassword.UserPassword_TransformerArg{
+			{
+				Key: proto.String("iterations"),
+				Value: &waUserPassword.UserPassword_TransformerArg_Value{
+					Value: &waUserPassword.UserPassword_TransformerArg_Value_AsUnsignedInteger{AsUnsignedInteger: 100000},
+				},
+			},
+			{
+				Key: proto.String("salt"),
+				Value: &waUserPassword.UserPassword_TransformerArg_Value{
+					Value: &waUserPassword.UserPassword_TransformerArg_Value_AsBlob{AsBlob: bytes.Repeat([]byte{0x22}, 16)},
+				},
+			},
+		},
+	}
+}
+
+func TestChatLockAppStateEvents(t *testing.T) {
+	cli := &Client{}
+	chat := types.NewJID("15551234567", types.DefaultUserServer)
+	ts := int64(1700000000000)
+
+	// Explicit locked=true event.
+	got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexLock, chat.String()},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp:      proto.Int64(ts),
+			LockChatAction: &waSyncAction.LockChatAction{Locked: proto.Bool(true)},
+		},
+	}, false)
+	evt, ok := got.(*events.LockChat)
+	if !ok {
+		t.Fatalf("event = %T, want *events.LockChat", got)
+	}
+	if evt.JID != chat || !evt.Locked || !evt.Action.GetLocked() || evt.Timestamp != time.UnixMilli(ts) || evt.FromFullSync {
+		t.Fatalf("event = %#v", evt)
+	}
+
+	// Explicit locked=false event.
+	got = cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexLock, chat.String()},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp:      proto.Int64(ts),
+			LockChatAction: &waSyncAction.LockChatAction{Locked: proto.Bool(false)},
+		},
+	}, true)
+	evt, ok = got.(*events.LockChat)
+	if !ok || evt.Locked || evt.Action.GetLocked() || !evt.FromFullSync {
+		t.Fatalf("unlock event = %#v", got)
+	}
+
+	// Malformed cases must not emit an event (especially omitted Locked field).
+	malformed := []appstate.Mutation{
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLock, chat.String()},
+			Action:    &waSyncAction.SyncActionValue{LockChatAction: &waSyncAction.LockChatAction{}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLock, chat.String()},
+			Action:    &waSyncAction.SyncActionValue{},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLock, "not-a-jid"},
+			Action:    &waSyncAction.SyncActionValue{LockChatAction: &waSyncAction.LockChatAction{Locked: proto.Bool(true)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLock},
+			Action:    &waSyncAction.SyncActionValue{LockChatAction: &waSyncAction.LockChatAction{Locked: proto.Bool(true)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_REMOVE,
+			Index:     []string{appstate.IndexLock, chat.String()},
+			Action:    &waSyncAction.SyncActionValue{LockChatAction: &waSyncAction.LockChatAction{Locked: proto.Bool(true)}},
+		},
+	}
+	for i, m := range malformed {
+		if got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, m, false); got != nil {
+			t.Fatalf("malformed case %d emitted %#v", i, got)
+		}
+	}
+}
+
+func TestChatLockSettingsAppStateEvents(t *testing.T) {
+	cli := &Client{}
+	ts := int64(1700000001000)
+
+	got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexSettingChatLock},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp: proto.Int64(ts),
+			ChatLockSettings: &waChatLockSettings.ChatLockSettings{
+				HideLockedChats: proto.Bool(true),
+				SecretCode:      testChatLockSecretCode(),
+			},
+		},
+	}, false)
+	evt, ok := got.(*events.ChatLockSettings)
+	if !ok {
+		t.Fatalf("event = %T, want *events.ChatLockSettings", got)
+	}
+	if !evt.HideLockedChats || !evt.HasSecretCode || evt.Timestamp != time.UnixMilli(ts) {
+		t.Fatalf("event = %#v", evt)
+	}
+
+	// Verify trace log redaction clears secret code material without mutating original.
+	action := &waSyncAction.SyncActionValue{
+		ChatLockSettings: &waChatLockSettings.ChatLockSettings{
+			HideLockedChats: proto.Bool(true),
+			SecretCode:      testChatLockSecretCode(),
+		},
+	}
+	logged := appStateActionForLog(action)
+	if len(logged.GetChatLockSettings().GetSecretCode().GetTransformedData()) != 0 || len(logged.GetChatLockSettings().GetSecretCode().GetTransformerArg()) != 0 {
+		t.Fatalf("secret code material leaked into log action: %#v", logged.GetChatLockSettings().GetSecretCode())
+	}
+	if len(action.GetChatLockSettings().GetSecretCode().GetTransformedData()) == 0 {
+		t.Fatal("redaction mutated original action")
+	}
+
+	badTransformer := testChatLockSecretCode()
+	badTransformer.Transformer = waUserPassword.UserPassword_NONE.Enum()
+	malformed := []appstate.Mutation{
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexSettingChatLock},
+			Action:    &waSyncAction.SyncActionValue{ChatLockSettings: &waChatLockSettings.ChatLockSettings{}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexSettingChatLock, "extra"},
+			Action:    &waSyncAction.SyncActionValue{ChatLockSettings: &waChatLockSettings.ChatLockSettings{HideLockedChats: proto.Bool(true)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexSettingChatLock},
+			Action: &waSyncAction.SyncActionValue{
+				ChatLockSettings: &waChatLockSettings.ChatLockSettings{
+					HideLockedChats: proto.Bool(true),
+					SecretCode:      badTransformer,
+				},
+			},
+		},
+	}
+	for i, m := range malformed {
+		if got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, m, false); got != nil {
+			t.Fatalf("malformed case %d emitted %#v", i, got)
+		}
+	}
+}

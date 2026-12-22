@@ -1,0 +1,249 @@
+// Copyright (c) 2026 Rajeh Taher
+//
+// Licensed under the MIT License. See LICENSE-MIT for details.
+
+package appstate
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"reflect"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/polymorfa/hypermeow/proto/waServerSync"
+	"github.com/polymorfa/hypermeow/proto/waUserPassword"
+	"github.com/polymorfa/hypermeow/store"
+	"github.com/polymorfa/hypermeow/types"
+	waLog "github.com/polymorfa/hypermeow/util/log"
+)
+
+type memoryAppStateStore struct {
+	versions map[string]HashState
+	macs     map[string]map[string][]byte
+	keys     map[string]store.AppStateSyncKey
+	latestID []byte
+}
+
+func newMemoryAppStateStore(keyID, keyData []byte) *memoryAppStateStore {
+	s := &memoryAppStateStore{
+		versions: make(map[string]HashState),
+		macs:     make(map[string]map[string][]byte),
+		keys:     make(map[string]store.AppStateSyncKey),
+		latestID: bytes.Clone(keyID),
+	}
+	s.keys[hex.EncodeToString(keyID)] = store.AppStateSyncKey{Data: bytes.Clone(keyData)}
+	return s
+}
+
+func (s *memoryAppStateStore) PutAppStateSyncKey(_ context.Context, id []byte, key store.AppStateSyncKey) error {
+	s.keys[hex.EncodeToString(id)] = key
+	s.latestID = bytes.Clone(id)
+	return nil
+}
+
+func (s *memoryAppStateStore) GetAppStateSyncKey(_ context.Context, id []byte) (*store.AppStateSyncKey, error) {
+	key, ok := s.keys[hex.EncodeToString(id)]
+	if !ok {
+		return nil, nil
+	}
+	return &key, nil
+}
+
+func (s *memoryAppStateStore) GetLatestAppStateSyncKeyID(_ context.Context) ([]byte, error) {
+	return bytes.Clone(s.latestID), nil
+}
+
+func (s *memoryAppStateStore) GetAllAppStateSyncKeys(_ context.Context) ([]*store.AppStateSyncKey, error) {
+	out := make([]*store.AppStateSyncKey, 0, len(s.keys))
+	for _, key := range s.keys {
+		k := key
+		out = append(out, &k)
+	}
+	return out, nil
+}
+
+func (s *memoryAppStateStore) PutAppStateVersion(_ context.Context, name string, version uint64, hash [128]byte) error {
+	s.versions[name] = HashState{Version: version, Hash: hash}
+	return nil
+}
+
+func (s *memoryAppStateStore) GetAppStateVersion(_ context.Context, name string) (uint64, [128]byte, error) {
+	st := s.versions[name]
+	return st.Version, st.Hash, nil
+}
+
+func (s *memoryAppStateStore) DeleteAppStateVersion(_ context.Context, name string) error {
+	delete(s.versions, name)
+	delete(s.macs, name)
+	return nil
+}
+
+func (s *memoryAppStateStore) PutAppStateMutationMACs(_ context.Context, name string, _ uint64, mutations []store.AppStateMutationMAC) error {
+	if s.macs[name] == nil {
+		s.macs[name] = make(map[string][]byte)
+	}
+	for _, m := range mutations {
+		s.macs[name][hex.EncodeToString(m.IndexMAC)] = bytes.Clone(m.ValueMAC)
+	}
+	return nil
+}
+
+func (s *memoryAppStateStore) DeleteAppStateMutationMACs(_ context.Context, name string, indexMACs [][]byte) error {
+	for _, indexMAC := range indexMACs {
+		delete(s.macs[name], hex.EncodeToString(indexMAC))
+	}
+	return nil
+}
+
+func (s *memoryAppStateStore) GetAppStateMutationMAC(_ context.Context, name string, indexMAC []byte) ([]byte, error) {
+	return bytes.Clone(s.macs[name][hex.EncodeToString(indexMAC)]), nil
+}
+
+func roundTripPatches(t *testing.T, patches ...PatchInfo) []Mutation {
+	t.Helper()
+	keyID := []byte{1, 2, 3, 4}
+	keyData := bytes.Repeat([]byte{0x42}, 32)
+	mem := newMemoryAppStateStore(keyID, keyData)
+	proc := NewProcessor(&store.Device{AppState: mem, AppStateKeys: mem}, waLog.Noop)
+
+	var all []Mutation
+	state := HashState{}
+	for i, p := range patches {
+		if p.Timestamp.IsZero() {
+			p.Timestamp = time.UnixMilli(1700000000000 + int64(i)*1000)
+		}
+		raw, err := proc.EncodePatch(context.Background(), keyID, state, p)
+		if err != nil {
+			t.Fatalf("EncodePatch #%d failed: %v", i, err)
+		}
+		var wirePatch waServerSync.SyncdPatch
+		if err := proto.Unmarshal(raw, &wirePatch); err != nil {
+			t.Fatalf("unmarshal encoded patch #%d: %v", i, err)
+		}
+		wirePatch.Version = &waServerSync.SyncdVersion{Version: proto.Uint64(state.Version + 1)}
+		mutations, newState, err := proc.DecodePatches(context.Background(), &PatchList{
+			Name:    p.Type,
+			Patches: []*waServerSync.SyncdPatch{&wirePatch},
+		}, state, true)
+		if err != nil {
+			t.Fatalf("DecodePatches #%d failed: %v", i, err)
+		}
+		state = newState
+		all = append(all, mutations...)
+	}
+	return all
+}
+
+func validChatLockSecretCode() *waUserPassword.UserPassword {
+	return &waUserPassword.UserPassword{
+		Encoding:        waUserPassword.UserPassword_UTF8.Enum(),
+		Transformer:     waUserPassword.UserPassword_PBKDF2_HMAC_SHA512.Enum(),
+		TransformedData: bytes.Repeat([]byte{0xaa}, 32),
+		TransformerArg: []*waUserPassword.UserPassword_TransformerArg{
+			{
+				Key: proto.String("iterations"),
+				Value: &waUserPassword.UserPassword_TransformerArg_Value{
+					Value: &waUserPassword.UserPassword_TransformerArg_Value_AsUnsignedInteger{AsUnsignedInteger: 100000},
+				},
+			},
+			{
+				Key: proto.String("salt"),
+				Value: &waUserPassword.UserPassword_TransformerArg_Value{
+					Value: &waUserPassword.UserPassword_TransformerArg_Value_AsBlob{AsBlob: bytes.Repeat([]byte{0xbb}, 16)},
+				},
+			},
+		},
+	}
+}
+
+func TestBuildLockChat(t *testing.T) {
+	chat := types.NewJID("15551234567", types.DefaultUserServer)
+	patch, err := BuildLockChat(chat, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.Type != WAPatchRegularLow || len(patch.Mutations) != 1 {
+		t.Fatalf("patch = %#v", patch)
+	}
+	decoded := roundTripPatches(t, patch)
+	if len(decoded) != 1 {
+		t.Fatalf("decoded len = %d, want 1", len(decoded))
+	}
+	m := decoded[0]
+	if m.Operation != waServerSync.SyncdMutation_SET || m.Version != 7 || !reflect.DeepEqual(m.Index, []string{IndexLock, chat.String()}) {
+		t.Fatalf("decoded mutation = %#v", m)
+	}
+	if m.Action.GetLockChatAction().Locked == nil || !m.Action.GetLockChatAction().GetLocked() {
+		t.Fatalf("lock action = %#v", m.Action.GetLockChatAction())
+	}
+
+	unlockPatch, err := BuildLockChat(chat, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedUnlock := roundTripPatches(t, unlockPatch)
+	if decodedUnlock[0].Action.GetLockChatAction().Locked == nil || decodedUnlock[0].Action.GetLockChatAction().GetLocked() {
+		t.Fatalf("unlock action = %#v", decodedUnlock[0].Action.GetLockChatAction())
+	}
+
+	if _, err := BuildLockChat(types.EmptyJID, true); err == nil {
+		t.Fatal("empty JID accepted")
+	}
+	if _, err := BuildLockChat(types.NewJID("", types.DefaultUserServer), true); err == nil {
+		t.Fatal("server-only JID accepted")
+	}
+}
+
+func TestBuildChatLockSettings(t *testing.T) {
+	sc := validChatLockSecretCode()
+	patch, err := BuildChatLockSettings(true, sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutate caller copy to confirm builder cloned it.
+	sc.TransformedData[0] = 0x00
+
+	decoded := roundTripPatches(t, patch)
+	if len(decoded) != 1 {
+		t.Fatalf("decoded len = %d, want 1", len(decoded))
+	}
+	m := decoded[0]
+	if m.Version != 7 || !reflect.DeepEqual(m.Index, []string{IndexSettingChatLock}) {
+		t.Fatalf("decoded mutation = %#v", m)
+	}
+	got := m.Action.GetChatLockSettings()
+	if got.HideLockedChats == nil || !got.GetHideLockedChats() || got.GetSecretCode() == nil {
+		t.Fatalf("settings = %#v", got)
+	}
+	if got.GetSecretCode().GetTransformedData()[0] != 0xaa {
+		t.Fatalf("secret code was not cloned")
+	}
+
+	// Nil secret code is valid (hiding disabled / no secret code configured).
+	noCodePatch, err := BuildChatLockSettings(false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedNoCode := roundTripPatches(t, noCodePatch)
+	if decodedNoCode[0].Action.GetChatLockSettings().GetHideLockedChats() || decodedNoCode[0].Action.GetChatLockSettings().GetSecretCode() != nil {
+		t.Fatalf("no-code settings = %#v", decodedNoCode[0].Action.GetChatLockSettings())
+	}
+
+	// Invalid transformer rejected.
+	badTransformer := validChatLockSecretCode()
+	badTransformer.Transformer = waUserPassword.UserPassword_PBKDF2_HMAC_SHA384.Enum()
+	if _, err := BuildChatLockSettings(true, badTransformer); err == nil {
+		t.Fatal("incompatible transformer accepted")
+	}
+
+	// Missing salt rejected.
+	noSalt := validChatLockSecretCode()
+	noSalt.TransformerArg = noSalt.TransformerArg[:1]
+	if _, err := BuildChatLockSettings(true, noSalt); err == nil {
+		t.Fatal("missing salt accepted")
+	}
+}
