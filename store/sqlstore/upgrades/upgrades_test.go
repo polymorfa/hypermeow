@@ -66,9 +66,11 @@ func TestUpgradeSourcesHaveUniqueStartingVersions(t *testing.T) {
 }
 
 type upgradeTestState struct {
-	executed      []string
-	version       int64
-	compatVersion int64
+	executed        []string
+	version         int64
+	compatVersion   int64
+	existingColumns map[string]bool
+	columnCheckErr  error
 }
 
 type upgradeTestConnector struct{ state *upgradeTestState }
@@ -99,10 +101,27 @@ func (c *upgradeTestConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx,
 	return &upgradeTestTx{}, nil
 }
 
-func (c *upgradeTestConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+func (c *upgradeTestConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	switch {
 	case strings.Contains(query, "information_schema.columns"):
+		if len(args) != 2 || args[0].Value != "whatsmeow_version" || args[1].Value != "compat" {
+			return nil, fmt.Errorf("unexpected information_schema.columns query args: %+v", args)
+		}
 		return &upgradeTestRows{columns: []string{"exists"}, values: []driver.Value{true}}, nil
+	case strings.Contains(query, "pragma_table_info"):
+		if len(args) != 2 {
+			return nil, fmt.Errorf("unexpected pragma_table_info argument count: %d", len(args))
+		}
+		table, _ := args[0].Value.(string)
+		column, _ := args[1].Value.(string)
+		if table == "whatsmeow_version" && column == "compat" {
+			return &upgradeTestRows{columns: []string{"exists"}, values: []driver.Value{true}}, nil
+		}
+		if c.state.columnCheckErr != nil {
+			return nil, c.state.columnCheckErr
+		}
+		exists := c.state.existingColumns[table+"."+column]
+		return &upgradeTestRows{columns: []string{"exists"}, values: []driver.Value{exists}}, nil
 	case strings.HasPrefix(query, "SELECT version, compat FROM whatsmeow_version"):
 		return &upgradeTestRows{columns: []string{"version", "compat"}, values: []driver.Value{c.state.version, c.state.compatVersion}}, nil
 	default:
@@ -186,7 +205,7 @@ func TestUpgradeFromPublishedSchemaAddsWASARootSecret(t *testing.T) {
 		t.Fatalf("schema version = %d/%d, want 22/8", state.version, state.compatVersion)
 	}
 	for _, query := range state.executed {
-		if strings.Contains(query, "ALTER TABLE whatsmeow_chat_settings ADD COLUMN wasa_root_secret_id TEXT NOT NULL DEFAULT '';") {
+		if strings.Contains(query, "ALTER TABLE whatsmeow_chat_settings ADD COLUMN IF NOT EXISTS wasa_root_secret_id TEXT NOT NULL DEFAULT '';") {
 			return
 		}
 	}
@@ -210,7 +229,7 @@ func TestUpgradeFromV19AddsHostedAccountFlag(t *testing.T) {
 		t.Fatalf("schema version = %d/%d, want 22/8", state.version, state.compatVersion)
 	}
 	for _, query := range state.executed {
-		if strings.Contains(query, "ALTER TABLE whatsmeow_device ADD COLUMN is_hosted BOOLEAN NOT NULL DEFAULT false;") {
+		if strings.Contains(query, "ALTER TABLE whatsmeow_device ADD COLUMN IF NOT EXISTS is_hosted BOOLEAN NOT NULL DEFAULT false;") {
 			return
 		}
 	}
@@ -234,7 +253,7 @@ func TestUpgradeFromV20AddsPublicationMetadata(t *testing.T) {
 		t.Fatalf("schema version = %d/%d, want 22/8", state.version, state.compatVersion)
 	}
 	for _, query := range state.executed {
-		if strings.Contains(query, "ALTER TABLE whatsmeow_event_buffer ADD COLUMN group_status BOOLEAN;") {
+		if strings.Contains(query, "ALTER TABLE whatsmeow_event_buffer ADD COLUMN IF NOT EXISTS group_status BOOLEAN;") {
 			return
 		}
 	}
@@ -259,10 +278,103 @@ func TestUpgradeFromV21AddsKyberPreKeys(t *testing.T) {
 	}
 	var keys, kyberState bool
 	for _, query := range state.executed {
-		keys = keys || strings.Contains(query, "CREATE TABLE whatsmeow_kyber_pre_keys")
-		kyberState = kyberState || strings.Contains(query, "CREATE TABLE whatsmeow_kyber_state")
+		keys = keys || strings.Contains(query, "CREATE TABLE IF NOT EXISTS whatsmeow_kyber_pre_keys")
+		kyberState = kyberState || strings.Contains(query, "CREATE TABLE IF NOT EXISTS whatsmeow_kyber_state")
 	}
 	if !keys || !kyberState {
 		t.Fatalf("kyber migration was not executed: %q", state.executed)
 	}
+}
+
+func TestSQLiteDialectGuardsColumnsV19ToV21(t *testing.T) {
+	wantQueries := []string{
+		"ALTER TABLE whatsmeow_chat_settings ADD COLUMN wasa_root_secret_id TEXT NOT NULL DEFAULT '';",
+		"ALTER TABLE whatsmeow_device ADD COLUMN is_hosted BOOLEAN NOT NULL DEFAULT false;",
+		"ALTER TABLE whatsmeow_event_buffer ADD COLUMN group_status BOOLEAN;",
+	}
+
+	t.Run("columns absent", func(t *testing.T) {
+		state := &upgradeTestState{version: 18, compatVersion: 8}
+		rawDB := sql.OpenDB(&upgradeTestConnector{state: state})
+		t.Cleanup(func() { _ = rawDB.Close() })
+		db, err := dbutil.NewWithDB(rawDB, "sqlite3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.VersionTable = "whatsmeow_version"
+		db.UpgradeTable = Table
+		if err = db.Upgrade(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if state.version != 22 || state.compatVersion != 8 {
+			t.Fatalf("schema version = %d/%d, want 22/8", state.version, state.compatVersion)
+		}
+		for _, want := range wantQueries {
+			found := false
+			for _, query := range state.executed {
+				if query == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected query %q in %q", want, state.executed)
+			}
+		}
+	})
+
+	t.Run("columns present", func(t *testing.T) {
+		state := &upgradeTestState{
+			version:       18,
+			compatVersion: 8,
+			existingColumns: map[string]bool{
+				"whatsmeow_chat_settings.wasa_root_secret_id": true,
+				"whatsmeow_device.is_hosted":                  true,
+				"whatsmeow_event_buffer.group_status":         true,
+			},
+		}
+		rawDB := sql.OpenDB(&upgradeTestConnector{state: state})
+		t.Cleanup(func() { _ = rawDB.Close() })
+		db, err := dbutil.NewWithDB(rawDB, "sqlite3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.VersionTable = "whatsmeow_version"
+		db.UpgradeTable = Table
+		if err = db.Upgrade(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if state.version != 22 || state.compatVersion != 8 {
+			t.Fatalf("schema version = %d/%d, want 22/8", state.version, state.compatVersion)
+		}
+		for _, query := range state.executed {
+			if strings.HasPrefix(query, "ALTER TABLE ") {
+				t.Fatalf("unexpected ALTER TABLE when columns already exist: %q", query)
+			}
+		}
+	})
+
+	t.Run("column check error stops upgrade", func(t *testing.T) {
+		wantErr := errors.New("pragma failed")
+		state := &upgradeTestState{
+			version:        18,
+			compatVersion:  8,
+			columnCheckErr: wantErr,
+		}
+		rawDB := sql.OpenDB(&upgradeTestConnector{state: state})
+		t.Cleanup(func() { _ = rawDB.Close() })
+		db, err := dbutil.NewWithDB(rawDB, "sqlite3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.VersionTable = "whatsmeow_version"
+		db.UpgradeTable = Table
+		err = db.Upgrade(t.Context())
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if state.version != 18 {
+			t.Fatalf("schema version = %d, want 18", state.version)
+		}
+	})
 }

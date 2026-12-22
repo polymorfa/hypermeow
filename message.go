@@ -355,13 +355,35 @@ func (cli *Client) handlePlaintextMessage(ctx context.Context, info *types.Messa
 		Info:       *info,
 		RawMessage: &msg,
 	}
-	meta, ok := node.GetOptionalChildByTag("meta")
-	if ok {
-		evt.NewsletterMeta = &events.NewsletterMessageMeta{
-			EditTS:     meta.AttrGetter().UnixMilli("msg_edit_t"),
-			OriginalTS: meta.AttrGetter().UnixTime("original_msg_t"),
+	var nlMeta *events.NewsletterMessageMeta
+	for _, child := range node.GetChildren() {
+		if child.Tag != "meta" {
+			continue
+		}
+		if nlMeta == nil {
+			nlMeta = &events.NewsletterMessageMeta{}
+		}
+		mag := child.AttrGetter()
+		if _, hasEdit := child.Attrs["msg_edit_t"]; hasEdit {
+			nlMeta.EditTS = mag.UnixMilli("msg_edit_t")
+		}
+		if _, hasOrig := child.Attrs["original_msg_t"]; hasOrig {
+			nlMeta.OriginalTS = mag.UnixTime("original_msg_t")
+		}
+		if qt := mag.OptionalString("questiontype"); qt != "" {
+			nlMeta.QuestionType = types.NewsletterQuestionType(qt)
+		}
+		if respID := mag.OptionalString("response_server_id"); respID != "" {
+			nlMeta.ResponseServerID = respID
+		}
+		if _, hasAI := child.GetOptionalChildByTag("ai_content"); hasAI {
+			nlMeta.HasAIContentLabel = true
+		}
+		if _, hasPP := child.GetOptionalChildByTag("paid_partnership"); hasPP {
+			nlMeta.HasPaidPartnershipLabel = true
 		}
 	}
+	evt.NewsletterMeta = nlMeta
 	return cli.dispatchEvent(evt.UnwrapRaw())
 }
 
@@ -395,8 +417,11 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 			cli.Log.Warnf("Handler for unavailable message %s failed", info.ID)
 			return
 		}
+		requestFromPhone := cli.shouldRequestUnavailablePlaceholder(node, info, uType, isHosted)
 		cli.backgroundIfAsyncAck(func() {
-			cli.immediateRequestMessageFromPhone(ctx, info)
+			if requestFromPhone {
+				cli.immediateRequestMessageFromPhone(ctx, info)
+			}
 			cli.sendAck(ctx, node, 0)
 		})
 		return
@@ -536,12 +561,12 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 				cli.backgroundIfAsyncAck(func() {
 					cli.sendAck(ctx, node, NackMissingMessageSecret)
 				})
-			} else if cli.SynchronousAck {
-				cli.sendRetryReceipt(ctx, node, info, isUnavailable)
+			} else if reason := retryReasonFromError(err); cli.SynchronousAck {
+				cli.sendRetryReceiptWithReason(ctx, node, info, isUnavailable, reason)
 				// TODO this probably isn't supposed to ack
 				cli.sendAck(ctx, node, 0)
 			} else {
-				go cli.sendRetryReceipt(context.WithoutCancel(ctx), node, info, isUnavailable)
+				go cli.sendRetryReceiptWithReason(context.WithoutCancel(ctx), node, info, isUnavailable, reason)
 				go cli.sendAck(ctx, node, 0)
 			}
 			return
@@ -1061,34 +1086,46 @@ func (cli *Client) handleAppStateSyncKeyShare(ctx context.Context, keys *waE2E.A
 	cli.Log.Debugf("Got %d new app state keys", len(keys.GetKeys()))
 	cli.appStateKeyRequestsLock.RLock()
 	for _, key := range keys.GetKeys() {
-		marshaledFingerprint, err := proto.Marshal(key.GetKeyData().GetFingerprint())
-		if err != nil {
-			cli.Log.Errorf("Failed to marshal fingerprint of app state sync key %X", key.GetKeyID().GetKeyID())
+		keyID := key.GetKeyID().GetKeyID()
+		if len(keyID) == 0 {
 			continue
 		}
-		_, isReRequest := cli.appStateKeyRequests[hex.EncodeToString(key.GetKeyID().GetKeyID())]
+		_, isReRequest := cli.appStateKeyRequests[hex.EncodeToString(keyID)]
 		if isReRequest {
 			onlyResyncIfNotSynced = false
 		}
-		existing, err := cli.Store.AppStateKeys.GetAppStateSyncKey(ctx, key.GetKeyID().GetKeyID())
-		if err != nil {
-			cli.Log.Warnf("Failed to check for existing app state sync key %X: %v", key.GetKeyID().GetKeyID(), err)
-		} else if existing != nil && !bytes.Equal(existing.Data, key.GetKeyData().GetKeyData()) {
-			cli.Log.Warnf(
-				"Received app state sync key %X with different data than the stored key (stored ts: %d, new ts: %d, requested: %t)",
-				key.GetKeyID().GetKeyID(), existing.Timestamp, key.GetKeyData().GetTimestamp(), isReRequest,
-			)
-		}
-		err = cli.Store.AppStateKeys.PutAppStateSyncKey(ctx, key.GetKeyID().GetKeyID(), store.AppStateSyncKey{
-			Data:        key.GetKeyData().GetKeyData(),
-			Fingerprint: marshaledFingerprint,
-			Timestamp:   key.GetKeyData().GetTimestamp(),
-		})
-		if err != nil {
-			cli.Log.Errorf("Failed to store app state sync key %X: %v", key.GetKeyID().GetKeyID(), err)
+		keyData := key.GetKeyData()
+		if keyData == nil || len(keyData.GetKeyData()) == 0 {
 			continue
 		}
-		cli.Log.Debugf("Received app state sync key %X (ts: %d, requested: %t)", key.GetKeyID().GetKeyID(), key.GetKeyData().GetTimestamp(), isReRequest)
+		marshaledFingerprint, err := proto.Marshal(keyData.GetFingerprint())
+		if err != nil {
+			cli.Log.Errorf("Failed to marshal fingerprint of app state sync key %X", keyID)
+			continue
+		}
+		existing, err := cli.Store.AppStateKeys.GetAppStateSyncKey(ctx, keyID)
+		if err != nil {
+			cli.Log.Warnf("Failed to check for existing app state sync key %X: %v", keyID, err)
+			continue
+		} else if existing != nil {
+			if !bytes.Equal(existing.Data, keyData.GetKeyData()) {
+				cli.Log.Warnf(
+					"Received app state sync key %X with different data than the stored key (stored ts: %d, new ts: %d, requested: %t), keeping existing key",
+					keyID, existing.Timestamp, keyData.GetTimestamp(), isReRequest,
+				)
+			}
+			continue
+		}
+		err = cli.Store.AppStateKeys.PutAppStateSyncKey(ctx, keyID, store.AppStateSyncKey{
+			Data:        keyData.GetKeyData(),
+			Fingerprint: marshaledFingerprint,
+			Timestamp:   keyData.GetTimestamp(),
+		})
+		if err != nil {
+			cli.Log.Errorf("Failed to store app state sync key %X: %v", keyID, err)
+			continue
+		}
+		cli.Log.Debugf("Received app state sync key %X (ts: %d, requested: %t)", keyID, keyData.GetTimestamp(), isReRequest)
 	}
 	cli.appStateKeyRequestsLock.RUnlock()
 
@@ -1116,9 +1153,43 @@ func (cli *Client) handlePlaceholderResendResponse(msg *waE2E.PeerDataOperationR
 		} else {
 			msgEvt.UnavailableRequestID = reqID
 			ok = !cli.dispatchEvent(msgEvt) && ok
+			if tagEvt := parseGroupMemberTagEvent(&msgEvt.Info, msgEvt.Message, reqID); tagEvt != nil {
+				ok = !cli.dispatchEvent(tagEvt) && ok
+			}
 		}
 	}
 	return
+}
+
+func parseGroupMemberTagEvent(info *types.MessageInfo, msg *waE2E.Message, unavailableReqID types.MessageID) *events.GroupMemberTag {
+	if info == nil || info.Chat.Server != types.GroupServer || info.Sender.IsEmpty() {
+		return nil
+	}
+	if dsm := msg.GetDeviceSentMessage().GetMessage(); dsm != nil {
+		msg = dsm
+	}
+	protoMsg := msg.GetProtocolMessage()
+	if protoMsg == nil || protoMsg.GetType() != waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE {
+		return nil
+	}
+	memberLabel := protoMsg.GetMemberLabel()
+	if memberLabel == nil || memberLabel.LabelTimestamp == nil {
+		return nil
+	}
+	label := memberLabel.GetLabel()
+	if !isValidGroupMemberTag(label) {
+		return nil
+	}
+	return &events.GroupMemberTag{
+		Chat:                 info.Chat,
+		Sender:               info.Sender.ToNonAD(),
+		SenderAlt:            info.SenderAlt.ToNonAD(),
+		Label:                label,
+		Timestamp:            time.Unix(memberLabel.GetLabelTimestamp(), 0),
+		MessageID:            info.ID,
+		IsFromMe:             info.IsFromMe,
+		UnavailableRequestID: unavailableReqID,
+	}
 }
 
 func (cli *Client) handleProtocolMessage(ctx context.Context, info *types.MessageInfo, msg *waE2E.Message) (ok bool) {
@@ -1131,6 +1202,11 @@ func (cli *Client) handleProtocolMessage(ctx context.Context, info *types.Messag
 func handleProtocolMessageResult(cli *Client, ctx context.Context, info *types.MessageInfo, msg *waE2E.Message) (ok, handlerFailed bool) {
 	ok = true
 	protoMsg := msg.GetProtocolMessage()
+
+	if tagEvt := parseGroupMemberTagEvent(info, msg, ""); tagEvt != nil {
+		handlerFailed = cli.dispatchEvent(tagEvt)
+		return
+	}
 
 	if !info.IsFromMe {
 		return

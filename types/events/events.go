@@ -20,6 +20,7 @@ import (
 	armadillo "github.com/polymorfa/hypermeow/proto"
 	"github.com/polymorfa/hypermeow/proto/instamadilloTransportPayload"
 	"github.com/polymorfa/hypermeow/proto/waArmadilloApplication"
+	"github.com/polymorfa/hypermeow/proto/waCommon"
 	"github.com/polymorfa/hypermeow/proto/waCompanionReg"
 	"github.com/polymorfa/hypermeow/proto/waConsumerApplication"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
@@ -98,9 +99,21 @@ type PairPasskeyConfirmation struct {
 type QRScannedWithoutMultidevice struct{}
 
 // Connected is emitted when the client has successfully connected to the WhatsApp servers
-// and is authenticated. The user who the client is authenticated as will be in the device store
-// at this point, which is why this event doesn't contain any data.
-type Connected struct{}
+// and is authenticated. The user who the client is authenticated as is in the device store;
+// optional metadata from the <success> stanza is populated when reported by the server.
+type Connected struct {
+	Timestamp    time.Time
+	Location     string
+	DisplayName  string
+	Props        int
+	ABProps      int
+	GroupABProps int
+	ShardCount   int
+	Creation     time.Time
+	ISO          string
+	CC           string
+	MCEPVersion  int
+}
 
 // KeepAliveTimeout is emitted when the keepalive ping request to WhatsApp web servers times out.
 //
@@ -144,6 +157,23 @@ type LoggedOut struct {
 	OnConnect bool
 	// If OnConnect is true, then this field contains the reason code.
 	Reason ConnectFailureReason
+
+	Location                            string
+	LogoutMessageHeader                 string
+	LogoutMessageSubtext                string
+	LogoutMessageLocale                 string
+	LogoutIcon                          string
+	LogoutMainButtonText                string
+	LogoutMainButtonURL                 string
+	LogoutSecondaryButtonText           string
+	LogoutSecondaryButtonURL            string
+	LogoutSecondaryButtonCHEntrypointID string
+	ViolationReason                     string
+	AppealToken                         string
+	AgeCollection                       string
+	RegInfo                             string
+	Scope                               string
+	IsEU                                bool
 }
 
 // StreamReplaced is emitted when the client is disconnected by another client connecting with the same keys.
@@ -185,8 +215,11 @@ func (tbr TempBanReason) String() string {
 
 // TemporaryBan is emitted when there's a connection failure with the ConnectFailureTempBanned reason code.
 type TemporaryBan struct {
-	Code   TempBanReason
-	Expire time.Duration
+	Code     TempBanReason
+	Expire   time.Duration
+	Message  string
+	URL      string
+	Location string
 }
 
 func (tb *TemporaryBan) String() string {
@@ -257,6 +290,21 @@ type ConnectFailure struct {
 	Reason  ConnectFailureReason
 	Message string
 	Raw     *waBinary.Node
+
+	Location        string
+	Code            string
+	URL             string
+	Expire          time.Duration
+	Retry           time.Duration
+	Timestamp       time.Time
+	HasOffline      bool
+	LogoutIcon      string
+	ViolationReason string
+	AppealToken     string
+	AgeCollection   string
+	RegInfo         string
+	Scope           string
+	IsEU            bool
 }
 
 // ClientOutdated is emitted when the WhatsApp server rejects the connection with the ConnectFailureClientOutdated code.
@@ -295,8 +343,9 @@ const (
 type UnavailableType string
 
 const (
-	UnavailableTypeUnknown  UnavailableType = ""
-	UnavailableTypeViewOnce UnavailableType = "view_once"
+	UnavailableTypeUnknown    UnavailableType = ""
+	UnavailableTypeViewOnce   UnavailableType = "view_once"
+	UnavailableTypeSenderDrop UnavailableType = "sender_drop"
 )
 
 // RemoteMessage is emitted by a client whose Signal keys are remote (see
@@ -356,6 +405,14 @@ type NewsletterMessageMeta struct {
 	EditTS time.Time
 	// This is the timestamp of the original message for edits.
 	OriginalTS time.Time
+
+	// Disclosure labels parsed from <meta><ai_content/></meta> and <meta><paid_partnership/></meta>.
+	HasAIContentLabel       bool
+	HasPaidPartnershipLabel bool
+
+	// Question metadata parsed from <meta questiontype="..." response_server_id="..."/>.
+	QuestionType     types.NewsletterQuestionType
+	ResponseServerID string
 }
 
 // Message is emitted when receiving a new message.
@@ -582,6 +639,8 @@ type GroupInfo struct {
 	Ephemeral *types.GroupEphemeral // Disappearing messages change
 
 	MembershipApprovalMode *types.GroupMembershipApprovalMode // Membership approval mode change
+	AllowAdminReports      *types.GroupAllowAdminReports      // Group allow-admin-reports setting change
+	AdminReportReceived    bool                               // Whether a new message report was submitted to admins
 
 	Delete *types.GroupDelete
 
@@ -600,9 +659,35 @@ type GroupInfo struct {
 
 	Promote        []types.JID // Users who were promoted to admins
 	Demote         []types.JID // Users who were demoted to normal users
+	Modify         []types.JID // New JIDs for participants who changed their phone number (Sender is the old JID)
 	Suspended      bool        // whether the group is suspended
 	Unsuspended    bool        // whether the group is unsuspended
 	UnknownChanges []*waBinary.Node
+}
+
+// CommunityOwnerUpdate is emitted when a community's ownership is transferred to another admin.
+type CommunityOwnerUpdate struct {
+	Mex        MexNotificationData
+	JID        types.JID
+	OldOwner   types.JID
+	OldOwnerPN types.JID
+	Notify     string
+	NewOwner   types.JID
+	Timestamp  time.Time
+}
+
+// GroupMemberTag is emitted when a group member sets or clears their member tag,
+// either live or recovered via placeholder message resend. An empty Label means
+// the member cleared their tag.
+type GroupMemberTag struct {
+	Chat                 types.JID       // The group chat JID
+	Sender               types.JID       // The member who changed their tag
+	SenderAlt            types.JID       // Alternative address of the member, if known
+	Label                string          // The new tag, or empty if cleared
+	Timestamp            time.Time       // Label timestamp from MemberLabel
+	MessageID            types.MessageID // Message ID carrying the tag update
+	IsFromMe             bool            // Whether this update was sent by our own account
+	UnavailableRequestID types.MessageID // Non-empty when recovered via placeholder resend
 }
 
 // Picture is emitted when a user's profile picture or group's photo is changed.
@@ -749,9 +834,165 @@ type NewsletterLiveUpdate struct {
 	Messages []*types.NewsletterMessage
 }
 
+type NewsletterUserRef struct {
+	ID types.JID `json:"id"`
+}
+
+type NewsletterUserSettingChange struct {
+	Mex     MexNotificationData         `json:"-"`
+	ID      types.JID                   `json:"id"`
+	Setting types.NewsletterUserSetting `json:"setting"`
+}
+
+type NewsletterStateChange struct {
+	Mex         MexNotificationData          `json:"-"`
+	ID          types.JID                    `json:"id"`
+	IsRequestor bool                         `json:"is_requestor"`
+	State       types.WrappedNewsletterState `json:"state"`
+}
+
+type NewsletterMetadataUpdate struct {
+	Mex MexNotificationData `json:"-"`
+	types.NewsletterMetadata
+}
+
+type NewsletterGeoState struct {
+	CountryCode string                       `json:"country_code"`
+	State       types.WrappedNewsletterState `json:"state"`
+}
+
+type NewsletterMessageDeliveryIssue struct {
+	Code string `json:"code"`
+}
+
+type NewsletterMessageDeliveryUpdate struct {
+	ServerID types.MessageServerID          `json:"server_id"`
+	Issue    NewsletterMessageDeliveryIssue `json:"issue"`
+}
+
+type NewsletterAdminMetadataUpdate struct {
+	Mex                 MexNotificationData               `json:"-"`
+	ID                  types.JID                         `json:"id"`
+	GeoStates           []NewsletterGeoState              `json:"geo_states,omitempty"`
+	MessageUpdates      []NewsletterMessageDeliveryUpdate `json:"message_updates,omitempty"`
+	AdminSettings       *types.NewsletterAdminSettings    `json:"admin_settings,omitempty"`
+	AdminProfile        *types.NewsletterAdminProfile     `json:"admin_profile,omitempty"`
+	AdminProfilePresent bool                              `json:"-"`
+}
+
+type NewsletterOwnerMetadataUpdate struct {
+	Mex        MexNotificationData             `json:"-"`
+	ID         types.JID                       `json:"id"`
+	Actor      *NewsletterUserRef              `json:"actor,omitempty"`
+	ThreadMeta *types.NewsletterThreadMetadata `json:"thread_metadata,omitempty"`
+}
+
+type NewsletterAdminRoleChange struct {
+	Mex         MexNotificationData  `json:"-"`
+	ID          types.JID            `json:"id"`
+	User        NewsletterUserRef    `json:"user"`
+	Admin       *NewsletterUserRef   `json:"admin,omitempty"`
+	UserNewRole types.NewsletterRole `json:"user_new_role"`
+}
+
+type NewsletterAdminPromote struct {
+	NewsletterAdminRoleChange
+}
+
+type NewsletterAdminDemote struct {
+	NewsletterAdminRoleChange
+}
+
+type NewsletterAdminInviteRevoke struct {
+	Mex   MexNotificationData `json:"-"`
+	ID    types.JID           `json:"id"`
+	Actor NewsletterUserRef   `json:"actor"`
+	User  NewsletterUserRef   `json:"user"`
+}
+
+type NewsletterAdminProfileReplace struct {
+	Mex          MexNotificationData           `json:"-"`
+	ID           types.JID                     `json:"id"`
+	AdminProfile *types.NewsletterAdminProfile `json:"admin_profile"`
+}
+
+type NewsletterBlockUser struct {
+	Mex              MexNotificationData   `json:"-"`
+	ID               types.JID             `json:"newsletter_id"`
+	ServerID         types.MessageServerID `json:"server_id"`
+	ResponseServerID types.MessageServerID `json:"response_server_id"`
+}
+
+// NewsletterAIContentUpdate is emitted when a channel message or status receives
+// a self-disclosed AI-content label notification via MEX.
+type NewsletterAIContentUpdate struct {
+	Mex             MexNotificationData              `json:"-"`
+	ID              types.JID                        `json:"newsletter_id"`
+	MessageServerID types.MessageServerID            `json:"server_id"`
+	MessageType     types.NewsletterLabelMessageType `json:"message_type"`
+}
+
+// NewsletterPaidPartnershipUpdate is emitted when a channel message or status
+// receives a paid-partnership disclosure notification via MEX.
+type NewsletterPaidPartnershipUpdate struct {
+	Mex             MexNotificationData              `json:"-"`
+	ID              types.JID                        `json:"newsletter_id"`
+	MessageServerID types.MessageServerID            `json:"server_id"`
+	MessageType     types.NewsletterLabelMessageType `json:"message_type"`
+}
+
+// NewsletterQuestionResponseStateChange is emitted when an admin hides, stars,
+// or unstars a question response via MEX notification.
+type NewsletterQuestionResponseStateChange struct {
+	Mex              MexNotificationData                   `json:"-"`
+	ID               types.JID                             `json:"newsletter_id,omitempty"`
+	QuestionServerID types.MessageServerID                 `json:"server_id"`
+	ResponseServerID string                                `json:"response_server_id"`
+	State            types.NewsletterQuestionResponseState `json:"response_state"`
+}
+
+// NewsletterQuestionResponseReaction is emitted when a channel reacts to or
+// removes a reaction from a follower's question response.
+type NewsletterQuestionResponseReaction struct {
+	JID              types.JID
+	Time             time.Time
+	QuestionServerID types.MessageServerID
+	ResponseID       types.MessageID
+	ReactionCode     string // Empty when the reaction was revoked.
+	Offline          bool
+	Message          *waE2E.Message
+}
+
 type NotifyAccountReachoutTimelock struct {
 	Mex                 MexNotificationData `json:"-"`
 	EnforcementType     string              `json:"enforcement_type,omitempty"`
 	IsActive            bool                `json:"is_active,omitzero"`
 	TimeEnforcementEnds jsontime.UnixString `json:"time_enforcement_ends,omitzero"`
+}
+
+// GroupLimitSharing is emitted when a group's limit-sharing (advanced chat
+// privacy) setting changes via NotificationGroupLimitSharingPropertyUpdate.
+type GroupLimitSharing struct {
+	Mex                     MexNotificationData
+	GroupJID                types.JID
+	UpdatedBy               types.JID
+	UpdateTime              time.Time
+	SharingLimited          bool
+	Trigger                 waCommon.LimitSharing_Trigger
+	CompanionSharingLimited *bool
+}
+
+// TextStatusUpdate is emitted when a MEX TextStatusUpdateNotification
+// (xwa2_notify_text_status_on_update) arrives.
+type TextStatusUpdate struct {
+	Mex MexNotificationData
+	types.TextStatus
+}
+
+// TextStatusSideSubUpdate is emitted when a MEX TextStatusUpdateNotificationSideSub
+// (xwa2_notify_text_status_on_update_side_sub) arrives. The server only includes a
+// contact hash, signalling that the caller should re-fetch the contact's text status.
+type TextStatusSideSubUpdate struct {
+	Mex  MexNotificationData
+	Hash string
 }

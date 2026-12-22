@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/polymorfa/libsignal-protocol-go/ecc"
@@ -24,10 +25,89 @@ import (
 
 const (
 	// WantedPreKeyCount is the number of prekeys that the client should upload to the WhatsApp servers in a single batch.
-	WantedPreKeyCount = 50
+	WantedPreKeyCount = 812
 	// MinPreKeyCount is the number of prekeys when the client will upload a new batch of prekeys to the WhatsApp servers.
 	MinPreKeyCount = 5
+
+	defaultOfflineDeliveryWaitTimeout = 5 * time.Minute
 )
+
+type offlineDeliveryWait struct {
+	done    chan struct{}
+	aborted atomic.Bool
+}
+
+func (cli *Client) beginOfflineDelivery() {
+	cli.offlineDeliveryLock.Lock()
+	if cli.offlineDelivery == nil {
+		cli.offlineDelivery = &offlineDeliveryWait{done: make(chan struct{})}
+	}
+	cli.offlineDeliveryLock.Unlock()
+}
+
+func (cli *Client) endOfflineDelivery() {
+	cli.offlineDeliveryLock.Lock()
+	w := cli.offlineDelivery
+	cli.offlineDelivery = nil
+	cli.offlineDeliveryLock.Unlock()
+	if w != nil {
+		close(w.done)
+	}
+}
+
+func (cli *Client) abortOfflineDelivery() {
+	cli.offlineDeliveryLock.Lock()
+	w := cli.offlineDelivery
+	cli.offlineDelivery = nil
+	cli.offlineDeliveryLock.Unlock()
+	if w != nil {
+		w.aborted.Store(true)
+		close(w.done)
+	}
+}
+
+// waitForOfflineDeliveryEnd mirrors WAWebEventsWaitForOfflineDeliveryEnd:
+// waits for the current offline sync to end (up to 5 minutes) before refilling
+// prekeys, or returns immediately when no offline sync is active. Returns false
+// when aborted by disconnect or context cancellation.
+func (cli *Client) waitForOfflineDeliveryEnd(ctx context.Context) bool {
+	cli.offlineDeliveryLock.Lock()
+	w := cli.offlineDelivery
+	cli.offlineDeliveryLock.Unlock()
+	if w == nil {
+		return true
+	}
+	timeout := cli.offlineDeliveryTimeout
+	if timeout <= 0 {
+		timeout = defaultOfflineDeliveryWaitTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-w.done:
+		return !w.aborted.Load()
+	case <-timer.C:
+		cli.Log.Warnf("Timed out waiting for offline delivery to end before uploading prekeys")
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (cli *Client) handlePreKeyLowNotification(ctx context.Context) {
+	if cli.isShadow() || cli.DisabledFeatures.Signal {
+		return
+	}
+	if !cli.preKeyRefillInFlight.CompareAndSwap(false, true) {
+		cli.Log.Debugf("Skipping duplicate prekey refill notification while one is already in flight")
+		return
+	}
+	defer cli.preKeyRefillInFlight.Store(false)
+	if !cli.waitForOfflineDeliveryEnd(ctx) {
+		return
+	}
+	cli.uploadPreKeys(ctx, false)
+}
 
 func (cli *Client) getServerPreKeyCount(ctx context.Context) (int, error) {
 	resp, err := cli.sendIQ(ctx, infoQuery{
@@ -63,7 +143,6 @@ type preKeyUploadOptions struct {
 }
 
 func (cli *Client) uploadPreKeysWith(ctx context.Context, opts preKeyUploadOptions) {
-	initialUpload := opts.initial
 	if cli.isShadow() {
 		return
 	}
@@ -82,11 +161,7 @@ func (cli *Client) uploadPreKeysWith(ctx context.Context, opts preKeyUploadOptio
 	}
 	var registrationIDBytes [4]byte
 	binary.BigEndian.PutUint32(registrationIDBytes[:], cli.Store.RegistrationID)
-	wantedCount := WantedPreKeyCount
-	if initialUpload {
-		wantedCount = 812
-	}
-	preKeys, err := cli.Store.PreKeys.GetOrGenPreKeys(ctx, uint32(wantedCount))
+	preKeys, err := cli.Store.PreKeys.GetOrGenPreKeys(ctx, uint32(WantedPreKeyCount))
 	if err != nil {
 		cli.Log.Errorf("Failed to get prekeys to upload: %v", err)
 		return

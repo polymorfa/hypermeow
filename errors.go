@@ -111,17 +111,21 @@ var (
 // Some errors that Client.SendMessage can return
 var (
 	ErrBroadcastListUnsupported = errors.New("sending to non-status broadcast lists is not yet supported")
+	ErrTextStatusUpdateFailed   = errors.New("text status update failed")
 	ErrUnknownServer            = errors.New("can't send message to unknown server")
 	ErrRecipientADJID           = errors.New("message recipient must be a user JID with no device part")
 	// ErrButtonsMessageUnsupported is returned for an outgoing buttonsMessage. WhatsApp Web drops
 	// one sent with native flow business metadata and the phone apps don't render one from a
 	// non-hosted sender. Send an interactiveMessage with native flow buttons instead, for example
 	// with BuildBusinessNativeFlowButtonsMessage.
-	ErrButtonsMessageUnsupported = errors.New("buttonsMessage is not supported: send an interactiveMessage with native flow buttons")
-	ErrServerReturnedError       = errors.New("server returned error")
-	ErrInvalidInlineBotID        = errors.New("invalid inline bot ID")
-	ErrNoPermissionInGroup       = errors.New("no permission to send that message in the group")
-	ErrRecipientNotOnWhatsApp    = errors.New("recipient is not on WhatsApp")
+	ErrButtonsMessageUnsupported    = errors.New("buttonsMessage is not supported: send an interactiveMessage with native flow buttons")
+	ErrServerReturnedError          = errors.New("server returned error")
+	ErrInvalidInlineBotID           = errors.New("invalid inline bot ID")
+	ErrNoPermissionInGroup          = errors.New("no permission to send that message in the group")
+	ErrRecipientNotOnWhatsApp       = errors.New("recipient is not on WhatsApp")
+	ErrScheduledMessageUnsupported  = errors.New("message or chat cannot be scheduled")
+	ErrScheduledTimeNotInFuture     = errors.New("scheduled time must be in the future")
+	ErrScheduledMessageLimitReached = errors.New("chat has reached the scheduled message limit")
 )
 
 type DownloadHTTPError struct {
@@ -156,11 +160,14 @@ var (
 )
 
 var (
-	ErrOriginalMessageSecretNotFound = errors.New("original message secret key not found")
-	ErrNotEncryptedReactionMessage   = errors.New("given message isn't an encrypted reaction message")
-	ErrNotEncryptedCommentMessage    = errors.New("given message isn't an encrypted comment message")
-	ErrNotSecretEncryptedMessage     = errors.New("given message isn't a secret encrypted message")
-	ErrNotPollUpdateMessage          = errors.New("given message isn't a poll update message")
+	ErrOriginalMessageSecretNotFound    = errors.New("original message secret key not found")
+	ErrNotEncryptedReactionMessage      = errors.New("given message isn't an encrypted reaction message")
+	ErrNotEncryptedCommentMessage       = errors.New("given message isn't an encrypted comment message")
+	ErrNotEncryptedEventResponseMessage = errors.New("given message isn't an encrypted event response message")
+	ErrNotEventEditMessage              = errors.New("given message isn't an encrypted event edit message")
+	ErrNotSecretEncryptedMessage        = errors.New("given message isn't a secret encrypted message")
+	ErrNotPollUpdateMessage             = errors.New("given message isn't a poll update message")
+	ErrNotPollAddOptionMessage          = errors.New("given message isn't a poll add-option message")
 )
 
 type wrappedIQError struct {

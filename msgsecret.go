@@ -155,6 +155,50 @@ type messageEncryptedSecret interface {
 	GetEncPayload() []byte
 }
 
+func appendUniqueNonADJID(dst []types.JID, jid types.JID) []types.JID {
+	if jid.IsEmpty() {
+		return dst
+	}
+	nonAD := jid.ToNonAD()
+	for _, existing := range dst {
+		if existing == nonAD {
+			return dst
+		}
+	}
+	return append(dst, nonAD)
+}
+
+func (cli *Client) alternateUserJID(ctx context.Context, jid types.JID) types.JID {
+	nonAD := jid.ToNonAD()
+	if nonAD.IsEmpty() || cli.Store == nil {
+		return types.EmptyJID
+	}
+	if nonAD == cli.getOwnID().ToNonAD() || nonAD == cli.getOwnLID().ToNonAD() {
+		if nonAD.Server == types.DefaultUserServer {
+			return cli.getOwnLID().ToNonAD()
+		}
+		if nonAD.Server == types.HiddenUserServer {
+			return cli.getOwnID().ToNonAD()
+		}
+	}
+	if cli.Store.LIDs == nil {
+		return types.EmptyJID
+	}
+	switch nonAD.Server {
+	case types.DefaultUserServer:
+		alt, err := cli.Store.LIDs.GetLIDForPN(ctx, nonAD)
+		if err == nil {
+			return alt.ToNonAD()
+		}
+	case types.HiddenUserServer:
+		alt, err := cli.Store.LIDs.GetPNForLID(ctx, nonAD)
+		if err == nil {
+			return alt.ToNonAD()
+		}
+	}
+	return types.EmptyJID
+}
+
 func (cli *Client) decryptMsgSecret(ctx context.Context, msg *events.Message, useCase MsgSecretType, encrypted messageEncryptedSecret, origMsgKey *waCommon.MessageKey) ([]byte, error) {
 	if cli == nil {
 		return nil, ErrClientIsNil
@@ -172,33 +216,56 @@ func (cli *Client) decryptMsgSecret(ctx context.Context, msg *events.Message, us
 	}
 	secretKey, additionalData := generateMsgSecretKey(useCase, msg.Info.Sender, origMsgKey.GetID(), origSender, baseEncKey)
 	plaintext, err := gcmutil.Decrypt(secretKey, encrypted.GetEncIV(), encrypted.GetEncPayload(), additionalData)
-	if err != nil {
-		// Hack for trying both the original sender in the new message and the one who we received the secret key from.
-		// This will hopefully become unnecessary when WhatsApp fully finishes their migration to LIDs.
-		if origSender != storedOrigSender && strings.Contains(err.Error(), "message authentication failed") {
-			secretKey, additionalData = generateMsgSecretKey(useCase, msg.Info.Sender, origMsgKey.GetID(), storedOrigSender, baseEncKey)
-			plaintext, err = gcmutil.Decrypt(secretKey, encrypted.GetEncIV(), encrypted.GetEncPayload(), additionalData)
-			if err == nil {
-				zerolog.Ctx(ctx).Debug().
-					Str("orig_message_id", origMsgKey.GetID()).
-					Str("secret_message_id", msg.Info.ID).
-					Stringer("stored_orig_sender", storedOrigSender).
-					Stringer("key_orig_sender", origSender).
-					Msg("Decrypted message secret with orig sender hack")
-			}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to decrypt secret message: %w (sender: %s, orig sender: %s and %s)", err, msg.Info.Sender, origSender, storedOrigSender)
-		}
-	} else {
+	if err == nil {
 		zerolog.Ctx(ctx).Debug().
 			Str("orig_message_id", origMsgKey.GetID()).
 			Str("secret_message_id", msg.Info.ID).
 			Stringer("stored_orig_sender", storedOrigSender).
 			Stringer("key_orig_sender", origSender).
-			Msg("Decrypted message secret without hack")
+			Msg("Decrypted message secret without fallback")
+		return plaintext, nil
 	}
-	return plaintext, nil
+	if !strings.Contains(err.Error(), "message authentication failed") {
+		return nil, fmt.Errorf("failed to decrypt secret message: %w", err)
+	}
+
+	// Mirror WAWebAddonEncryption.decryptAddOn: try LID and PN counterparts for
+	// both the original sender and the modification sender after LID migration.
+	origSenderNonAD := origSender.ToNonAD()
+	modSenderNonAD := msg.Info.Sender.ToNonAD()
+	origSenderOptions := appendUniqueNonADJID(nil, origSenderNonAD)
+	origSenderOptions = appendUniqueNonADJID(origSenderOptions, storedOrigSender)
+	if origMsgKey.GetFromMe() {
+		origSenderOptions = appendUniqueNonADJID(origSenderOptions, msg.Info.SenderAlt)
+	}
+	origSenderOptions = appendUniqueNonADJID(origSenderOptions, cli.alternateUserJID(ctx, origSenderNonAD))
+
+	modSenderOptions := appendUniqueNonADJID(nil, modSenderNonAD)
+	modSenderOptions = appendUniqueNonADJID(modSenderOptions, msg.Info.SenderAlt)
+	modSenderOptions = appendUniqueNonADJID(modSenderOptions, cli.alternateUserJID(ctx, modSenderNonAD))
+
+	for _, origOpt := range origSenderOptions {
+		for _, modOpt := range modSenderOptions {
+			if origOpt == origSenderNonAD && modOpt == modSenderNonAD {
+				continue
+			}
+			secretKey, additionalData = generateMsgSecretKey(useCase, modOpt, origMsgKey.GetID(), origOpt, baseEncKey)
+			plaintext, err = gcmutil.Decrypt(secretKey, encrypted.GetEncIV(), encrypted.GetEncPayload(), additionalData)
+			if err == nil {
+				zerolog.Ctx(ctx).Debug().
+					Str("orig_message_id", origMsgKey.GetID()).
+					Str("secret_message_id", msg.Info.ID).
+					Stringer("orig_sender", origOpt).
+					Stringer("mod_sender", modOpt).
+					Msg("Decrypted message secret with alternate sender fallback")
+				return plaintext, nil
+			}
+			if !strings.Contains(err.Error(), "message authentication failed") {
+				return nil, fmt.Errorf("failed to decrypt secret message: %w", err)
+			}
+		}
+	}
+	return nil, fmt.Errorf("failed to decrypt secret message: %w (sender: %s/%s, orig sender: %s and %s)", err, msg.Info.Sender, msg.Info.SenderAlt, origSender, storedOrigSender)
 }
 
 func (cli *Client) encryptMsgSecret(ctx context.Context, ownID, chat, origSender types.JID, origMsgID types.MessageID, useCase MsgSecretType, plaintext []byte) (ciphertext, iv []byte, err error) {
@@ -331,7 +398,7 @@ func (cli *Client) DecryptSecretEncryptedMessage(ctx context.Context, evt *event
 	case waE2E.SecretEncryptedMessage_POLL_EDIT:
 		secretType = EncSecretPollEdit
 	case waE2E.SecretEncryptedMessage_POLL_ADD_OPTION:
-		secretType = EncSecretPollEdit
+		secretType = EncSecretPollAddOption
 	case waE2E.SecretEncryptedMessage_MESSAGE_EDIT:
 		secretType = EncSecretMessageEdit
 	default:
@@ -441,6 +508,108 @@ func (cli *Client) EncryptPollVote(ctx context.Context, pollInfo *types.MessageI
 			EncIV:      iv,
 		},
 		SenderTimestampMS: new(time.Now().UnixMilli()),
+	}, nil
+}
+
+const (
+	// maxPollAddOptionOutgoingLength matches WAWebPollsGatingUtils.js:13.
+	maxPollAddOptionOutgoingLength = 255
+	// maxPollAddOptionIncomingLength matches WAWebPollsGatingUtils.js:15.
+	maxPollAddOptionIncomingLength = 2500
+)
+
+// DecryptPollAddOption decrypts a SecretEncryptedMessage with type POLL_ADD_OPTION
+// and validates its inner PollAddOptionMessage against the target poll key
+// (WAWebPollsParsePollAddOptionEncryptedMessageProto.js:13-35,
+// WAWebPollAddOptionDecryptedMsgDataConversion.js:13-38).
+func (cli *Client) DecryptPollAddOption(ctx context.Context, evt *events.Message) (*waE2E.PollAddOptionMessage, error) {
+	if evt == nil || evt.Message == nil {
+		return nil, ErrNotPollAddOptionMessage
+	}
+	enc := evt.Message.GetSecretEncryptedMessage()
+	if enc == nil || enc.GetSecretEncType() != waE2E.SecretEncryptedMessage_POLL_ADD_OPTION {
+		return nil, ErrNotPollAddOptionMessage
+	}
+	if enc.GetTargetMessageKey().GetID() == "" {
+		return nil, fmt.Errorf("poll add-option message is missing targetMessageKey")
+	}
+	if len(enc.GetEncIV()) != 12 {
+		return nil, fmt.Errorf("poll add-option encIV has length %d, want 12", len(enc.GetEncIV()))
+	}
+	if len(enc.GetEncPayload()) == 0 {
+		return nil, fmt.Errorf("poll add-option message is missing encPayload")
+	}
+	msg, err := cli.DecryptSecretEncryptedMessage(ctx, evt)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrypt poll add-option: %w", err)
+	}
+	addOpt := msg.GetPollAddOptionMessage()
+	if addOpt == nil {
+		return nil, fmt.Errorf("decrypted poll add-option payload is missing pollAddOptionMessage")
+	}
+	if addOpt.GetPollCreationMessageKey().GetID() != enc.GetTargetMessageKey().GetID() {
+		return nil, fmt.Errorf("poll add-option pollCreationMessageKey ID %q does not match targetMessageKey ID %q",
+			addOpt.GetPollCreationMessageKey().GetID(), enc.GetTargetMessageKey().GetID())
+	}
+	optName := addOpt.GetAddOption().GetOptionName()
+	if optName == "" || len([]rune(optName)) > maxPollAddOptionIncomingLength {
+		return nil, fmt.Errorf("invalid poll add-option name")
+	}
+	return addOpt, nil
+}
+
+// BuildPollAddOption builds an encrypted poll add-option message for pollInfo.
+// Send the returned message with Client.SendMessage.
+func (cli *Client) BuildPollAddOption(ctx context.Context, pollInfo *types.MessageInfo, optionName string) (*waE2E.Message, error) {
+	if optionName == "" || len([]rune(optionName)) > maxPollAddOptionOutgoingLength {
+		return nil, fmt.Errorf("poll add-option name must be 1 to %d characters", maxPollAddOptionOutgoingLength)
+	}
+	return cli.EncryptPollAddOption(ctx, pollInfo, &waE2E.PollAddOptionMessage{
+		AddOption: &waE2E.PollCreationMessage_Option{
+			OptionName: new(optionName),
+		},
+	})
+}
+
+// EncryptPollAddOption encrypts a PollAddOptionMessage into a SecretEncryptedMessage
+// with type POLL_ADD_OPTION and a POLL_ADD_OPTION MessageAssociation
+// (WAWebAddonEncryption.js:201-205, WAWebPollsParsePollAddOptionEncryptedMessageProto.js:13-35).
+func (cli *Client) EncryptPollAddOption(ctx context.Context, pollInfo *types.MessageInfo, addOption *waE2E.PollAddOptionMessage) (*waE2E.Message, error) {
+	if pollInfo == nil {
+		return nil, fmt.Errorf("poll message info is nil")
+	}
+	if addOption == nil || addOption.GetAddOption().GetOptionName() == "" {
+		return nil, fmt.Errorf("poll add-option requires a non-empty option name")
+	}
+	cloned := proto.Clone(addOption).(*waE2E.PollAddOptionMessage)
+	if cloned.PollCreationMessageKey == nil {
+		cloned.PollCreationMessageKey = getKeyFromInfo(pollInfo)
+	}
+	plaintext, err := proto.Marshal(&waE2E.Message{PollAddOptionMessage: cloned})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal poll add-option protobuf: %w", err)
+	}
+	ownID := cli.getOwnLID()
+	if pollInfo.Sender.Server == types.DefaultUserServer {
+		ownID = cli.getOwnID()
+	}
+	ciphertext, iv, err := cli.encryptMsgSecret(ctx, ownID, pollInfo.Chat, pollInfo.Sender, pollInfo.ID, EncSecretPollAddOption, plaintext)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encrypt poll add-option: %w", err)
+	}
+	return &waE2E.Message{
+		SecretEncryptedMessage: &waE2E.SecretEncryptedMessage{
+			TargetMessageKey: getKeyFromInfo(pollInfo),
+			EncPayload:       ciphertext,
+			EncIV:            iv,
+			SecretEncType:    waE2E.SecretEncryptedMessage_POLL_ADD_OPTION.Enum(),
+		},
+		MessageContextInfo: &waE2E.MessageContextInfo{
+			MessageAssociation: &waE2E.MessageAssociation{
+				AssociationType:  waE2E.MessageAssociation_POLL_ADD_OPTION.Enum(),
+				ParentMessageKey: getKeyFromInfo(pollInfo),
+			},
+		},
 	}, nil
 }
 

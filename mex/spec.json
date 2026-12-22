@@ -41,6 +41,196 @@
       "documentId": "9546992575408789",
       "kind": "query",
       "responseDiscriminator": "xwa_product_catalog_get_single_collection"
+    },
+    "TransferCommunityOwnership": {
+      "documentId": "29643783178598899",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_group_update_users_role"
+    },
+    "UpdateGroupProperty": {
+      "documentId": "9418211574894172",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_group_update_property"
+    },
+    "FetchTextStatusList": {
+      "documentId": "24072923595647473",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_text_status_list"
+    },
+    "UpdateTextStatus": {
+      "documentId": "9152604461510864",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_update_text_status"
+    },
+    "AcceptNewsletterAdminInvite": {
+      "documentId": "9580828702035549",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_invite_accept"
+    },
+    "BlockNewsletterUser": {
+      "documentId": "24021389470875463",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_block_user"
+    },
+    "ChangeNewsletterOwner": {
+      "documentId": "9546742745432473",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_change_owner"
+    },
+    "CreateNewsletter": {
+      "documentId": "25149874324715067",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_create"
+    },
+    "CreateNewsletterAdminInvite": {
+      "documentId": "9387141988078609",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_invite_create"
+    },
+    "DemoteNewsletterAdmin": {
+      "documentId": "9880997548630971",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_demote"
+    },
+    "GetNewsletterAdminCapabilities": {
+      "documentId": "9801384413216421",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin"
+    },
+    "GetNewsletterAdminInfo": {
+      "documentId": "26278439461859188",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin"
+    },
+    "GetNewsletterAdminProfiles": {
+      "documentId": "29890172817338492",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin_profiles"
+    },
+    "GetNewsletterFollowers": {
+      "documentId": "27472091235714801",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_followers"
+    },
+    "GetNewsletterInsights": {
+      "documentId": "9853618868050977",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin_insights"
+    },
+    "GetNewsletterPendingAdminInvites": {
+      "documentId": "28049623068067370",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin"
+    },
+    "JoinNewsletter": {
+      "documentId": "24404358912487870",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_join_v2"
+    },
+    "LeaveNewsletter": {
+      "documentId": "9767147403369991",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_leave_v2"
+    },
+    "PinNewsletterMessages": {
+      "documentId": "27165709459706559",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_pin_messages"
+    },
+    "RevokeNewsletterAdminInvite": {
+      "documentId": "9656078347839416",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_invite_revoke"
+    },
+    "UnpinNewsletterMessages": {
+      "documentId": "28007176042216937",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_unpin_messages"
+    },
+    "UpdateNewsletter": {
+      "documentId": "24250201037901610",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_update"
+    },
+    "UpdateNewsletterAdminProfile": {
+      "documentId": "27871895895845117",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_admin_profile_update"
+    },
+    "UpdateNewsletterAdminProfileSetting": {
+      "documentId": "28226671310350649",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_update"
+    },
+    "UpdateNewsletterUserSetting": {
+      "documentId": "31938993655691868",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_update_user_setting"
+    },
+    "NewsletterAddPaidPartnershipLabel": {
+      "documentId": "26102375079404865",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_label_paid_partnership"
+    },
+    "NewsletterCreateEnforcementAppeal": {
+      "documentId": "9848815108513025",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_create_enforcement_appeal"
+    },
+    "NewsletterCreateReportAppeal": {
+      "documentId": "27103316329328467",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_create_channel_report_appeal_v2"
+    },
+    "NewsletterDirectoryCategoriesPreview": {
+      "documentId": "35266481849605779",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_category_preview"
+    },
+    "NewsletterDirectoryList": {
+      "documentId": "26125047313831973",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_list"
+    },
+    "NewsletterDirectorySearch": {
+      "documentId": "26301059626252132",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_directory_search"
+    },
+    "NewsletterEnforcements": {
+      "documentId": "27835373536068060",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_channel_enforcements"
+    },
+    "NewsletterLabelAIContent": {
+      "documentId": "27909718265289596",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_label_ai_content"
+    },
+    "NewsletterPollVoters": {
+      "documentId": "9407762219322536",
+      "kind": "query",
+      "responseDiscriminator": "voter_list"
+    },
+    "NewsletterQuestionResponseStateUpdate": {
+      "documentId": "24636260219323456",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_question_response_state_update"
+    },
+    "NewsletterReactionSenders": {
+      "documentId": "29575462448733991",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_reaction_sender_list"
+    },
+    "NewsletterReports": {
+      "documentId": "35936238352686172",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_channels_reports"
+    },
+    "NewsletterSimilar": {
+      "documentId": "26217043484590756",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletters_similar"
     }
   }
 }

@@ -8,6 +8,7 @@ package whatsmeow
 
 import (
 	"context"
+	"strconv"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/types"
@@ -36,6 +37,16 @@ func (cli *Client) handleCallEvent(ctx context.Context, node *waBinary.Node) {
 	} else {
 		// This may not actually exist
 		basicMeta.CallCreatorAlt = cag.OptionalJIDOrEmpty("caller_lid")
+	}
+	if child.Tag != "terminate" && cag.OptionalString("is_call_ended") == "1" {
+		basicMeta.IsCallEnded = true
+		if hint, ok := child.GetOptionalChildByTag("terminate_hint"); ok {
+			hag := hint.AttrGetter()
+			basicMeta.TerminateReason = hag.OptionalString("terminate_reason")
+			basicMeta.TerminateTransactionID = hag.OptionalString("terminate_transaction_id")
+		} else {
+			basicMeta.TerminateReason = cag.OptionalString("terminate_reason")
+		}
 	}
 	switch child.Tag {
 	case "offer":
@@ -86,6 +97,15 @@ func (cli *Client) handleCallEvent(ctx context.Context, node *waBinary.Node) {
 			},
 			Data: &child,
 		})
+	case "transfer":
+		cli.dispatchEvent(&events.CallTransfer{
+			BasicCallMeta: basicMeta,
+			CallRemoteMeta: types.CallRemoteMeta{
+				RemotePlatform: ag.OptionalString("platform"),
+				RemoteVersion:  ag.OptionalString("version"),
+			},
+			Data: &child,
+		})
 	case "terminate":
 		cli.dispatchEvent(&events.CallTerminate{
 			BasicCallMeta: basicMeta,
@@ -119,4 +139,45 @@ func (cli *Client) RejectCall(ctx context.Context, callFrom types.JID, callID st
 		Attrs:   waBinary.Attrs{"id": cli.GenerateMessageID(), "from": ownID, "to": callFrom},
 		Content: []waBinary.Node{rejectNode},
 	})
+}
+
+func isCallNackNode(node *waBinary.Node) bool {
+	if node == nil || node.Tag != "ack" {
+		return false
+	}
+	class, _ := node.Attrs["class"].(string)
+	if class != "call" {
+		return false
+	}
+	rawErr, _ := node.Attrs["error"].(string)
+	if rawErr == "" {
+		return false
+	}
+	code, err := strconv.Atoi(rawErr)
+	return err == nil && code > 0
+}
+
+func parseCallNack(node *waBinary.Node) (*events.CallNack, bool) {
+	if !isCallNackNode(node) {
+		return nil, false
+	}
+	ag := node.AttrGetter()
+	code, err := strconv.Atoi(ag.OptionalString("error"))
+	if err != nil || code <= 0 {
+		return nil, false
+	}
+	return &events.CallNack{
+		ID:        ag.OptionalString("id"),
+		From:      ag.OptionalJIDOrEmpty("from"),
+		Type:      ag.OptionalString("type"),
+		Code:      types.CallNackCode(code),
+		Timestamp: ag.OptionalUnixTime("t"),
+		Data:      node,
+	}, true
+}
+
+func (cli *Client) handleCallNack(ctx context.Context, node *waBinary.Node) {
+	if evt, ok := parseCallNack(node); ok {
+		cli.dispatchEvent(evt)
+	}
 }

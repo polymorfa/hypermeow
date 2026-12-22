@@ -59,6 +59,7 @@ func (cli *Client) marshalClientPayload() ([]byte, error) {
 	if clientPayload == nil {
 		return nil, fmt.Errorf("got nil client payload")
 	}
+	cli.offlinePullDisabled.Store(!clientPayload.GetPull())
 	payloadBytes, err := proto.Marshal(clientPayload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal client payload: %w", err)

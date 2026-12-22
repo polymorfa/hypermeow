@@ -145,6 +145,42 @@ type UnarchiveChatsSetting struct {
 	FromFullSync bool                                // Whether the action is emitted because of a fullSync
 }
 
+// LocaleSetting is emitted when the user's locale setting is synced from the primary device.
+type LocaleSetting struct {
+	Timestamp time.Time
+
+	Action       *waSyncAction.LocaleSetting
+	FromFullSync bool
+}
+
+// TimeFormat is emitted when the user's 24-hour time format preference is synced from the primary device.
+type TimeFormat struct {
+	Timestamp time.Time
+
+	Action       *waSyncAction.TimeFormatAction
+	FromFullSync bool
+}
+
+// DisableLinkPreviewsSetting is emitted when the user changes the disable link previews privacy setting.
+type DisableLinkPreviewsSetting struct {
+	Timestamp time.Time
+
+	Action       *waSyncAction.PrivacySettingDisableLinkPreviewsAction
+	FromFullSync bool
+}
+
+// SettingsSync is emitted when a synced app or per-chat setting changes.
+// Scope is "app" for app-wide settings or the target chat JID string for per-chat settings.
+type SettingsSync struct {
+	Platform     waSyncAction.SettingsSyncAction_SettingPlatform
+	Key          waSyncAction.SettingsSyncAction_SettingKey
+	Scope        string
+	ChatJID      types.JID
+	Timestamp    time.Time
+	Action       *waSyncAction.SettingsSyncAction
+	FromFullSync bool
+}
+
 // UserStatusMute is emitted when the user mutes or unmutes another user's status updates.
 type UserStatusMute struct {
 	JID       types.JID // The user who was muted or unmuted
@@ -213,6 +249,11 @@ type AppStateSyncError struct {
 	FullSync bool
 }
 
+// AppStateDeleteAllData is emitted when a server_sync notification includes a delete_all_data element.
+type AppStateDeleteAllData struct {
+	Timestamp time.Time
+}
+
 // FavoriteSticker is emitted for a favorite/unfavorite mutation, including full snapshots.
 // FileSHA256 is the base64-encoded plaintext sticker hash, not a chat JID.
 type FavoriteSticker struct {
@@ -229,4 +270,14 @@ type RemoveRecentSticker struct {
 	Timestamp    time.Time
 	Action       *waSyncAction.RemoveRecentStickerAction
 	FromFullSync bool
+}
+
+// GroupHistoryToggle is emitted when the default group history sharing toggle for a group is changed from another device.
+type GroupHistoryToggle struct {
+	JID       types.JID // The group chat whose history toggle changed.
+	Timestamp time.Time // The time when the toggle happened.
+	Enabled   bool      // Whether group history sharing defaults to on.
+
+	Action       *waSyncAction.GroupHistoryToggleAction // The raw sync action value.
+	FromFullSync bool                                   // Whether the action is emitted because of a fullSync.
 }

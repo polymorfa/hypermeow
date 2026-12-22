@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -26,26 +27,19 @@ import (
 func (cli *Client) handleEncryptNotification(ctx context.Context, node *waBinary.Node) {
 	from := node.AttrGetter().JID("from")
 	if from == types.ServerJID {
-		if _, hasCount := node.GetOptionalChildByTag("count"); !hasCount {
-			if _, hasPQCount := node.GetOptionalChildByTag("pq_count"); hasPQCount {
-				cli.Log.Infof("Got PQ prekey count from server: %s", node)
-				if err := cli.replenishPQPreKeys(ctx); err != nil {
-					cli.Log.Warnf("Failed to replenish PQ prekeys: %v", err)
-				}
-				return
-			}
-		}
-		count := node.GetChildByTag("count")
-		ag := count.AttrGetter()
-		otksLeft := ag.Int("value")
-		if !ag.OK() {
-			cli.Log.Warnf("Didn't get number of OTKs left in encryption notification %s", node)
+		if _, hasCount := node.GetOptionalChildByTag("count"); hasCount {
+			cli.Log.Infof("Got prekey count from server: %s", node)
+			cli.handlePreKeyLowNotification(ctx)
 			return
 		}
-		cli.Log.Infof("Got prekey count from server: %s", node)
-		if otksLeft < MinPreKeyCount {
-			cli.uploadPreKeys(ctx, false)
+		if _, hasPQCount := node.GetOptionalChildByTag("pq_count"); hasPQCount {
+			cli.Log.Infof("Got PQ prekey count from server: %s", node)
+			if err := cli.replenishPQPreKeys(ctx); err != nil {
+				cli.Log.Warnf("Failed to replenish PQ prekeys: %v", err)
+			}
+			return
 		}
+		cli.Log.Warnf("Didn't get number of OTKs left in encryption notification %s", node)
 	} else if _, ok := node.GetOptionalChildByTag("identity"); ok {
 		cli.Log.Debugf("Got identity change for %s: %s, deleting all identities/sessions for that number", from, node)
 		cli.deleteIdentityChangeState(ctx, from)
@@ -116,6 +110,14 @@ func identityChangeSignalUsers(jid types.JID) []string {
 }
 
 func (cli *Client) handleAppStateNotification(ctx context.Context, node *waBinary.Node) bool {
+	if _, ok := node.GetOptionalChildByTag("delete_all_data"); ok {
+		cli.Log.Warnf("Got server sync notification with delete_all_data")
+		if cli.dispatchEvent(&events.AppStateDeleteAllData{
+			Timestamp: node.AttrGetter().OptionalUnixTime("t"),
+		}) {
+			return false
+		}
+	}
 	for _, collection := range node.GetChildrenByTag("collection") {
 		ag := collection.AttrGetter()
 		name := appstate.WAPatchName(ag.String("name"))
@@ -433,6 +435,13 @@ func (cli *Client) parseNewsletterMessages(node *waBinary.Node) []*types.Newslet
 						msg.Message = nil
 					}
 				}
+			case "meta":
+				if _, ok := subchild.GetOptionalChildByTag("ai_content"); ok {
+					msg.HasAIContentLabel = true
+				}
+				if _, ok := subchild.GetOptionalChildByTag("paid_partnership"); ok {
+					msg.HasPaidPartnershipLabel = true
+				}
 			}
 		}
 		output = append(output, &msg)
@@ -442,6 +451,10 @@ func (cli *Client) parseNewsletterMessages(node *waBinary.Node) []*types.Newslet
 
 func (cli *Client) handleNewsletterNotification(ctx context.Context, node *waBinary.Node) {
 	ag := node.AttrGetter()
+	if qrr, ok := node.GetOptionalChildByTag("question_response_reaction"); ok {
+		cli.handleNewsletterQuestionResponseReactionNotification(node, &qrr)
+		return
+	}
 	liveUpdates := node.GetChildByTag("live_updates")
 	messages, ok := liveUpdates.GetOptionalChildByTag("messages")
 	if !ok {
@@ -454,19 +467,160 @@ func (cli *Client) handleNewsletterNotification(ctx context.Context, node *waBin
 	})
 }
 
-type newsLetterEventWrapper struct {
-	Data newsletterEvent `json:"data"`
+func (cli *Client) handleNewsletterQuestionResponseReactionNotification(node, qrr *waBinary.Node) {
+	ag := node.AttrGetter()
+	from := ag.JID("from")
+	ts := ag.UnixTime("t")
+	offline := ag.OptionalString("offline") != ""
+	qag := qrr.AttrGetter()
+	responseID := types.MessageID(qag.String("id"))
+	serverID := types.MessageServerID(qag.Int("server_id"))
+	reactionNode, ok := qrr.GetOptionalChildByTag("reaction")
+	if !ok || !ag.OK() || !qag.OK() || from.Server != types.NewsletterServer || responseID == "" || serverID <= 0 {
+		cli.Log.Warnf("Ignoring malformed newsletter question response reaction notification")
+		return
+	}
+	evt := &events.NewsletterQuestionResponseReaction{
+		JID:              from,
+		Time:             ts,
+		QuestionServerID: serverID,
+		ResponseID:       responseID,
+		ReactionCode:     reactionNode.AttrGetter().OptionalString("code"),
+		Offline:          offline,
+	}
+	if plaintext, ok := qrr.GetOptionalChildByTag("plaintext"); ok {
+		if body, ok := plaintext.Content.([]byte); ok && len(body) > 0 {
+			msg := new(waE2E.Message)
+			if err := proto.Unmarshal(body, msg); err != nil {
+				cli.Log.Warnf("Failed to unmarshal newsletter question response reaction message: %v", err)
+			} else {
+				evt.Message = msg
+			}
+		}
+	}
+	cli.dispatchEvent(evt)
 }
 
-type newsletterEvent struct {
-	Join       *events.NewsletterJoin       `json:"xwa2_notify_newsletter_on_join"`
-	Leave      *events.NewsletterLeave      `json:"xwa2_notify_newsletter_on_leave"`
-	MuteChange *events.NewsletterMuteChange `json:"xwa2_notify_newsletter_on_mute_change"`
-	Milestone  *events.NewsletterMilestone  `json:"xwa2_notify_newsletter_milestone"`
-	// _on_admin_metadata_update -> id, thread_metadata, messages
-	// _on_metadata_update
-	// _on_state_change -> id, is_requestor, state
-	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
+type mexNotificationWrapper struct {
+	Data mexNotificationData `json:"data"`
+}
+
+type mexNotificationData struct {
+	Join                          *events.NewsletterJoin                        `json:"xwa2_notify_newsletter_on_join"`
+	Leave                         *events.NewsletterLeave                       `json:"xwa2_notify_newsletter_on_leave"`
+	MuteChange                    *events.NewsletterMuteChange                  `json:"xwa2_notify_newsletter_on_mute_change"`
+	Milestone                     *events.NewsletterMilestone                   `json:"xwa2_notify_newsletter_milestone"`
+	UserSettingChange             *events.NewsletterUserSettingChange           `json:"xwa2_notify_newsletter_on_user_setting_change"`
+	StateChange                   *events.NewsletterStateChange                 `json:"xwa2_notify_newsletter_on_state_change"`
+	MetadataUpdate                *events.NewsletterMetadataUpdate              `json:"xwa2_notify_newsletter_on_metadata_update"`
+	AdminMetadataUpdate           *events.NewsletterAdminMetadataUpdate         `json:"xwa2_notify_newsletter_on_admin_metadata_update"`
+	OwnerMetadataUpdate           *events.NewsletterOwnerMetadataUpdate         `json:"xwa2_notify_newsletter_owner_on_metadata_update"`
+	AdminPromote                  *events.NewsletterAdminPromote                `json:"xwa2_notify_newsletter_admin_promote"`
+	AdminDemote                   *events.NewsletterAdminDemote                 `json:"xwa2_notify_newsletter_admin_demote"`
+	AdminInviteRevoke             *events.NewsletterAdminInviteRevoke           `json:"xwa2_notify_newsletter_admin_invite_revoke"`
+	AdminProfileReplace           *events.NewsletterAdminProfileReplace         `json:"xwa2_notify_newsletter_on_admin_profile_replace"`
+	BlockUser                     *events.NewsletterBlockUser                   `json:"xwa2_notify_newsletter_block_user"`
+	AIContentUpdate               *events.NewsletterAIContentUpdate             `json:"xwa2_notify_newsletter_ai_content_update"`
+	PaidPartnershipUpdate         *events.NewsletterPaidPartnershipUpdate       `json:"xwa2_notify_newsletter_paid_partnership_update"`
+	QuestionResponseStateChange   *events.NewsletterQuestionResponseStateChange `json:"xwa2_notify_newsletter_response_state_update"`
+	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock         `json:"xwa2_notify_account_reachout_timelock"`
+	CommunityOwnerUpdate          *mexCommunityOwnerUpdatePayload               `json:"xwa2_notify_group_on_participants_roles_change"`
+	EventInvite                   *events.EventInvite                           `json:"xwa2_notify_event_on_invite"`
+	EventUpdate                   *events.EventUpdate                           `json:"xwa2_notify_event_on_update"`
+	EventRSVP                     *events.EventRSVP                             `json:"xwa2_notify_event_on_rsvp"`
+	EventDelete                   *events.EventDelete                           `json:"xwa2_notify_event_on_delete"`
+	EventReminder                 *events.EventReminder                         `json:"xwa2_notify_event_on_reminder"`
+	EventInviteRemove             *events.EventInviteRemove                     `json:"xwa2_notify_event_on_invite_remove"`
+	EventGuestJoinedWA            *events.EventGuestJoinedWA                    `json:"xwa2_notify_event_on_guest_joined_wa"`
+	EventHostPushNamePublish      *events.EventHostPushNamePublish              `json:"xwa2_notify_event_on_host_push_name_publish"`
+	ScheduledMessagePost          *events.ScheduledMessagePost                  `json:"xwa2_notify_scheduled_message_post"`
+	ScheduledMessageReveal        *events.ScheduledMessageReveal                `json:"xwa2_notify_scheduled_message_reveal"`
+	TextStatusUpdate              *mexTextStatusRecord                          `json:"xwa2_notify_text_status_on_update"`
+	TextStatusSideSub             *mexTextStatusSideSub                         `json:"xwa2_notify_text_status_on_update_side_sub"`
+}
+
+type mexGroupUpdatedBy struct {
+	ID         string `json:"id"`
+	NotifyName string `json:"notify_name"`
+	PN         string `json:"pn"`
+}
+
+type mexCommunityOwnerUpdatePayload struct {
+	ID          string             `json:"id"`
+	UpdateTime  json.RawMessage    `json:"update_time"`
+	UpdatedBy   *mexGroupUpdatedBy `json:"updated_by"`
+	RoleUpdates []struct {
+		NewRole string `json:"new_role"`
+		UserJID string `json:"user_jid"`
+		User    *struct {
+			JID string `json:"jid"`
+		} `json:"user"`
+	} `json:"role_updates"`
+}
+
+func parseMexMillisTimestamp(raw json.RawMessage) (time.Time, bool) {
+	if len(raw) == 0 {
+		return time.Time{}, false
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err == nil {
+		ms, err := strconv.ParseInt(asString, 10, 64)
+		if err != nil {
+			return time.Time{}, false
+		}
+		return time.UnixMilli(ms), true
+	}
+	var asInt int64
+	if err := json.Unmarshal(raw, &asInt); err == nil {
+		return time.UnixMilli(asInt), true
+	}
+	return time.Time{}, false
+}
+
+func parseCommunityOwnerUpdateNotification(payload *mexCommunityOwnerUpdatePayload, mnd events.MexNotificationData) (*events.CommunityOwnerUpdate, bool) {
+	if payload == nil || payload.ID == "" || len(payload.RoleUpdates) == 0 {
+		return nil, false
+	}
+	groupJID, err := types.ParseJID(payload.ID)
+	if err != nil || groupJID.Server != types.GroupServer {
+		return nil, false
+	}
+	ts, ok := parseMexMillisTimestamp(payload.UpdateTime)
+	if !ok {
+		return nil, false
+	}
+	update := payload.RoleUpdates[0]
+	if update.NewRole != "SUPERADMIN_MEMBER" {
+		return nil, false
+	}
+	newOwnerRaw := update.UserJID
+	if update.User != nil && update.User.JID != "" {
+		newOwnerRaw = update.User.JID
+	}
+	newOwner, err := types.ParseJID(newOwnerRaw)
+	if err != nil || (newOwner.Server != types.DefaultUserServer && newOwner.Server != types.HiddenUserServer) {
+		return nil, false
+	}
+	evt := &events.CommunityOwnerUpdate{
+		Mex:       mnd,
+		JID:       groupJID,
+		NewOwner:  newOwner,
+		Timestamp: ts,
+	}
+	if payload.UpdatedBy != nil {
+		evt.Notify = payload.UpdatedBy.NotifyName
+		if payload.UpdatedBy.ID != "" {
+			if parsed, err := types.ParseJID(payload.UpdatedBy.ID); err == nil {
+				evt.OldOwner = parsed
+			}
+		}
+		if payload.UpdatedBy.PN != "" {
+			if parsed, err := types.ParseJID(payload.UpdatedBy.PN); err == nil {
+				evt.OldOwnerPN = parsed
+			}
+		}
+	}
+	return evt, true
 }
 
 func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Node) {
@@ -482,27 +636,189 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		if !ok {
 			continue
 		}
-		var wrapper newsLetterEventWrapper
+		if mnd.OpName == "NotificationGroupLimitSharingPropertyUpdate" {
+			evt, err := parseGroupLimitSharingMexNotification(node.AttrGetter().OptionalJIDOrEmpty("from"), mnd, childData)
+			if err != nil {
+				cli.Log.Errorf("Failed to parse group limit sharing mex notification: %v", err)
+				continue
+			}
+			cli.dispatchEvent(evt)
+			continue
+		}
+		var wrapper mexNotificationWrapper
 		err := json.Unmarshal(childData, &wrapper)
 		if err != nil {
 			cli.Log.Errorf("Failed to unmarshal JSON in mex event: %v", err)
 			continue
 		}
-		if wrapper.Data.Join != nil {
+		switch {
+		case wrapper.Data.Join != nil:
 			wrapper.Data.Join.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Join)
-		} else if wrapper.Data.Leave != nil {
+		case wrapper.Data.Leave != nil:
 			wrapper.Data.Leave.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Leave)
-		} else if wrapper.Data.MuteChange != nil {
+		case wrapper.Data.MuteChange != nil:
 			wrapper.Data.MuteChange.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.MuteChange)
-		} else if wrapper.Data.Milestone != nil {
+		case wrapper.Data.UserSettingChange != nil:
+			evt := wrapper.Data.UserSettingChange
+			if evt.ID.IsEmpty() || evt.Setting.Type == "" || evt.Setting.Value == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter user setting notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.StateChange != nil:
+			evt := wrapper.Data.StateChange
+			if evt.ID.IsEmpty() || evt.State.Type == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter state change notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.MetadataUpdate != nil:
+			evt := wrapper.Data.MetadataUpdate
+			if evt.ID.IsEmpty() {
+				cli.Log.Warnf("Ignoring newsletter metadata update notification without id")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminMetadataUpdate != nil:
+			evt := wrapper.Data.AdminMetadataUpdate
+			if evt.ID.IsEmpty() {
+				cli.Log.Warnf("Ignoring newsletter admin metadata update notification without id")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.OwnerMetadataUpdate != nil:
+			evt := wrapper.Data.OwnerMetadataUpdate
+			if evt.ID.IsEmpty() || evt.ThreadMeta == nil {
+				cli.Log.Warnf("Ignoring incomplete newsletter owner metadata update notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminPromote != nil:
+			evt := wrapper.Data.AdminPromote
+			if evt.ID.IsEmpty() || evt.User.ID.IsEmpty() || evt.UserNewRole == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin promote notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminDemote != nil:
+			evt := wrapper.Data.AdminDemote
+			if evt.ID.IsEmpty() || evt.User.ID.IsEmpty() || evt.UserNewRole == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin demote notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminInviteRevoke != nil:
+			evt := wrapper.Data.AdminInviteRevoke
+			if evt.ID.IsEmpty() || evt.Actor.ID.IsEmpty() || evt.User.ID.IsEmpty() {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin invite revoke notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminProfileReplace != nil:
+			evt := wrapper.Data.AdminProfileReplace
+			if evt.ID.IsEmpty() || evt.AdminProfile == nil || evt.AdminProfile.ID == "" || evt.AdminProfile.Name == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin profile replace notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.BlockUser != nil:
+			evt := wrapper.Data.BlockUser
+			if evt.ID.IsEmpty() || evt.ServerID <= 0 || evt.ResponseServerID <= 0 {
+				cli.Log.Warnf("Ignoring incomplete newsletter block user notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.Milestone != nil:
 			wrapper.Data.Milestone.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Milestone)
-		} else if wrapper.Data.NotifyAccountReachoutTimelock != nil {
+		case wrapper.Data.AIContentUpdate != nil:
+			wrapper.Data.AIContentUpdate.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.AIContentUpdate)
+		case wrapper.Data.PaidPartnershipUpdate != nil:
+			wrapper.Data.PaidPartnershipUpdate.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.PaidPartnershipUpdate)
+		case wrapper.Data.QuestionResponseStateChange != nil:
+			wrapper.Data.QuestionResponseStateChange.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.QuestionResponseStateChange)
+		case wrapper.Data.NotifyAccountReachoutTimelock != nil:
 			wrapper.Data.NotifyAccountReachoutTimelock.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.NotifyAccountReachoutTimelock)
+		case wrapper.Data.CommunityOwnerUpdate != nil:
+			if evt, ok := parseCommunityOwnerUpdateNotification(wrapper.Data.CommunityOwnerUpdate, mnd); ok {
+				cli.dispatchEvent(evt)
+			} else {
+				cli.Log.Warnf("Ignoring malformed community owner update mex notification")
+			}
+		case wrapper.Data.EventInvite != nil:
+			wrapper.Data.EventInvite.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventInvite)
+		case wrapper.Data.EventUpdate != nil:
+			wrapper.Data.EventUpdate.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventUpdate)
+		case wrapper.Data.EventRSVP != nil:
+			wrapper.Data.EventRSVP.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventRSVP)
+		case wrapper.Data.EventDelete != nil:
+			wrapper.Data.EventDelete.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventDelete)
+		case wrapper.Data.EventReminder != nil:
+			wrapper.Data.EventReminder.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventReminder)
+		case wrapper.Data.EventInviteRemove != nil:
+			wrapper.Data.EventInviteRemove.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventInviteRemove)
+		case wrapper.Data.EventGuestJoinedWA != nil:
+			wrapper.Data.EventGuestJoinedWA.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventGuestJoinedWA)
+		case wrapper.Data.EventHostPushNamePublish != nil:
+			wrapper.Data.EventHostPushNamePublish.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventHostPushNamePublish)
+		case wrapper.Data.ScheduledMessagePost != nil:
+			wrapper.Data.ScheduledMessagePost.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.ScheduledMessagePost)
+		case wrapper.Data.ScheduledMessageReveal != nil:
+			wrapper.Data.ScheduledMessageReveal.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.ScheduledMessageReveal)
+		case wrapper.Data.TextStatusUpdate != nil:
+			if mnd.OpName != "" && mnd.OpName != "TextStatusUpdateNotification" {
+				cli.Log.Warnf("Ignoring text status update payload under unexpected op_name %q", mnd.OpName)
+				continue
+			}
+			parsed, err := parseTextStatusRecord(wrapper.Data.TextStatusUpdate)
+			if err != nil {
+				cli.Log.Warnf("Ignoring malformed text status update notification: %v", err)
+				continue
+			}
+			cli.dispatchEvent(&events.TextStatusUpdate{
+				Mex:        mnd,
+				TextStatus: parsed,
+			})
+		case wrapper.Data.TextStatusSideSub != nil:
+			if mnd.OpName != "" && mnd.OpName != "TextStatusUpdateNotificationSideSub" {
+				cli.Log.Warnf("Ignoring text status side-sub payload under unexpected op_name %q", mnd.OpName)
+				continue
+			}
+			if wrapper.Data.TextStatusSideSub.Hash == "" {
+				cli.Log.Warnf("Ignoring text status side-sub notification with empty hash")
+				continue
+			}
+			cli.dispatchEvent(&events.TextStatusSideSubUpdate{
+				Mex:  mnd,
+				Hash: wrapper.Data.TextStatusSideSub.Hash,
+			})
 		}
 	}
 }
@@ -528,6 +844,10 @@ func (cli *Client) handleStatusNotification(ctx context.Context, node *waBinary.
 
 func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) {
 	if cli.deferServerABProps(ctx, node, func() { cli.sendAck(ctx, node, 0) }) {
+		return
+	}
+	if node.AttrGetter().OptionalString("type") == "link_code_companion_reg" {
+		cli.handleCodePairNotificationStanza(ctx, node)
 		return
 	}
 	var cancelled bool
@@ -574,8 +894,6 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 		cli.handleMediaRetryNotification(ctx, node)
 	case "privacy_token":
 		cli.handlePrivacyTokenNotification(ctx, node)
-	case "link_code_companion_reg":
-		go cli.tryHandleCodePairNotification(ctx, node)
 	case "newsletter":
 		cli.handleNewsletterNotification(ctx, node)
 	case "mex":

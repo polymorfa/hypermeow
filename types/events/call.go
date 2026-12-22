@@ -7,6 +7,8 @@
 package events
 
 import (
+	"time"
+
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/types"
 )
@@ -41,6 +43,14 @@ type CallTransport struct {
 	Data *waBinary.Node
 }
 
+// CallTransfer is emitted when a call transfer signalling stanza is received on WhatsApp.
+type CallTransfer struct {
+	types.BasicCallMeta
+	types.CallRemoteMeta
+
+	Data *waBinary.Node
+}
+
 // CallOfferNotice is emitted when the user receives a notice of a call on WhatsApp.
 // This seems to be primarily for group calls (whereas CallOffer is for 1:1 calls).
 type CallOfferNotice struct {
@@ -69,6 +79,18 @@ type CallTerminate struct {
 type CallReject struct {
 	types.BasicCallMeta
 	Data *waBinary.Node
+}
+
+// CallNack is emitted when an unmatched <ack class="call"> stanza with a non-zero
+// error code is received from the server (for example, error 412 for a linked
+// group call membership mismatch).
+type CallNack struct {
+	ID        string
+	From      types.JID
+	Type      string
+	Code      types.CallNackCode
+	Timestamp time.Time
+	Data      *waBinary.Node
 }
 
 // UnknownCallEvent is emitted when a call element with unknown content is received.
