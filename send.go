@@ -993,7 +993,9 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return getTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ReactionMessage != nil, msg.EncReactionMessage != nil:
 		return "reaction"
-	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil:
+	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil,
+		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_EDIT,
+		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_ADD_OPTION:
 		return "poll"
 	case getMediaTypeFromMessage(msg) != "":
 		return "media"
@@ -1238,6 +1240,21 @@ func (cli *Client) preparePeerMessageNode(
 	}, nil
 }
 
+// getPollTypeFromMessage returns the polltype of <meta>, or an empty string for
+// added options, which have none (WAWebSendMsgMetaNode).
+func getPollTypeFromMessage(msg *waE2E.Message) string {
+	switch {
+	case msg.PollUpdateMessage != nil:
+		return "vote"
+	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_EDIT:
+		return "edit"
+	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_ADD_OPTION:
+		return ""
+	default:
+		return "creation"
+	}
+}
+
 // getMessageContent retains the supplied encrypted node and appends optional
 // device, poll, caller-supplied and business-format metadata for the relay.
 func (cli *Client) getMessageContent(
@@ -1252,16 +1269,14 @@ func (cli *Client) getMessageContent(
 		content = append(content, cli.makeDeviceIdentityNode())
 	}
 	if msgAttrs["type"] == "poll" {
-		pollType := "creation"
-		if message.PollUpdateMessage != nil {
-			pollType = "vote"
+		if pollType := getPollTypeFromMessage(message); pollType != "" {
+			content = append(content, waBinary.Node{
+				Tag: "meta",
+				Attrs: waBinary.Attrs{
+					"polltype": pollType,
+				},
+			})
 		}
-		content = append(content, waBinary.Node{
-			Tag: "meta",
-			Attrs: waBinary.Attrs{
-				"polltype": pollType,
-			},
-		})
 	}
 
 	if extraParams.botNode != nil {
