@@ -116,6 +116,14 @@ func identityChangeSignalUsers(jid types.JID) []string {
 }
 
 func (cli *Client) handleAppStateNotification(ctx context.Context, node *waBinary.Node) bool {
+	if _, ok := node.GetOptionalChildByTag("delete_all_data"); ok {
+		cli.Log.Warnf("Got server sync notification with delete_all_data")
+		if cli.dispatchEvent(&events.AppStateDeleteAllData{
+			Timestamp: node.AttrGetter().OptionalUnixTime("t"),
+		}) {
+			return false
+		}
+	}
 	for _, collection := range node.GetChildrenByTag("collection") {
 		ag := collection.AttrGetter()
 		name := appstate.WAPatchName(ag.String("name"))
