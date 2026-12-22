@@ -356,6 +356,14 @@ type NewsletterMessageMeta struct {
 	EditTS time.Time
 	// This is the timestamp of the original message for edits.
 	OriginalTS time.Time
+
+	// Disclosure labels parsed from <meta><ai_content/></meta> and <meta><paid_partnership/></meta>.
+	HasAIContentLabel       bool
+	HasPaidPartnershipLabel bool
+
+	// Question metadata parsed from <meta questiontype="..." response_server_id="..."/>.
+	QuestionType     types.NewsletterQuestionType
+	ResponseServerID string
 }
 
 // Message is emitted when receiving a new message.
@@ -747,6 +755,46 @@ type NewsletterLiveUpdate struct {
 	JID      types.JID
 	Time     time.Time
 	Messages []*types.NewsletterMessage
+}
+
+// NewsletterAIContentUpdate is emitted when a channel message or status receives
+// a self-disclosed AI-content label notification via MEX.
+type NewsletterAIContentUpdate struct {
+	Mex             MexNotificationData              `json:"-"`
+	ID              types.JID                        `json:"newsletter_id"`
+	MessageServerID types.MessageServerID            `json:"server_id"`
+	MessageType     types.NewsletterLabelMessageType `json:"message_type"`
+}
+
+// NewsletterPaidPartnershipUpdate is emitted when a channel message or status
+// receives a paid-partnership disclosure notification via MEX.
+type NewsletterPaidPartnershipUpdate struct {
+	Mex             MexNotificationData              `json:"-"`
+	ID              types.JID                        `json:"newsletter_id"`
+	MessageServerID types.MessageServerID            `json:"server_id"`
+	MessageType     types.NewsletterLabelMessageType `json:"message_type"`
+}
+
+// NewsletterQuestionResponseStateChange is emitted when an admin hides, stars,
+// or unstars a question response via MEX notification.
+type NewsletterQuestionResponseStateChange struct {
+	Mex              MexNotificationData                   `json:"-"`
+	ID               types.JID                             `json:"newsletter_id,omitempty"`
+	QuestionServerID types.MessageServerID                 `json:"server_id"`
+	ResponseServerID string                                `json:"response_server_id"`
+	State            types.NewsletterQuestionResponseState `json:"response_state"`
+}
+
+// NewsletterQuestionResponseReaction is emitted when a channel reacts to or
+// removes a reaction from a follower's question response.
+type NewsletterQuestionResponseReaction struct {
+	JID              types.JID
+	Time             time.Time
+	QuestionServerID types.MessageServerID
+	ResponseID       types.MessageID
+	ReactionCode     string // Empty when the reaction was revoked.
+	Offline          bool
+	Message          *waE2E.Message
 }
 
 type NotifyAccountReachoutTimelock struct {

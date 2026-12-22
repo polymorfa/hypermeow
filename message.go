@@ -355,13 +355,35 @@ func (cli *Client) handlePlaintextMessage(ctx context.Context, info *types.Messa
 		Info:       *info,
 		RawMessage: &msg,
 	}
-	meta, ok := node.GetOptionalChildByTag("meta")
-	if ok {
-		evt.NewsletterMeta = &events.NewsletterMessageMeta{
-			EditTS:     meta.AttrGetter().UnixMilli("msg_edit_t"),
-			OriginalTS: meta.AttrGetter().UnixTime("original_msg_t"),
+	var nlMeta *events.NewsletterMessageMeta
+	for _, child := range node.GetChildren() {
+		if child.Tag != "meta" {
+			continue
+		}
+		if nlMeta == nil {
+			nlMeta = &events.NewsletterMessageMeta{}
+		}
+		mag := child.AttrGetter()
+		if _, hasEdit := child.Attrs["msg_edit_t"]; hasEdit {
+			nlMeta.EditTS = mag.UnixMilli("msg_edit_t")
+		}
+		if _, hasOrig := child.Attrs["original_msg_t"]; hasOrig {
+			nlMeta.OriginalTS = mag.UnixTime("original_msg_t")
+		}
+		if qt := mag.OptionalString("questiontype"); qt != "" {
+			nlMeta.QuestionType = types.NewsletterQuestionType(qt)
+		}
+		if respID := mag.OptionalString("response_server_id"); respID != "" {
+			nlMeta.ResponseServerID = respID
+		}
+		if _, hasAI := child.GetOptionalChildByTag("ai_content"); hasAI {
+			nlMeta.HasAIContentLabel = true
+		}
+		if _, hasPP := child.GetOptionalChildByTag("paid_partnership"); hasPP {
+			nlMeta.HasPaidPartnershipLabel = true
 		}
 	}
+	evt.NewsletterMeta = nlMeta
 	return cli.dispatchEvent(evt.UnwrapRaw())
 }
 

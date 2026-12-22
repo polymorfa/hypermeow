@@ -222,7 +222,88 @@ type NewsletterMessage struct {
 
 	// This is only present when fetching messages, not in live updates
 	Message *waE2E.Message
+
+	// Disclosure labels parsed from <meta><ai_content/></meta> and <meta><paid_partnership/></meta>.
+	HasAIContentLabel       bool
+	HasPaidPartnershipLabel bool
 }
+
+type NewsletterPollVoter struct {
+	JID       JID
+	Timestamp time.Time
+}
+
+type NewsletterPollOptionVoters struct {
+	VoteHash []byte
+	Voters   []NewsletterPollVoter
+}
+
+type NewsletterReactionSender struct {
+	JID                  JID
+	ProfilePicDirectPath string
+}
+
+type NewsletterReactionSenders struct {
+	ReactionCode string
+	Senders      []NewsletterReactionSender
+}
+
+type NewsletterQuestionType string
+
+const (
+	NewsletterQuestionTypeQuestion NewsletterQuestionType = "question"
+	NewsletterQuestionTypeReply    NewsletterQuestionType = "reply"
+	NewsletterQuestionTypeResponse NewsletterQuestionType = "response"
+)
+
+type NewsletterQuestionResponseFilter string
+
+const (
+	NewsletterQuestionResponseFilterAll      NewsletterQuestionResponseFilter = ""
+	NewsletterQuestionResponseFilterContacts NewsletterQuestionResponseFilter = "contacts"
+	NewsletterQuestionResponseFilterReplied  NewsletterQuestionResponseFilter = "replied"
+	NewsletterQuestionResponseFilterStarred  NewsletterQuestionResponseFilter = "starred"
+)
+
+type NewsletterQuestionResponseState string
+
+const (
+	NewsletterQuestionResponseStateHide   NewsletterQuestionResponseState = "HIDE"
+	NewsletterQuestionResponseStateUnhide NewsletterQuestionResponseState = "UNHIDE"
+	NewsletterQuestionResponseStateStar   NewsletterQuestionResponseState = "STAR"
+	NewsletterQuestionResponseStateUnstar NewsletterQuestionResponseState = "UNSTAR"
+)
+
+const NewsletterQuestionResponseLikeReaction = "like"
+
+type NewsletterQuestionResponse struct {
+	MessageID               MessageID
+	QuestionServerID        MessageServerID
+	ResponseServerID        string
+	Timestamp               time.Time
+	IsSender                bool
+	SenderLID               JID
+	SenderNotifyName        string
+	SenderPictureDirectPath string
+	Replied                 bool
+	Starred                 bool
+	ReactionCode            string
+	Text                    string
+	Message                 *waE2E.Message
+}
+
+type NewsletterQuestionResponseSendResult struct {
+	ID               MessageID
+	ResponseServerID string
+	Timestamp        time.Time
+}
+
+type NewsletterLabelMessageType string
+
+const (
+	NewsletterLabelMessageTypeMessage NewsletterLabelMessageType = "MESSAGE"
+	NewsletterLabelMessageTypeStatus  NewsletterLabelMessageType = "STATUS"
+)
 
 type GraphQLErrorExtensions struct {
 	ErrorCode   int    `json:"error_code"`
