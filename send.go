@@ -359,6 +359,11 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 				// Why is this set to PN?
 				extraParams.addressingMode = types.AddressingModePN
 			}
+		} else if isStatusReaction(to, message) {
+			groupParticipants, ownID, err = cli.getStatusReactionRecipients(ctx, message)
+			if err != nil {
+				return
+			}
 		} else {
 			groupParticipants, err = cli.getBroadcastListParticipants(ctx, to)
 			if err != nil {
@@ -454,7 +459,11 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	var data []byte
 	switch to.Server {
 	case types.GroupServer, types.BroadcastServer:
-		phash, data, err = cli.sendGroup(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
+		if isStatusReaction(to, message) {
+			phash, data, err = cli.sendStatusDirect(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
+		} else {
+			phash, data, err = cli.sendGroup(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
+		}
 	case types.DefaultUserServer, types.BotServer, types.HiddenUserServer:
 		if req.Peer {
 			data, err = cli.sendPeerMessage(ctx, to, req.ID, message, &resp.DebugTimings)
@@ -807,6 +816,143 @@ type nodeExtraParams struct {
 	peerRecipientPN types.JID
 }
 
+func getStatusReactionKey(msg *waE2E.Message) (*waCommon.MessageKey, bool) {
+	for range 4 {
+		if msg == nil {
+			return nil, false
+		}
+		switch {
+		case msg.GetDeviceSentMessage().GetMessage() != nil:
+			msg = msg.DeviceSentMessage.Message
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			msg = msg.EphemeralMessage.Message
+		case msg.ReactionMessage != nil:
+			return msg.ReactionMessage.GetKey(), true
+		case msg.EncReactionMessage != nil:
+			return msg.EncReactionMessage.GetTargetMessageKey(), true
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func isStatusReaction(to types.JID, msg *waE2E.Message) bool {
+	if to != types.StatusBroadcastJID {
+		return false
+	}
+	_, ok := getStatusReactionKey(msg)
+	return ok
+}
+
+// getStatusReactionRecipients returns the pairwise fanout targets for a status
+// reaction (the status poster and own account, matching WAWebSendStatusReactionAction)
+// and the sender identity to report.
+func (cli *Client) getStatusReactionRecipients(ctx context.Context, message *waE2E.Message) ([]types.JID, types.JID, error) {
+	ownPN := cli.getOwnID()
+	ownLID := cli.getOwnLID()
+	ownID := ownLID
+	if ownID.IsEmpty() {
+		ownID = ownPN
+	}
+	if ownID.IsEmpty() {
+		return nil, types.EmptyJID, ErrNotLoggedIn
+	}
+	ownUser := ownID.ToNonAD()
+
+	key, _ := getStatusReactionKey(message)
+	if key == nil {
+		return nil, types.EmptyJID, errors.New("status reaction message is missing reaction key")
+	}
+
+	var poster types.JID
+	if rawParticipant := key.GetParticipant(); rawParticipant != "" {
+		parsed, err := types.ParseJID(rawParticipant)
+		if err != nil {
+			return nil, types.EmptyJID, fmt.Errorf("invalid status reaction participant %q: %w", rawParticipant, err)
+		}
+		parsed = parsed.ToNonAD()
+		if parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer {
+			return nil, types.EmptyJID, fmt.Errorf("status reaction participant %s is not a user JID", parsed)
+		}
+		poster = parsed
+	} else if !key.GetFromMe() {
+		return nil, types.EmptyJID, errors.New("status reaction key is missing participant for non-self status")
+	}
+
+	// WAWebLidStatusMigrationUtils.matWidConvert: resolve PN to LID when mapped.
+	if !poster.IsEmpty() && poster.Server == types.DefaultUserServer && cli.Store != nil && cli.Store.LIDs != nil {
+		if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, poster); err == nil && !lid.IsEmpty() {
+			poster = lid.ToNonAD()
+		}
+	}
+
+	isOwnPoster := poster.IsEmpty() ||
+		(!ownPN.IsEmpty() && poster.User == ownPN.User && poster.Server == ownPN.Server) ||
+		(!ownLID.IsEmpty() && poster.User == ownLID.User && poster.Server == ownLID.Server)
+	if isOwnPoster {
+		return []types.JID{ownUser}, ownID, nil
+	}
+	return []types.JID{poster, ownUser}, ownID, nil
+}
+
+// statusReactionMetaNode marks a status reaction as an add-on, keeping the attributes of extra.
+func statusReactionMetaNode(extra *waBinary.Node) *waBinary.Node {
+	meta := waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{}}
+	if extra != nil {
+		meta.Content = extra.Content
+		maps.Copy(meta.Attrs, extra.Attrs)
+	}
+	meta.Attrs["content_type"] = "add_on"
+	return &meta
+}
+
+// sendStatusDirect encrypts a status add-on pairwise to the target devices
+// (WAWebEncryptAndSendStatusMsg.encryptAndSendStatusDirectMsg / FanoutType.GROUP_DIRECT)
+// with an empty skmsg <enc> and no sender-key broadcast.
+func (cli *Client) sendStatusDirect(
+	ctx context.Context,
+	ownID,
+	to types.JID,
+	participants []types.JID,
+	id types.MessageID,
+	message *waE2E.Message,
+	timings *MessageDebugTimings,
+	extraParams nodeExtraParams,
+) (string, []byte, error) {
+	start := time.Now()
+	plaintext, dsmPlaintext, err := marshalMessage(to, message)
+	timings.Marshal = time.Since(start)
+	if err != nil {
+		return "", nil, err
+	}
+
+	extraParams.metaNode = statusReactionMetaNode(extraParams.metaNode)
+	node, allDevices, err := cli.prepareMessageNode(
+		ctx, to, id, message, participants, plaintext, dsmPlaintext, timings, extraParams,
+	)
+	if err != nil {
+		return "", nil, err
+	}
+	phash := participantListHashV2(allDevices)
+
+	node.Content = append(node.GetChildren(), waBinary.Node{
+		Tag:   "enc",
+		Attrs: waBinary.Attrs{"v": "2", "type": "skmsg"},
+	})
+	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
+		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(plaintext, message, ownID, to, id))
+	}
+
+	start = time.Now()
+	data, err := cli.sendNodeAndGetData(ctx, *node)
+	timings.Send = time.Since(start)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to send message node: %w", err)
+	}
+	return phash, data, nil
+}
+
 func (cli *Client) sendGroup(
 	ctx context.Context,
 	ownID,
@@ -870,6 +1016,9 @@ func (cli *Client) sendGroup(
 	}
 	if mediaType := getMediaTypeFromMessage(message); mediaType != "" {
 		skMsg.Attrs["mediatype"] = mediaType
+	}
+	if shouldHideDecryptFail(message) {
+		skMsg.Attrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
 	node.Content = append(node.GetChildren(), skMsg)
 	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
@@ -974,6 +1123,8 @@ func (cli *Client) sendDM(
 
 func getTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		return getTypeFromMessage(msg.DeviceSentMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -993,7 +1144,9 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return getTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ReactionMessage != nil, msg.EncReactionMessage != nil:
 		return "reaction"
-	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil:
+	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil,
+		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_EDIT,
+		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_ADD_OPTION:
 		return "poll"
 	case getMediaTypeFromMessage(msg) != "":
 		return "media"
@@ -1006,6 +1159,8 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 
 func getMediaTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		return getMediaTypeFromMessage(msg.DeviceSentMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getMediaTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -1022,7 +1177,7 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		// WAWebBackendJobsCommon recurses into associatedChildMessage when
 		// deriving the enc mediatype.
 		return getMediaTypeFromMessage(msg.AssociatedChildMessage.Message)
-	case msg.ExtendedTextMessage != nil && msg.ExtendedTextMessage.Title != nil:
+	case msg.ExtendedTextMessage != nil && strings.TrimSpace(msg.ExtendedTextMessage.GetMatchedText()) != "":
 		return "url"
 	case msg.ImageMessage != nil:
 		return "image"
@@ -1154,6 +1309,141 @@ func getButtonAttributes(msg *waE2E.Message) waBinary.Attrs {
 	}
 }
 
+// ProtocolMessage_Type values present in WhatsApp Web (WAWebProtobufsE2E.pb)
+// that are not yet in the generated waE2E enum.
+const (
+	protocolMessageTypeGroupRootKeyRequest                      waE2E.ProtocolMessage_Type = 42
+	protocolMessageTypeMembershipFormKeyFingerprintVerification waE2E.ProtocolMessage_Type = 43
+	protocolMessageTypeGroupRootKeyShare                        waE2E.ProtocolMessage_Type = 44
+)
+
+func unwrapFutureProofForDecryptFail(msg *waE2E.Message) *waE2E.Message {
+	for range 8 {
+		if msg == nil {
+			return nil
+		}
+		var inner *waE2E.Message
+		switch {
+		case msg.GetDeviceSentMessage().GetMessage() != nil:
+			inner = msg.DeviceSentMessage.Message
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			inner = msg.EphemeralMessage.Message
+		case msg.GetViewOnceMessage().GetMessage() != nil:
+			inner = msg.ViewOnceMessage.Message
+		case msg.GetViewOnceMessageV2().GetMessage() != nil:
+			inner = msg.ViewOnceMessageV2.Message
+		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+			inner = msg.ViewOnceMessageV2Extension.Message
+		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
+			inner = msg.DocumentWithCaptionMessage.Message
+		case msg.GetGroupMentionedMessage().GetMessage() != nil:
+			inner = msg.GroupMentionedMessage.Message
+		case msg.GetBotInvokeMessage().GetMessage() != nil:
+			inner = msg.BotInvokeMessage.Message
+		case msg.GetBotForwardedMessage().GetMessage() != nil:
+			inner = msg.BotForwardedMessage.Message
+		case msg.GetAssociatedChildMessage().GetMessage() != nil:
+			inner = msg.AssociatedChildMessage.Message
+		case msg.GetGroupStatusMessage().GetMessage() != nil:
+			inner = msg.GroupStatusMessage.Message
+		case msg.GetGroupStatusMessageV2().GetMessage() != nil:
+			inner = msg.GroupStatusMessageV2.Message
+		case msg.GetStatusMentionMessage().GetMessage() != nil:
+			inner = msg.StatusMentionMessage.Message
+		case msg.GetGroupStatusMentionMessage().GetMessage() != nil:
+			inner = msg.GroupStatusMentionMessage.Message
+		case msg.GetStatusAddYours().GetMessage() != nil:
+			inner = msg.StatusAddYours.Message
+		case msg.GetLottieStickerMessage().GetMessage() != nil:
+			inner = msg.LottieStickerMessage.Message
+		case msg.GetAudioStickerMessage().GetMessage() != nil:
+			inner = msg.AudioStickerMessage.Message
+		case msg.GetSpoilerMessage().GetMessage() != nil:
+			inner = msg.SpoilerMessage.Message
+		case msg.GetLimitSharingMessage().GetMessage() != nil:
+			inner = msg.LimitSharingMessage.Message
+		case msg.GetQuestionMessage().GetMessage() != nil:
+			inner = msg.QuestionMessage.Message
+		case msg.GetQuestionReplyMessage().GetMessage() != nil:
+			inner = msg.QuestionReplyMessage.Message
+		case msg.GetPollCreationOptionImageMessage().GetMessage() != nil:
+			inner = msg.PollCreationOptionImageMessage.Message
+		case msg.GetPollCreationMessageV4().GetMessage() != nil:
+			inner = msg.PollCreationMessageV4.Message
+		case msg.GetEventCoverImage().GetMessage() != nil:
+			inner = msg.EventCoverImage.Message
+		case msg.GetBotTaskMessage().GetMessage() != nil:
+			inner = msg.BotTaskMessage.Message
+		case msg.GetBotGroupParticipantMessage().GetMessage() != nil:
+			inner = msg.BotGroupParticipantMessage.Message
+		case msg.GetBotPlatformRegistrationSuccessMessage().GetMessage() != nil:
+			inner = msg.BotPlatformRegistrationSuccessMessage.Message
+		case msg.GetNewsletterAdminProfileMessage().GetMessage() != nil:
+			inner = msg.NewsletterAdminProfileMessage.Message
+		case msg.GetNewsletterAdminProfileStatusMessage().GetMessage() != nil:
+			inner = msg.NewsletterAdminProfileStatusMessage.Message
+		case msg.GetNewsletterScheduledMessage().GetMessage() != nil:
+			inner = msg.NewsletterScheduledMessage.Message
+		case msg.GetAcp2SettingMessage().GetMessage() != nil:
+			inner = msg.Acp2SettingMessage.Message
+		default:
+			return msg
+		}
+		msg = inner
+	}
+	return msg
+}
+
+// shouldHideDecryptFail reports whether a failed decryption should be hidden
+// instead of shown as an undecryptable placeholder, matching
+// WAWebE2EProtoUtils.decryptFailAttributeFromProtobuf.
+func shouldHideDecryptFail(msg *waE2E.Message) bool {
+	inner := unwrapFutureProofForDecryptFail(msg)
+	if inner == nil {
+		return false
+	}
+	if inner.ReactionMessage != nil ||
+		inner.EncReactionMessage != nil ||
+		inner.GetPollUpdateMessage().GetVote() != nil ||
+		inner.KeepInChatMessage != nil ||
+		inner.EditedMessage != nil ||
+		inner.PinInChatMessage != nil ||
+		inner.EncEventResponseMessage != nil ||
+		inner.MessageHistoryNotice != nil ||
+		inner.ConditionalRevealMessage != nil ||
+		inner.StatusNotificationMessage != nil {
+		return true
+	}
+	if sec := inner.SecretEncryptedMessage; sec != nil && sec.SecretEncType != nil {
+		switch sec.GetSecretEncType() {
+		case waE2E.SecretEncryptedMessage_EVENT_EDIT,
+			waE2E.SecretEncryptedMessage_MESSAGE_EDIT,
+			waE2E.SecretEncryptedMessage_POLL_ADD_OPTION,
+			waE2E.SecretEncryptedMessage_POLL_EDIT:
+			return true
+		}
+	}
+	if protoMsg := inner.ProtocolMessage; protoMsg != nil {
+		if protoMsg.EditedMessage != nil {
+			return true
+		}
+		if protoMsg.Type != nil {
+			switch protoMsg.GetType() {
+			case waE2E.ProtocolMessage_EPHEMERAL_SYNC_RESPONSE,
+				waE2E.ProtocolMessage_REQUEST_WELCOME_MESSAGE,
+				waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE,
+				waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE,
+				waE2E.ProtocolMessage_AI_METADATA_OPERATION,
+				protocolMessageTypeGroupRootKeyRequest,
+				protocolMessageTypeMembershipFormKeyFingerprintVerification,
+				protocolMessageTypeGroupRootKeyShare:
+				return true
+			}
+		}
+	}
+	return false
+}
+
 const RemoveReactionText = ""
 
 func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
@@ -1211,13 +1501,43 @@ func (cli *Client) preparePeerMessageNode(
 	}
 	encryptionIdentity := to
 	if to.Server == types.DefaultUserServer {
-		encryptionIdentity, err = cli.Store.LIDs.GetLIDForPN(ctx, to)
+		lidForPN, err := cli.Store.LIDs.GetLIDForPN(ctx, to)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get LID for PN %s: %w", to, err)
 		}
+		if lidForPN.IsEmpty() && to.User == cli.getOwnID().User {
+			if ownLID := cli.getOwnLID(); !ownLID.IsEmpty() {
+				lidForPN = types.JID{User: ownLID.User, Device: to.Device, Server: ownLID.Server}
+			}
+		}
+		if !lidForPN.IsEmpty() {
+			cli.migrateSessionStore(ctx, to, lidForPN)
+			encryptionIdentity = lidForPN
+		}
+	}
+	var bundle *prekey.Bundle
+	if !cli.isShadow() {
+		hasSession, err := cli.Store.ContainsSession(ctx, encryptionIdentity.SignalAddress())
+		if err != nil {
+			return nil, fmt.Errorf("failed to check session for peer %s: %w", encryptionIdentity, err)
+		}
+		if !hasSession {
+			keys, err := cli.fetchPreKeys(ctx, []types.JID{to})
+			if err != nil {
+				return nil, fmt.Errorf("failed to fetch prekeys for peer %s: %w", to, err)
+			}
+			resp := keys[to]
+			if resp.err != nil {
+				return nil, fmt.Errorf("failed to fetch prekey for peer %s: %w", to, resp.err)
+			}
+			if resp.bundle == nil {
+				return nil, fmt.Errorf("didn't get prekey bundle for peer %s (response size: %d)", to, len(keys))
+			}
+			bundle = resp.bundle
+		}
 	}
 	start = time.Now()
-	encrypted, isPreKey, err := cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, nil, nil, nil)
+	encrypted, isPreKey, err := cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, bundle, nil, nil)
 	timings.PeerEncrypt = time.Since(start)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt peer message for %s: %v", to, err)
@@ -1238,8 +1558,74 @@ func (cli *Client) preparePeerMessageNode(
 	}, nil
 }
 
+// isViewOnceMedia reports whether msg carries view-once media (image, video,
+// PTV or audio) rather than a non-media message inside a view-once wrapper,
+// matching WAWebSendMsgMetaNode (mediaData.isViewOnce).
+func isViewOnceMedia(msg *waE2E.Message) bool {
+	for range 4 {
+		if msg == nil {
+			return false
+		}
+		switch {
+		case msg.GetDeviceSentMessage().GetMessage() != nil:
+			msg = msg.DeviceSentMessage.Message
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			msg = msg.EphemeralMessage.Message
+		default:
+			goto unwrapped
+		}
+	}
+unwrapped:
+	if msg == nil {
+		return false
+	}
+	var wrapped *waE2E.Message
+	switch {
+	case msg.GetViewOnceMessage().GetMessage() != nil:
+		wrapped = msg.ViewOnceMessage.Message
+	case msg.GetViewOnceMessageV2().GetMessage() != nil:
+		wrapped = msg.ViewOnceMessageV2.Message
+	case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+		wrapped = msg.ViewOnceMessageV2Extension.Message
+	}
+	if wrapped != nil {
+		if wrapped.GetEphemeralMessage().GetMessage() != nil {
+			wrapped = wrapped.EphemeralMessage.Message
+		}
+		return wrapped.ImageMessage != nil ||
+			wrapped.VideoMessage != nil ||
+			wrapped.PtvMessage != nil ||
+			wrapped.AudioMessage != nil
+	}
+	return msg.GetImageMessage().GetViewOnce() ||
+		msg.GetVideoMessage().GetViewOnce() ||
+		msg.GetPtvMessage().GetViewOnce() ||
+		msg.GetAudioMessage().GetViewOnce()
+}
+
+// getPollTypeFromMessage returns the polltype of <meta>, or an empty string for
+// added options, which have none (WAWebSendMsgMetaNode).
+func getPollTypeFromMessage(msg *waE2E.Message) string {
+	switch {
+	case msg.PollUpdateMessage != nil:
+		return "vote"
+	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_EDIT:
+		return "edit"
+	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_ADD_OPTION:
+		return ""
+	default:
+		return "creation"
+	}
+}
+
+// getNativeFlowResponseName returns the native_flow_name of <enc> for a response
+// to a native flow button (WAWebSendMsgCreateFanoutStanza).
+func getNativeFlowResponseName(msg *waE2E.Message) string {
+	return unwrapBusinessMessage(msg).GetInteractiveResponseMessage().GetNativeFlowResponseMessage().GetName()
+}
+
 // getMessageContent retains the supplied encrypted node and appends optional
-// device, poll, caller-supplied and business-format metadata for the relay.
+// device, poll, view-once, caller-supplied and business-format metadata for the relay.
 func (cli *Client) getMessageContent(
 	baseNode waBinary.Node,
 	message *waE2E.Message,
@@ -1251,24 +1637,41 @@ func (cli *Client) getMessageContent(
 	if includeIdentity {
 		content = append(content, cli.makeDeviceIdentityNode())
 	}
-	if msgAttrs["type"] == "poll" {
-		pollType := "creation"
-		if message.PollUpdateMessage != nil {
-			pollType = "vote"
+	var metaAttrs waBinary.Attrs
+	var metaContent any
+	hasMeta := false
+	if extraParams.metaNode != nil {
+		hasMeta = true
+		metaContent = extraParams.metaNode.Content
+		if len(extraParams.metaNode.Attrs) > 0 {
+			metaAttrs = maps.Clone(extraParams.metaNode.Attrs)
 		}
-		content = append(content, waBinary.Node{
-			Tag: "meta",
-			Attrs: waBinary.Attrs{
-				"polltype": pollType,
-			},
-		})
 	}
-
+	if msgAttrs["type"] == "poll" {
+		if pollType := getPollTypeFromMessage(message); pollType != "" {
+			hasMeta = true
+			if metaAttrs == nil {
+				metaAttrs = waBinary.Attrs{}
+			}
+			metaAttrs["polltype"] = pollType
+		}
+	}
+	if isViewOnceMedia(message) {
+		hasMeta = true
+		if metaAttrs == nil {
+			metaAttrs = waBinary.Attrs{}
+		}
+		metaAttrs["view_once"] = "true"
+	}
 	if extraParams.botNode != nil {
 		content = append(content, *extraParams.botNode)
 	}
-	if extraParams.metaNode != nil {
-		content = append(content, *extraParams.metaNode)
+	if hasMeta {
+		content = append(content, waBinary.Node{
+			Tag:     "meta",
+			Attrs:   metaAttrs,
+			Content: metaContent,
+		})
 	}
 	if extraParams.additionalNodes != nil {
 		content = append(content, *extraParams.additionalNodes...)
@@ -1312,17 +1715,20 @@ func (cli *Client) prepareMessageNode(
 		return nil, nil, fmt.Errorf("failed to get device list: %w", err)
 	}
 
-	if to.Server == types.GroupServer {
+	if to.Server == types.GroupServer || to == types.StatusBroadcastJID {
 		allDevices = slices.DeleteFunc(allDevices, func(jid types.JID) bool {
-			return jid.Server == types.HostedServer || jid.Server == types.HostedLIDServer
+			return jid.Server == types.HostedServer || jid.Server == types.HostedLIDServer || jid.Device == HostedDeviceID
 		})
 	}
 
 	msgType := getTypeFromMessage(message)
 	encAttrs := waBinary.Attrs{}
-	// Only include encMediaType for 1:1 messages (groups don't have a device-sent message plaintext)
+	// Only include encMediaType and native_flow_name for 1:1 messages (groups don't have a device-sent message plaintext)
 	if encMediaType := getMediaTypeFromMessage(message); dsmPlaintext != nil && encMediaType != "" {
 		encAttrs["mediatype"] = encMediaType
+	}
+	if name := getNativeFlowResponseName(message); dsmPlaintext != nil && name != "" {
+		encAttrs["native_flow_name"] = name
 	}
 	attrs := waBinary.Attrs{
 		"id":   id,
@@ -1338,9 +1744,8 @@ func (cli *Client) prepareMessageNode(
 	}
 	if editAttr := getEditAttribute(message); editAttr != "" {
 		attrs["edit"] = string(editAttr)
-		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
-	if msgType == "reaction" || message.GetPollUpdateMessage() != nil {
+	if shouldHideDecryptFail(message) {
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
 

@@ -80,6 +80,9 @@ func (cli *Client) NewsletterMarkViewed(ctx context.Context, jid types.JID, serv
 //
 // The last parameter is the message ID of the reaction itself. It can be left empty to let whatsmeow generate a random one.
 func (cli *Client) NewsletterSendReaction(ctx context.Context, jid types.JID, serverID types.MessageServerID, reaction string, messageID types.MessageID) error {
+	if cli == nil {
+		return ErrClientIsNil
+	}
 	if messageID == "" {
 		messageID = cli.GenerateMessageID()
 	}
@@ -95,7 +98,8 @@ func (cli *Client) NewsletterSendReaction(ctx context.Context, jid types.JID, se
 	} else {
 		messageAttrs["edit"] = string(types.EditAttributeSenderRevoke)
 	}
-	return cli.sendNode(ctx, waBinary.Node{
+	respChan := cli.waitResponse(messageID)
+	data, err := cli.sendNodeAndGetData(ctx, waBinary.Node{
 		Tag:   "message",
 		Attrs: messageAttrs,
 		Content: []waBinary.Node{{
@@ -103,6 +107,38 @@ func (cli *Client) NewsletterSendReaction(ctx context.Context, jid types.JID, se
 			Attrs: reactionAttrs,
 		}},
 	})
+	if err != nil {
+		cli.cancelResponse(messageID, respChan)
+		return err
+	}
+	timer := time.NewTimer(defaultRequestTimeout)
+	defer timer.Stop()
+	var respNode *waBinary.Node
+	select {
+	case respNode = <-respChan:
+	case <-timer.C:
+		cli.cancelResponse(messageID, respChan)
+		return ErrMessageTimedOut
+	case <-ctx.Done():
+		cli.cancelResponse(messageID, respChan)
+		return ctx.Err()
+	}
+	if respNode == nil {
+		return &DisconnectedError{Action: "newsletter reaction"}
+	}
+	if isDisconnectNode(respNode) {
+		respNode, err = cli.retryFrame(ctx, "newsletter reaction", messageID, data, respNode, 0)
+		if err != nil {
+			return err
+		}
+		if respNode == nil {
+			return &DisconnectedError{Action: "newsletter reaction"}
+		}
+	}
+	if errorCode := respNode.AttrGetter().OptionalInt("error"); errorCode != 0 {
+		return fmt.Errorf("%w %d", ErrServerReturnedError, errorCode)
+	}
+	return nil
 }
 
 const (

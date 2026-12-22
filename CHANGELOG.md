@@ -11,6 +11,10 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Decrypt options that people add to a poll, which used the wrong key, and add `BuildPollAddOption` and `DecryptPollAddOption`.
+- Send the flow name with responses to native flow buttons in individual chats, as WhatsApp Web does.
+- Report members who change their phone number in a group as `events.GroupInfo.Modify`, and update the cached member and admin lists.
+- Add `Client.RecentMessageBufferSize` to change how many sent messages are kept in memory for retry receipts.
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.
 - Add `Client.UploadStream` and `Client.UploadEncryptedStream`, which upload media from an `UploadSource` without holding the file in memory. `UploadStream` reads the source twice, to hash and then to upload, and refuses a source that changed in between. Documents whose encrypted length is above 50 MiB go up in WhatsApp Web's chunked form: one request per byte range, then a finalize request with `final_hash`. Only the current chunk is held in memory. Other media go up in one streamed request. On js/wasm, Go's Fetch transport reads each request body into memory before sending it, so there a single request holds the whole encrypted file and only the chunked form bounds memory. Each request has a timeout and a stall watchdog. Failed requests are retried as WhatsApp Web retries them, including its move to the fallback upload host. `FormatUploadURL` and `NewUploadMediaID` build upload URLs and media IDs as WhatsApp Web does. `MediaConnHost` now carries the host's fallback marker, fallback hostname and accepted upload types.
 - Add post-quantum (PQXDH) Signal for 1:1 chats, matching WhatsApp Web. `Client.GetPQSignalGates` supplies the served `pq_keys_upload`, `pq_1on1_message_enabled`, `pq_batch_upload_size` and `pq_max_keys_on_server` values; without it, nothing changes on the wire. When enabled, the client uploads signed ML-KEM-1024 prekeys and a last-resort key, replenishes them on `<pq_count>`, requests PQ bundles for 1:1 chat fanouts to LID devices, keeps PQ sessions beside classic ones (`store.WithPQSession`), marks PQ ciphertexts with `session_type="pq"` and adds `<pqkey>` to 1:1 retry receipts. Groups, sender keys, status, peer and bot messages stay classic. Incoming PQ messages decrypt whenever a matching Kyber key exists. `Client.EnsurePQPreKeys` runs the upload on demand. Shadow, remote-key and Messenger clients stay classic. SQL-backed stores upgrade to schema version 22, which adds `whatsmeow_kyber_pre_keys` and `whatsmeow_kyber_state`; custom stores opt in by implementing `store.KyberPreKeyStore`.
@@ -26,6 +30,30 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Guard `sqlstore` schema upgrades v19 through v22 against already-present columns and tables on PostgreSQL and SQLite, so upgrading databases that already contain `whatsmeow_chat_settings.wasa_root_secret_id` (or later v20–v22 schema additions) succeeds with the same final schema.
+- Set `decrypt-fail="hide"` on the same messages as WhatsApp Web, including on group messages and retries. Revokes and poll updates without a vote no longer carry it.
+- Send status reactions only to the devices of the person who posted the status and your own other devices, as WhatsApp Web does. They were encrypted for the whole status audience. A reaction without a valid participant in its key is now an error.
+- Send `<meta view_once="true"/>` with view-once images, videos and audio, as WhatsApp Web does. Retries to your own devices keep the message and media type.
+- Include the content of view-once, document-with-caption, edited and other nested messages in reporting tokens. Malformed message data no longer causes a panic there.
+- Send `media_id` with business cover photo uploads, as WhatsApp Web does.
+- Send link previews as `url` media when `MatchedText` is set, as WhatsApp Web does. `Title` was checked before, so a preview without a title went out as plain text.
+- Return `UploadResponse.StreamingSidecar` for audio uploads as well as video.
+- Stop asking the phone to resend messages that WhatsApp Web never asks for: hosted, view-once, bot and peer messages, messages the sender dropped (`events.UnavailableTypeSenderDrop`), messages that hide decryption failures, and messages older than 14 days.
+- Emit `events.LoggedOut` and delete the session on stream error 516 and on any `<conflict>` type except `replaced`, as WhatsApp Web does. Before, only code 401 with `device_removed` did.
+- Keep the stored app state sync key when a key share has the same ID, as WhatsApp Web does, and skip shares without key data.
+- Ignore `refresh_code` notifications during phone number pairing. They were handled as the end of the pairing and logged an error.
+- Ask the server for batches of offline messages after connecting, as WhatsApp Web does in pull mode. Requests wait for room in the handler queue and stop when the server reports the end of the offline messages.
+- Upload 812 prekeys whenever the server reports a low count, as WhatsApp Web does, instead of 50 when fewer than five are left. `WantedPreKeyCount` is now 812. The upload waits for offline messages to arrive and runs once at a time.
+- Give new devices a registration ID between 1 and 16380, as WhatsApp Web does. It could be any 32-bit number, including 0.
+- `Client.NewsletterSendReaction` waits for the server and returns `ErrServerReturnedError` when the reaction is rejected.
+- Stop resending a message once a device has asked for it five times, as WhatsApp Web does. The retry receipt is still acknowledged.
+- Start a new session when a device keeps asking for a resend and the session has not changed since the second retry, as WhatsApp Web does. Before, that could take an hour.
+- Include the reason for the failed decryption in retry receipts, with the same codes as WhatsApp Web.
+- Send status read receipts with `class="status"`, and as `read-self` for your own statuses, as WhatsApp Web does.
+- Request missing app state keys again when the first request could not be sent, instead of waiting 24 hours.
+- Start a session with your own phone when there is none yet, so that requests to it, for example for app state keys, no longer fail.
+- Decrypt edits, reactions, poll votes and event responses that were encrypted for the other address (phone number or LID) of a sender.
+- Request missing keys for single app state mutations too, not only for the patch they are in.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 
@@ -56,6 +84,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Changed
 
+- Update the default WhatsApp Web version to 2.3000.1057172481.
 - `SendMessage` refuses an outgoing `buttonsMessage`, plain or inside a view-once or ephemeral wrapper, with `ErrButtonsMessageUnsupported`. WhatsApp Web drops a `buttonsMessage` that carries native flow business metadata, and the phone apps don't render one from a non-hosted sender. Send buttons as an `interactiveMessage` with native flow buttons, for example with `BuildBusinessNativeFlowButtonsMessage`. Receiving `buttonsMessage` and `buttonsResponseMessage` is unchanged.
 - Interactive native flow and carousel messages always send `<native_flow name="mixed">` in their `<biz>` node. WhatsApp Web accepts `mixed` for any button set and still checks each flow from the buttons. The button name copied before was not always the flow name WhatsApp Web derives, for example `review_and_pay` is `order_details`.
 

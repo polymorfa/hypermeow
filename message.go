@@ -395,8 +395,11 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 			cli.Log.Warnf("Handler for unavailable message %s failed", info.ID)
 			return
 		}
+		requestFromPhone := cli.shouldRequestUnavailablePlaceholder(node, info, uType, isHosted)
 		cli.backgroundIfAsyncAck(func() {
-			cli.immediateRequestMessageFromPhone(ctx, info)
+			if requestFromPhone {
+				cli.immediateRequestMessageFromPhone(ctx, info)
+			}
 			cli.sendAck(ctx, node, 0)
 		})
 		return
@@ -536,12 +539,12 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 				cli.backgroundIfAsyncAck(func() {
 					cli.sendAck(ctx, node, NackMissingMessageSecret)
 				})
-			} else if cli.SynchronousAck {
-				cli.sendRetryReceipt(ctx, node, info, isUnavailable)
+			} else if reason := retryReasonFromError(err); cli.SynchronousAck {
+				cli.sendRetryReceiptWithReason(ctx, node, info, isUnavailable, reason)
 				// TODO this probably isn't supposed to ack
 				cli.sendAck(ctx, node, 0)
 			} else {
-				go cli.sendRetryReceipt(context.WithoutCancel(ctx), node, info, isUnavailable)
+				go cli.sendRetryReceiptWithReason(context.WithoutCancel(ctx), node, info, isUnavailable, reason)
 				go cli.sendAck(ctx, node, 0)
 			}
 			return
@@ -1061,34 +1064,46 @@ func (cli *Client) handleAppStateSyncKeyShare(ctx context.Context, keys *waE2E.A
 	cli.Log.Debugf("Got %d new app state keys", len(keys.GetKeys()))
 	cli.appStateKeyRequestsLock.RLock()
 	for _, key := range keys.GetKeys() {
-		marshaledFingerprint, err := proto.Marshal(key.GetKeyData().GetFingerprint())
-		if err != nil {
-			cli.Log.Errorf("Failed to marshal fingerprint of app state sync key %X", key.GetKeyID().GetKeyID())
+		keyID := key.GetKeyID().GetKeyID()
+		if len(keyID) == 0 {
 			continue
 		}
-		_, isReRequest := cli.appStateKeyRequests[hex.EncodeToString(key.GetKeyID().GetKeyID())]
+		_, isReRequest := cli.appStateKeyRequests[hex.EncodeToString(keyID)]
 		if isReRequest {
 			onlyResyncIfNotSynced = false
 		}
-		existing, err := cli.Store.AppStateKeys.GetAppStateSyncKey(ctx, key.GetKeyID().GetKeyID())
-		if err != nil {
-			cli.Log.Warnf("Failed to check for existing app state sync key %X: %v", key.GetKeyID().GetKeyID(), err)
-		} else if existing != nil && !bytes.Equal(existing.Data, key.GetKeyData().GetKeyData()) {
-			cli.Log.Warnf(
-				"Received app state sync key %X with different data than the stored key (stored ts: %d, new ts: %d, requested: %t)",
-				key.GetKeyID().GetKeyID(), existing.Timestamp, key.GetKeyData().GetTimestamp(), isReRequest,
-			)
-		}
-		err = cli.Store.AppStateKeys.PutAppStateSyncKey(ctx, key.GetKeyID().GetKeyID(), store.AppStateSyncKey{
-			Data:        key.GetKeyData().GetKeyData(),
-			Fingerprint: marshaledFingerprint,
-			Timestamp:   key.GetKeyData().GetTimestamp(),
-		})
-		if err != nil {
-			cli.Log.Errorf("Failed to store app state sync key %X: %v", key.GetKeyID().GetKeyID(), err)
+		keyData := key.GetKeyData()
+		if keyData == nil || len(keyData.GetKeyData()) == 0 {
 			continue
 		}
-		cli.Log.Debugf("Received app state sync key %X (ts: %d, requested: %t)", key.GetKeyID().GetKeyID(), key.GetKeyData().GetTimestamp(), isReRequest)
+		marshaledFingerprint, err := proto.Marshal(keyData.GetFingerprint())
+		if err != nil {
+			cli.Log.Errorf("Failed to marshal fingerprint of app state sync key %X", keyID)
+			continue
+		}
+		existing, err := cli.Store.AppStateKeys.GetAppStateSyncKey(ctx, keyID)
+		if err != nil {
+			cli.Log.Warnf("Failed to check for existing app state sync key %X: %v", keyID, err)
+			continue
+		} else if existing != nil {
+			if !bytes.Equal(existing.Data, keyData.GetKeyData()) {
+				cli.Log.Warnf(
+					"Received app state sync key %X with different data than the stored key (stored ts: %d, new ts: %d, requested: %t), keeping existing key",
+					keyID, existing.Timestamp, keyData.GetTimestamp(), isReRequest,
+				)
+			}
+			continue
+		}
+		err = cli.Store.AppStateKeys.PutAppStateSyncKey(ctx, keyID, store.AppStateSyncKey{
+			Data:        keyData.GetKeyData(),
+			Fingerprint: marshaledFingerprint,
+			Timestamp:   keyData.GetTimestamp(),
+		})
+		if err != nil {
+			cli.Log.Errorf("Failed to store app state sync key %X: %v", keyID, err)
+			continue
+		}
+		cli.Log.Debugf("Received app state sync key %X (ts: %d, requested: %t)", keyID, keyData.GetTimestamp(), isReRequest)
 	}
 	cli.appStateKeyRequestsLock.RUnlock()
 

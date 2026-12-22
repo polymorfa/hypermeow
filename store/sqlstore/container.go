@@ -8,10 +8,11 @@ package sqlstore
 
 import (
 	"context"
+	cryptoRand "crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
-	mathRand "math/rand/v2"
+	"math/big"
 
 	"github.com/google/uuid"
 	"go.mau.fi/util/dbutil"
@@ -217,11 +218,21 @@ func (c *Container) NewDevice() *store.Device {
 
 		NoiseKey:       keys.NewKeyPair(),
 		IdentityKey:    keys.NewKeyPair(),
-		RegistrationID: mathRand.Uint32(),
+		RegistrationID: randomRegistrationID(),
 		AdvSecretKey:   random.Bytes(32),
 	}
 	device.SignedPreKey = device.IdentityKey.CreateSignedPreKey(1)
 	return device
+}
+
+const maxRegistrationID = 16380
+
+func randomRegistrationID() uint32 {
+	n, err := cryptoRand.Int(cryptoRand.Reader, big.NewInt(maxRegistrationID))
+	if err != nil {
+		panic(fmt.Errorf("failed to generate registration ID: %w", err))
+	}
+	return uint32(n.Int64()) + 1
 }
 
 // ErrDeviceIDMustBeSet is the error returned by PutDevice if you try to save a device before knowing its JID.

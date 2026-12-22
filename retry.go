@@ -7,6 +7,7 @@
 package whatsmeow
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -20,6 +21,7 @@ import (
 	"github.com/polymorfa/libsignal-protocol-go/groups"
 	"github.com/polymorfa/libsignal-protocol-go/keys/prekey"
 	"github.com/polymorfa/libsignal-protocol-go/protocol"
+	"github.com/polymorfa/libsignal-protocol-go/signalerror"
 	"google.golang.org/protobuf/proto"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
@@ -28,12 +30,29 @@ import (
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waMsgApplication"
 	"github.com/polymorfa/hypermeow/proto/waMsgTransport"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 )
 
-// Number of sent messages to cache in memory for handling retry receipts.
-const recentMessagesSize = 256
+// DefaultRecentMessageBufferSize is the default number of sent messages cached
+// in memory for handling retry receipts when Client.RecentMessageBufferSize is zero.
+const DefaultRecentMessageBufferSize = 256
+
+const recentMessagesSize = DefaultRecentMessageBufferSize
+
+func (cli *Client) recentMessageLimit() int {
+	if cli.RecentMessageBufferSize < 0 {
+		return 0
+	}
+	if cli.RecentMessageBufferSize == 0 {
+		return DefaultRecentMessageBufferSize
+	}
+	return cli.RecentMessageBufferSize
+}
+
+// maxRetryCount matches WhatsApp Web's MAX_RETRY (WAWebPostMessageHighRetryCountMetric).
+const maxRetryCount = 5
 
 type recentMessageKey struct {
 	To types.JID
@@ -55,6 +74,17 @@ func (rm RecentMessage) IsEmpty() bool {
 }
 
 func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.MessageID, wa *waE2E.Message, fb *waMsgApplication.MessageApplication) error {
+	limit := cli.recentMessageLimit()
+	if limit == 0 && !cli.UseRetryMessageStore {
+		cli.recentMessagesLock.Lock()
+		if len(cli.recentMessagesMap) > 0 || len(cli.recentMessagesList) > 0 {
+			cli.recentMessagesMap = nil
+			cli.recentMessagesList = nil
+			cli.recentMessagesPtr = 0
+		}
+		cli.recentMessagesLock.Unlock()
+		return nil
+	}
 	var payload []byte
 	var format string
 	var err error
@@ -81,21 +111,45 @@ func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.
 		}
 	}
 	cli.recentMessagesLock.Lock()
+	if limit == 0 {
+		cli.recentMessagesMap = nil
+		cli.recentMessagesList = nil
+		cli.recentMessagesPtr = 0
+		cli.recentMessagesLock.Unlock()
+		return nil
+	}
 	key := recentMessageKey{to, id}
 	if cli.recentMessagesMap == nil {
 		cli.recentMessagesMap = make(map[recentMessageKey]cachedRecentMessage)
+	}
+	if len(cli.recentMessagesList) > limit {
+		ordered := make([]recentMessageKey, 0, len(cli.recentMessagesList))
+		ordered = append(ordered, cli.recentMessagesList[cli.recentMessagesPtr:]...)
+		ordered = append(ordered, cli.recentMessagesList[:cli.recentMessagesPtr]...)
+		evict := len(ordered) - limit
+		for _, oldKey := range ordered[:evict] {
+			delete(cli.recentMessagesMap, oldKey)
+		}
+		cli.recentMessagesList = append([]recentMessageKey(nil), ordered[evict:]...)
+		cli.recentMessagesPtr = 0
+	} else if len(cli.recentMessagesList) < limit && cli.recentMessagesPtr != 0 {
+		ordered := make([]recentMessageKey, 0, len(cli.recentMessagesList))
+		ordered = append(ordered, cli.recentMessagesList[cli.recentMessagesPtr:]...)
+		ordered = append(ordered, cli.recentMessagesList[:cli.recentMessagesPtr]...)
+		cli.recentMessagesList = ordered
+		cli.recentMessagesPtr = 0
 	}
 	if _, exists := cli.recentMessagesMap[key]; exists {
 		cli.recentMessagesMap[key] = cachedRecentMessage{format: format, payload: payload}
 		cli.recentMessagesLock.Unlock()
 		return nil
 	}
-	if len(cli.recentMessagesList) < recentMessagesSize {
+	if len(cli.recentMessagesList) < limit {
 		cli.recentMessagesList = append(cli.recentMessagesList, key)
 	} else {
 		delete(cli.recentMessagesMap, cli.recentMessagesList[cli.recentMessagesPtr])
 		cli.recentMessagesList[cli.recentMessagesPtr] = key
-		cli.recentMessagesPtr = (cli.recentMessagesPtr + 1) % recentMessagesSize
+		cli.recentMessagesPtr = (cli.recentMessagesPtr + 1) % limit
 	}
 	cli.recentMessagesMap[key] = cachedRecentMessage{format: format, payload: payload}
 	cli.recentMessagesLock.Unlock()
@@ -173,7 +227,75 @@ func parseRecentMessage(format string, buf []byte) (*RecentMessage, error) {
 	return &rm, nil
 }
 
-const recreateSessionTimeout = 1 * time.Hour
+const (
+	recreateSessionTimeout = 1 * time.Hour
+	// baseKeyCheckRetryCount matches WAWebUpdateLocalSignalSession: retry #2
+	// saves the active session's Alice base key, and retries above 2 reset the
+	// local session if the base key is still unchanged.
+	baseKeyCheckRetryCount = 2
+)
+
+type retryBaseKeyID struct {
+	address   string
+	messageID types.MessageID
+}
+
+func (cli *Client) loadSessionBaseKey(ctx context.Context, target types.JID) []byte {
+	sess, err := cli.Store.LoadSession(ctx, target.SignalAddress())
+	if err != nil || sess == nil || sess.IsFresh() {
+		return nil
+	}
+	return bytes.Clone(sess.SessionState().SenderBaseKey())
+}
+
+func (cli *Client) saveRetryBaseKey(ctx context.Context, target types.JID, messageID types.MessageID) {
+	baseKey := cli.loadSessionBaseKey(ctx, target)
+	if len(baseKey) == 0 {
+		return
+	}
+	key := retryBaseKeyID{
+		address:   store.SignalSessionAddress(ctx, target.SignalAddress().String()),
+		messageID: messageID,
+	}
+	cli.retryBaseKeysLock.Lock()
+	putBoundedCache(ensureMap(&cli.retryBaseKeys), key, baseKey, maxRetryBaseKeyEntries)
+	cli.retryBaseKeysLock.Unlock()
+}
+
+func (cli *Client) hasSameRetryBaseKey(ctx context.Context, target types.JID, messageID types.MessageID) bool {
+	key := retryBaseKeyID{
+		address:   store.SignalSessionAddress(ctx, target.SignalAddress().String()),
+		messageID: messageID,
+	}
+	cli.retryBaseKeysLock.Lock()
+	saved, ok := cli.retryBaseKeys[key]
+	cli.retryBaseKeysLock.Unlock()
+	if !ok || len(saved) == 0 {
+		return false
+	}
+	current := cli.loadSessionBaseKey(ctx, target)
+	return len(current) > 0 && bytes.Equal(saved, current)
+}
+
+func (cli *Client) deleteRetryBaseKey(ctx context.Context, target types.JID, messageID types.MessageID) {
+	key := retryBaseKeyID{
+		address:   store.SignalSessionAddress(ctx, target.SignalAddress().String()),
+		messageID: messageID,
+	}
+	cli.retryBaseKeysLock.Lock()
+	delete(cli.retryBaseKeys, key)
+	cli.retryBaseKeysLock.Unlock()
+}
+
+// deleteRetrySessions mirrors WAWebDeleteRetrySessions for unchanged base keys:
+// default-scope resets clear both the classic and PQ pairwise sessions.
+func (cli *Client) deleteRetrySessions(ctx context.Context, target types.JID) error {
+	addr := target.SignalAddress()
+	if err := cli.Store.DeleteSession(ctx, addr); err != nil {
+		return err
+	}
+	return cli.Store.DeleteSession(store.WithPQSession(ctx), addr)
+}
 
 func (cli *Client) shouldRecreateSession(ctx context.Context, retryCount int, jid types.JID) (reason string, recreate bool) {
 	cli.sessionRecreateHistoryLock.Lock()
@@ -267,6 +389,10 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	if !ag.OK() {
 		return ag.Error()
 	}
+	if retryCount >= maxRetryCount {
+		cli.Log.Warnf("Dropping retry request from %s for %s: retry count %d reached limit %d", receipt.Sender, messageID, retryCount, maxRetryCount)
+		return nil
+	}
 	if cli.isRemoteSignal() {
 		// The remote store keeps the sent message; this client never had
 		// its plaintext.
@@ -298,7 +424,8 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 
 	var fbSKDM *waMsgTransport.MessageTransport_Protocol_Ancillary_SenderKeyDistributionMessage
 	var fbDSM *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage
-	if receipt.IsGroup {
+	isStatusReactionRetry := isStatusReaction(receipt.Chat, msg.wa)
+	if receipt.IsGroup && !isStatusReactionRetry {
 		builder := groups.NewGroupSessionBuilder(cli.Store, pbSerializer)
 		senderKeyName := protocol.NewSenderKeyName(receipt.Chat.String(), cli.getOwnLID().SignalAddress())
 		signalSKDMessage, err := builder.Create(ctx, senderKeyName)
@@ -362,14 +489,38 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 		retryDevice = hostedSender
 		sessionJID = cli.hostedSignalJID(ctx, hostedSender)
 	}
+	encryptionIdentity := sessionJID
+	if msg.wa != nil && !isHostedSender && receipt.Sender.Server == types.DefaultUserServer {
+		lidForPN, err := cli.Store.LIDs.GetLIDForPN(ctx, receipt.Sender)
+		if err != nil {
+			cli.Log.Warnf("Failed to get LID for %s: %v", receipt.Sender, err)
+		} else if !lidForPN.IsEmpty() {
+			cli.migrateSessionStore(ctx, receipt.Sender, lidForPN)
+			encryptionIdentity = lidForPN
+		}
+	}
+	pqRetryCandidate := msg.wa != nil && !receipt.IsGroup && !isHostedSender && cli.isPQRetryPeer(node) && pqEligibleDevice(encryptionIdentity) && cli.pqSignalGates().oneToOne()
 	_, hasKeys := node.GetOptionalChildByTag("keys")
+	if !hasKeys && retryCount > baseKeyCheckRetryCount && !cli.isShadow() {
+		pqCtx := store.WithPQSession(ctx)
+		sameBaseKey := cli.hasSameRetryBaseKey(ctx, encryptionIdentity, messageID) ||
+			(pqRetryCandidate && cli.hasSameRetryBaseKey(pqCtx, encryptionIdentity, messageID))
+		if sameBaseKey {
+			cli.Log.Debugf("Deleting local session for %s due to unchanged base key on retry #%d for %s", encryptionIdentity, retryCount, messageID)
+			if err := cli.deleteRetrySessions(ctx, encryptionIdentity); err != nil {
+				cli.Log.Warnf("Failed to delete local session for %s after base key match: %v", encryptionIdentity, err)
+			}
+			cli.deleteRetryBaseKey(ctx, encryptionIdentity, messageID)
+			cli.deleteRetryBaseKey(pqCtx, encryptionIdentity, messageID)
+		}
+	}
 	var bundle *prekey.Bundle
 	if hasKeys {
 		bundle, err = nodeToPreKeyBundle(uint32(retryDevice.Device), *node)
 		if err != nil {
 			return fmt.Errorf("failed to read prekey bundle in retry receipt: %w", err)
 		}
-	} else if reason, recreate := cli.shouldRecreateSession(ctx, retryCount, sessionJID); recreate {
+	} else if reason, recreate := cli.shouldRecreateSession(ctx, retryCount, encryptionIdentity); recreate {
 		cli.Log.Debugf("Fetching prekeys for %s for handling retry receipt with no prekey bundle because %s", retryDevice, reason)
 		var keys map[types.JID]preKeyResp
 		keys, err = cli.fetchPreKeys(ctx, []types.JID{retryDevice})
@@ -388,6 +539,9 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	if msg.wa != nil {
 		msgAttrs.MediaType = getMediaTypeFromMessage(msg.wa)
 		msgAttrs.Type = getTypeFromMessage(msg.wa)
+		if shouldHideDecryptFail(msg.wa) {
+			encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
+		}
 	} else if fbConsumerMsg != nil {
 		msgAttrs = getAttrsFromFBMessage(fbConsumerMsg)
 	} else {
@@ -398,21 +552,9 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	var encrypted *waBinary.Node
 	var includeDeviceIdentity bool
+	retryCtx := ctx
 	if msg.wa != nil {
-		encryptionIdentity := receipt.Sender
-		if isHostedSender {
-			encryptionIdentity = sessionJID
-		} else if receipt.Sender.Server == types.DefaultUserServer {
-			lidForPN, err := cli.Store.LIDs.GetLIDForPN(ctx, receipt.Sender)
-			if err != nil {
-				cli.Log.Warnf("Failed to get LID for %s: %v", receipt.Sender, err)
-			} else if !lidForPN.IsEmpty() {
-				cli.migrateSessionStore(ctx, receipt.Sender, lidForPN)
-				encryptionIdentity = lidForPN
-			}
-		}
-		retryCtx := ctx
-		if !receipt.IsGroup && !isHostedSender && cli.isPQRetryPeer(node) && pqEligibleDevice(encryptionIdentity) && cli.pqSignalGates().oneToOne() {
+		if pqRetryCandidate {
 			retryCtx, bundle, err = cli.preparePQRetrySession(ctx, encryptionIdentity, bundle, hasKeys)
 			if err != nil {
 				return fmt.Errorf("failed to prepare sessions for retry: %w", err)
@@ -430,6 +572,9 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	if err != nil {
 		return fmt.Errorf("failed to encrypt message for retry: %w", err)
+	}
+	if retryCount == baseKeyCheckRetryCount && !cli.isShadow() {
+		cli.saveRetryBaseKey(retryCtx, encryptionIdentity, messageID)
 	}
 	encrypted.Attrs["count"] = retryCount
 
@@ -453,8 +598,12 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	var content []waBinary.Node
 	if msg.wa != nil {
+		var extraParams nodeExtraParams
+		if isStatusReactionRetry {
+			extraParams.metaNode = statusReactionMetaNode(nil)
+		}
 		content = cli.getMessageContent(
-			*encrypted, msg.wa, attrs, includeDeviceIdentity, nodeExtraParams{},
+			*encrypted, msg.wa, attrs, includeDeviceIdentity, extraParams,
 		)
 	} else {
 		content = []waBinary.Node{
@@ -519,6 +668,46 @@ func (cli *Client) delayedRequestMessageFromPhone(info *types.MessageInfo) {
 	cli.immediateRequestMessageFromPhone(ctx, info)
 }
 
+// Matches WAWebABPropsConfigs placeholder_message_resend_maximum_days_limit (14 days).
+const placeholderMessageResendMaxAge = 14 * 24 * time.Hour
+
+func (cli *Client) isPlaceholderMessageTooOld(ts time.Time) bool {
+	if ts.IsZero() {
+		return false
+	}
+	now := time.Now().Add(time.Duration(cli.serverTimeOffset.Load()))
+	return now.Sub(ts) > placeholderMessageResendMaxAge
+}
+
+func (cli *Client) shouldRequestUnavailablePlaceholder(node *waBinary.Node, info *types.MessageInfo, uType events.UnavailableType, isHosted bool) bool {
+	if info.Category == "peer" {
+		return false
+	}
+	if _, hasBot := node.GetOptionalChildByTag("bot"); hasBot {
+		return false
+	}
+	if isHosted || uType == events.UnavailableTypeViewOnce || uType == events.UnavailableTypeSenderDrop {
+		return false
+	}
+	return !cli.isPlaceholderMessageTooOld(info.Timestamp)
+}
+
+func hasHideDecryptFail(node *waBinary.Node) bool {
+	for _, child := range node.GetChildren() {
+		if (child.Tag == "enc" || child.Tag == "meta") && child.AttrGetter().OptionalString("decrypt-fail") == string(events.DecryptFailHide) {
+			return true
+		}
+	}
+	return false
+}
+
+func (cli *Client) shouldRequestRetryPlaceholder(node *waBinary.Node, info *types.MessageInfo) bool {
+	if info.Category == "peer" || hasHideDecryptFail(node) {
+		return false
+	}
+	return !cli.isPlaceholderMessageTooOld(info.Timestamp)
+}
+
 func (cli *Client) immediateRequestMessageFromPhone(ctx context.Context, info *types.MessageInfo) {
 	_, err := cli.SendPeerMessage(ctx, cli.BuildUnavailableMessageRequest(info.Chat, info.Sender, info.ID))
 	if err != nil {
@@ -536,8 +725,59 @@ func (cli *Client) clearDelayedMessageRequests() {
 	}
 }
 
+// retryReason is the error attribute of <retry>. The values come from
+// WAWebSendRetryReceiptJob.RetryReason.
+type retryReason int
+
+const (
+	retryReasonNone           retryReason = -1
+	retryReasonNoSession      retryReason = 1
+	retryReasonInvalidKey     retryReason = 2
+	retryReasonInvalidMessage retryReason = 4
+	retryReasonFutureMessage  retryReason = 6
+	retryReasonBadMAC         retryReason = 7
+)
+
+// retryReasonFromError mirrors WAWebSendRetryReceiptJob.getRetryReasonFromError,
+// omitting the error attribute (retryReasonNone) for unmapped errors.
+func retryReasonFromError(err error) retryReason {
+	if err == nil {
+		return retryReasonNone
+	}
+	switch {
+	case errors.Is(err, signalerror.ErrNoSessionForUser),
+		errors.Is(err, signalerror.ErrNoSenderKeyForUser),
+		errors.Is(err, signalerror.ErrNoSenderKeyStatesInRecord),
+		errors.Is(err, signalerror.ErrNoSenderKeyStateForID),
+		errors.Is(err, signalerror.ErrNoValidSessions),
+		errors.Is(err, signalerror.ErrUninitializedSession):
+		return retryReasonNoSession
+	case errors.Is(err, signalerror.ErrBaseKeyNotCanonical),
+		errors.Is(err, signalerror.ErrSenderKeyStateVerificationFailed):
+		return retryReasonInvalidKey
+	case errors.Is(err, signalerror.ErrIncompleteMessage),
+		errors.Is(err, signalerror.ErrOldMessageVersion),
+		errors.Is(err, signalerror.ErrUnknownMessageVersion),
+		errors.Is(err, signalerror.ErrWrongMessageVersion):
+		return retryReasonInvalidMessage
+	case errors.Is(err, signalerror.ErrTooFarIntoFuture):
+		return retryReasonFutureMessage
+	case errors.Is(err, signalerror.ErrBadMAC):
+		return retryReasonBadMAC
+	}
+	var remoteErr *RemoteDecryptError
+	if errors.As(err, &remoteErr) && remoteErr.Failure == RemoteDecryptNoSenderKey {
+		return retryReasonNoSession
+	}
+	return retryReasonNone
+}
+
 // sendRetryReceipt sends a retry receipt for an incoming message.
 func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, info *types.MessageInfo, forceIncludeIdentity bool) {
+	cli.sendRetryReceiptWithReason(ctx, node, info, forceIncludeIdentity, retryReasonNone)
+}
+
+func (cli *Client) sendRetryReceiptWithReason(ctx context.Context, node *waBinary.Node, info *types.MessageInfo, forceIncludeIdentity bool, reason retryReason) {
 	id, _ := node.Attrs["id"].(string)
 	children := node.GetChildren()
 	var retryCountInMsg int
@@ -564,12 +804,12 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 		cli.messageRetries[id] = retryCount
 	}
 	cli.messageRetriesLock.Unlock()
-	if retryCount >= 5 {
+	if retryCount >= maxRetryCount {
 		cli.Log.Warnf("Not sending any more retry receipts for %s", id)
 		return
 	}
 	cli.validatePreKeyDigestForRetry(ctx, retryCount)
-	if retryCount == 1 {
+	if retryCount == 1 && cli.shouldRequestRetryPlaceholder(node, info) {
 		if cli.SynchronousAck {
 			cli.immediateRequestMessageFromPhone(ctx, info)
 		} else {
@@ -584,16 +824,20 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 	if info.Type == "peer_msg" && info.IsFromMe {
 		attrs["category"] = "peer"
 	}
+	retryAttrs := waBinary.Attrs{
+		"count": retryCount,
+		"id":    id,
+		"t":     node.Attrs["t"],
+		"v":     1,
+	}
+	if reason >= 0 {
+		retryAttrs["error"] = int(reason)
+	}
 	payload := waBinary.Node{
 		Tag:   "receipt",
 		Attrs: attrs,
 		Content: []waBinary.Node{
-			{Tag: "retry", Attrs: waBinary.Attrs{
-				"count": retryCount,
-				"id":    id,
-				"t":     node.Attrs["t"],
-				"v":     1,
-			}},
+			{Tag: "retry", Attrs: retryAttrs},
 			{Tag: "registration", Content: registrationIDBytes[:]},
 		},
 	}

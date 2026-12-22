@@ -966,7 +966,7 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 	var usernames []store.ContactUsernameEntry
 	for _, child := range node.GetChildren() {
 		cag := child.AttrGetter()
-		if child.Tag == "add" || child.Tag == "remove" || child.Tag == "promote" || child.Tag == "demote" {
+		if child.Tag == "add" || child.Tag == "remove" || child.Tag == "promote" || child.Tag == "demote" || child.Tag == "modify" {
 			evt.PrevParticipantVersionID = cag.OptionalString("prev_v_id")
 			evt.ParticipantVersionID = cag.OptionalString("v_id")
 		}
@@ -990,6 +990,11 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 		case "demote":
 			participants, pairs, names := parseParticipantList(&child)
 			evt.Demote = participants
+			lidPairs = append(lidPairs, pairs...)
+			usernames = append(usernames, names...)
+		case "modify":
+			participants, pairs, names := parseParticipantList(&child)
+			evt.Modify = participants
 			lidPairs = append(lidPairs, pairs...)
 			usernames = append(usernames, names...)
 		case "locked":
@@ -1101,7 +1106,7 @@ func (cli *Client) parseGroupChange(node *waBinary.Node) (*events.GroupInfo, []s
 
 func (cli *Client) updateGroupParticipantCache(evt *events.GroupInfo) {
 	// TODO can the addressing mode change here?
-	if len(evt.Join) == 0 && len(evt.Leave) == 0 && len(evt.Promote) == 0 && len(evt.Demote) == 0 && evt.Announce == nil {
+	if len(evt.Join) == 0 && len(evt.Leave) == 0 && len(evt.Promote) == 0 && len(evt.Demote) == 0 && len(evt.Modify) == 0 && evt.Announce == nil {
 		return
 	}
 	cli.groupCacheLock.Lock()
@@ -1129,6 +1134,19 @@ func (cli *Client) updateGroupParticipantCache(evt *events.GroupInfo) {
 	}
 	for _, jid := range evt.Demote {
 		cached.Admins = exslices.FastDeleteItem(cached.Admins, jid)
+	}
+	if len(evt.Modify) == 1 && evt.Sender != nil && !evt.Sender.IsEmpty() {
+		oldJID := evt.Sender.ToNonAD()
+		newJID := evt.Modify[0].ToNonAD()
+		wasAdmin := slices.Contains(cached.Admins, oldJID)
+		cached.Members = exslices.FastDeleteItem(cached.Members, oldJID)
+		cached.Admins = exslices.FastDeleteItem(cached.Admins, oldJID)
+		if !newJID.IsEmpty() && !slices.Contains(cached.Members, newJID) {
+			cached.Members = append(cached.Members, newJID)
+		}
+		if wasAdmin && !newJID.IsEmpty() && !slices.Contains(cached.Admins, newJID) {
+			cached.Admins = append(cached.Admins, newJID)
+		}
 	}
 }
 

@@ -295,8 +295,9 @@ const (
 type UnavailableType string
 
 const (
-	UnavailableTypeUnknown  UnavailableType = ""
-	UnavailableTypeViewOnce UnavailableType = "view_once"
+	UnavailableTypeUnknown    UnavailableType = ""
+	UnavailableTypeViewOnce   UnavailableType = "view_once"
+	UnavailableTypeSenderDrop UnavailableType = "sender_drop"
 )
 
 // RemoteMessage is emitted by a client whose Signal keys are remote (see
@@ -600,6 +601,7 @@ type GroupInfo struct {
 
 	Promote        []types.JID // Users who were promoted to admins
 	Demote         []types.JID // Users who were demoted to normal users
+	Modify         []types.JID // New JIDs for participants who changed their phone number (Sender is the old JID)
 	Suspended      bool        // whether the group is suspended
 	Unsuspended    bool        // whether the group is unsuspended
 	UnknownChanges []*waBinary.Node

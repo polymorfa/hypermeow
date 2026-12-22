@@ -26,26 +26,19 @@ import (
 func (cli *Client) handleEncryptNotification(ctx context.Context, node *waBinary.Node) {
 	from := node.AttrGetter().JID("from")
 	if from == types.ServerJID {
-		if _, hasCount := node.GetOptionalChildByTag("count"); !hasCount {
-			if _, hasPQCount := node.GetOptionalChildByTag("pq_count"); hasPQCount {
-				cli.Log.Infof("Got PQ prekey count from server: %s", node)
-				if err := cli.replenishPQPreKeys(ctx); err != nil {
-					cli.Log.Warnf("Failed to replenish PQ prekeys: %v", err)
-				}
-				return
-			}
-		}
-		count := node.GetChildByTag("count")
-		ag := count.AttrGetter()
-		otksLeft := ag.Int("value")
-		if !ag.OK() {
-			cli.Log.Warnf("Didn't get number of OTKs left in encryption notification %s", node)
+		if _, hasCount := node.GetOptionalChildByTag("count"); hasCount {
+			cli.Log.Infof("Got prekey count from server: %s", node)
+			cli.handlePreKeyLowNotification(ctx)
 			return
 		}
-		cli.Log.Infof("Got prekey count from server: %s", node)
-		if otksLeft < MinPreKeyCount {
-			cli.uploadPreKeys(ctx, false)
+		if _, hasPQCount := node.GetOptionalChildByTag("pq_count"); hasPQCount {
+			cli.Log.Infof("Got PQ prekey count from server: %s", node)
+			if err := cli.replenishPQPreKeys(ctx); err != nil {
+				cli.Log.Warnf("Failed to replenish PQ prekeys: %v", err)
+			}
+			return
 		}
+		cli.Log.Warnf("Didn't get number of OTKs left in encryption notification %s", node)
 	} else if _, ok := node.GetOptionalChildByTag("identity"); ok {
 		cli.Log.Debugf("Got identity change for %s: %s, deleting all identities/sessions for that number", from, node)
 		cli.deleteIdentityChangeState(ctx, from)
@@ -530,6 +523,10 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 	if cli.deferServerABProps(ctx, node, func() { cli.sendAck(ctx, node, 0) }) {
 		return
 	}
+	if node.AttrGetter().OptionalString("type") == "link_code_companion_reg" {
+		cli.handleCodePairNotificationStanza(ctx, node)
+		return
+	}
 	var cancelled bool
 	defer cli.maybeDeferredAck(ctx, node)(&cancelled)
 	ag := node.AttrGetter()
@@ -574,8 +571,6 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 		cli.handleMediaRetryNotification(ctx, node)
 	case "privacy_token":
 		cli.handlePrivacyTokenNotification(ctx, node)
-	case "link_code_companion_reg":
-		go cli.tryHandleCodePairNotification(ctx, node)
 	case "newsletter":
 		cli.handleNewsletterNotification(ctx, node)
 	case "mex":

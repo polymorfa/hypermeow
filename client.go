@@ -156,9 +156,13 @@ type Client struct {
 	historySyncNonce                atomic.Pointer[string]
 	historySyncNonceSaveLock        sync.Mutex
 
-	uploadPreKeysLock   sync.Mutex
-	lastPreKeyUpload    time.Time
-	uploadPQPreKeysLock sync.Mutex
+	uploadPreKeysLock      sync.Mutex
+	lastPreKeyUpload       time.Time
+	preKeyRefillInFlight   atomic.Bool
+	offlineDeliveryLock    sync.Mutex
+	offlineDelivery        *offlineDeliveryWait
+	offlineDeliveryTimeout time.Duration
+	uploadPQPreKeysLock    sync.Mutex
 	// pendingPQSet is a PQ SET with an unknown outcome, reused by the next
 	// attempt. Guarded by uploadPQPreKeysLock.
 	pendingPQSet     *pendingPQSet
@@ -214,9 +218,16 @@ type Client struct {
 	recentMessagesList []recentMessageKey
 	recentMessagesPtr  int
 	recentMessagesLock sync.RWMutex
+	// RecentMessageBufferSize sets how many recently sent messages are kept in
+	// memory for handling retry receipts. Zero uses [DefaultRecentMessageBufferSize].
+	// A negative value disables the in-memory cache; UseRetryMessageStore and
+	// GetMessageForRetry continue to work.
+	RecentMessageBufferSize int
 
 	sessionRecreateHistory     map[types.JID]time.Time
 	sessionRecreateHistoryLock sync.Mutex
+	retryBaseKeys              map[retryBaseKeyID][]byte
+	retryBaseKeysLock          sync.Mutex
 	// GetMessageForRetry is used to find the source message for handling retry receipts
 	// when the message is not found in the recently sent message cache.
 	// Note: in DMs, the "to" field may be different from what you originally sent to (LID vs phone number),
@@ -351,6 +362,9 @@ type Client struct {
 
 	serverNoiseKeysLock sync.Mutex
 	serverNoiseKeys     *ServerNoiseKeys
+
+	offlineSync         offlineSyncState
+	offlinePullDisabled atomic.Bool
 }
 
 // NoiseHandshakeMode selects the Noise handshake pattern family used when connecting.
@@ -775,6 +789,8 @@ func (cli *Client) unlockedConnect(ctx context.Context) error {
 	}
 
 	cli.resetExpectedDisconnect()
+	cli.resetOfflineSync()
+	cli.abortOfflineDelivery()
 	client := cli.websocketHTTP
 	if cli.Store.ID == nil {
 		client = cli.preLoginHTTP
@@ -832,6 +848,8 @@ func (cli *Client) onDisconnect(ctx context.Context, ns *socket.NoiseSocket, rem
 	defer cli.socketLock.Unlock()
 	if cli.socket == ns {
 		cli.socket = nil
+		cli.resetOfflineSync()
+		cli.abortOfflineDelivery()
 		cli.clearResponseWaiters(xmlStreamEndNode)
 		queueWait := cli.handlerQueueWait
 		go cli.finishDisconnect(ctx, remote, queueWait)
@@ -962,6 +980,8 @@ func (cli *Client) unlockedDisconnect() {
 	if cli.socket != nil {
 		cli.socket.Stop(true, false)
 		cli.socket = nil
+		cli.resetOfflineSync()
+		cli.abortOfflineDelivery()
 		cli.clearResponseWaiters(xmlStreamEndNode)
 	}
 	if cli.handlerQueueWait != nil {
@@ -1161,6 +1181,9 @@ func (cli *Client) handleDecodedNode(ctx context.Context, node *waBinary.Node, q
 			return
 		}
 		cli.dispatchEvent(&events.UndecryptedMessage{Info: *info, Raw: node})
+		if retry, ok := offlineStanzaRetryCount(node); ok {
+			cli.onOfflineStanzaSync(ctx, retry)
+		}
 		return
 	}
 	if node.Tag == "xmlstreamend" {
@@ -1185,10 +1208,20 @@ func (cli *Client) handleOutOfBandNode(node *waBinary.Node) {
 }
 
 func (cli *Client) enqueueNode(ctx context.Context, queue chan *waBinary.Node, node *waBinary.Node) {
+	retry, isOffline := offlineStanzaRetryCount(node)
+	if isOffline {
+		cli.onOfflineStanzaEnqueued(retry)
+	}
 	select {
 	case queue <- node:
 	case <-ctx.Done():
+		if isOffline {
+			cli.onOfflineStanzaDropped()
+		}
 	default:
+		if isOffline {
+			cli.onOfflineStanzaDropped()
+		}
 		if cli.forceAutoReconnect.CompareAndSwap(false, true) {
 			cli.Log.Errorf("Handler queue is full, resetting connection")
 			go cli.ResetConnection()
@@ -1232,6 +1265,9 @@ Loop:
 			start := time.Now()
 			go func() {
 				cli.handleNode(evtCtx, node)
+				if _, isOffline := offlineStanzaRetryCount(node); isOffline {
+					cli.onOfflineStanzaProcessed(evtCtx)
+				}
 				duration := time.Since(start)
 				close(doneChan)
 				if duration > 5*time.Second {
