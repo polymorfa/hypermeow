@@ -11,6 +11,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -234,7 +237,11 @@ func (cli *Client) shouldEmitFullSyncMutation(index []string) bool {
 		return false
 	}
 	switch index[0] {
-	case appstate.IndexLabelEdit, appstate.IndexLabelAssociationChat, appstate.IndexLabelAssociationMessage:
+	case appstate.IndexLabelEdit,
+		appstate.IndexLabelAssociationChat,
+		appstate.IndexLabelAssociationMessage,
+		appstate.IndexLabelReordering,
+		appstate.IndexLabelSublist:
 		return true
 	default:
 		return false
@@ -305,7 +312,9 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 	}
 
 	isContactRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexContact
-	if mutation.Operation != waServerSync.SyncdMutation_SET && !isContactRemove {
+	isLabelSublistRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexLabelSublist
+	isCallLogRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexCallLog
+	if mutation.Operation != waServerSync.SyncdMutation_SET && !isContactRemove && !isLabelSublistRemove && !isCallLogRemove {
 		return
 	}
 
@@ -352,6 +361,122 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 		eventToDispatch = &events.Archive{JID: jid, Timestamp: ts, Action: act, FromFullSync: fullSync}
 		if cli.Store.ChatSettings != nil {
 			storeUpdateError = cli.Store.ChatSettings.PutArchived(ctx, jid, act.GetArchived())
+		}
+	case appstate.IndexLock:
+		if len(mutation.Index) != 2 {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(mutation.Index[1])
+		act := mutation.Action.GetLockChatAction()
+		if !ok || act == nil || act.Locked == nil {
+			return
+		}
+		eventToDispatch = &events.LockChat{
+			JID:          chatJID,
+			Timestamp:    ts,
+			Locked:       act.GetLocked(),
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexSettingChatLock:
+		if len(mutation.Index) != 1 {
+			return
+		}
+		act := mutation.Action.GetChatLockSettings()
+		if act == nil || act.HideLockedChats == nil {
+			return
+		}
+		if act.GetSecretCode() != nil && !appstate.IsValidChatLockSecretCode(act.GetSecretCode()) {
+			return
+		}
+		eventToDispatch = &events.ChatLockSettings{
+			Timestamp:       ts,
+			HideLockedChats: act.GetHideLockedChats(),
+			HasSecretCode:   act.GetSecretCode() != nil,
+			Action:          act,
+			FromFullSync:    fullSync,
+		}
+	case appstate.IndexFavorites:
+		if len(mutation.Index) != 1 {
+			return
+		}
+		act := mutation.Action.GetFavoritesAction()
+		if act == nil {
+			return
+		}
+		favorites := make([]types.JID, 0, len(act.GetFavorites()))
+		for _, entry := range act.GetFavorites() {
+			if entry == nil || entry.ID == nil {
+				continue
+			}
+			favJID, ok := parseAppStateChatJID(entry.GetID())
+			if !ok {
+				return
+			}
+			favorites = append(favorites, favJID)
+		}
+		eventToDispatch = &events.Favorites{
+			Timestamp:    ts,
+			Favorites:    favorites,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexNoteEdit:
+		if len(mutation.Index) != 2 || mutation.Index[1] == "" {
+			return
+		}
+		act := mutation.Action.GetNoteEditAction()
+		if act == nil {
+			return
+		}
+		if act.GetDeleted() {
+			var chatJID types.JID
+			if rawChatJID := act.GetChatJID(); rawChatJID != "" {
+				if parsed, ok := parseAppStateChatJID(rawChatJID); ok {
+					chatJID = parsed
+				}
+			}
+			eventToDispatch = &events.NoteEdit{
+				NoteID:       mutation.Index[1],
+				ChatJID:      chatJID,
+				Deleted:      true,
+				Timestamp:    ts,
+				Action:       act,
+				FromFullSync: fullSync,
+			}
+			break
+		}
+		if act.Type == nil || act.ChatJID == nil {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(act.GetChatJID())
+		if !ok {
+			return
+		}
+		eventToDispatch = &events.NoteEdit{
+			NoteID:       mutation.Index[1],
+			ChatJID:      chatJID,
+			Deleted:      false,
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexThreadPin:
+		if len(mutation.Index) != 3 || strings.TrimSpace(mutation.Index[2]) == "" {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(mutation.Index[1])
+		act := mutation.Action.GetThreadPinAction()
+		if !ok || act == nil || act.Pinned == nil {
+			return
+		}
+		eventToDispatch = &events.ThreadPin{
+			ChatJID:      chatJID,
+			ThreadID:     mutation.Index[2],
+			Pinned:       act.GetPinned(),
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
 		}
 	case appstate.IndexContact:
 		act := mutation.Action.GetContactAction()
@@ -498,6 +623,96 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			MessageID:    mutation.Index[3],
 			Action:       act,
 			FromFullSync: fullSync,
+		}
+	case appstate.IndexLabelReordering:
+		if len(mutation.Index) != 1 {
+			return
+		}
+		act := mutation.Action.GetLabelReorderingAction()
+		if act == nil || len(act.GetSortedLabelIDs()) == 0 {
+			return
+		}
+		eventToDispatch = &events.LabelReordering{
+			Timestamp:      ts,
+			SortedLabelIDs: slices.Clone(act.GetSortedLabelIDs()),
+			Action:         act,
+			FromFullSync:   fullSync,
+		}
+	case appstate.IndexLabelSublist:
+		if len(mutation.Index) != 3 {
+			return
+		}
+		predefinedID, err := strconv.ParseInt(mutation.Index[1], 10, 32)
+		if err != nil {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(mutation.Index[2])
+		if !ok {
+			return
+		}
+		if isLabelSublistRemove {
+			eventToDispatch = &events.LabelSublist{
+				JID:          chatJID,
+				PredefinedID: int32(predefinedID),
+				Removed:      true,
+				Timestamp:    ts,
+				FromFullSync: fullSync,
+			}
+			break
+		}
+		act := mutation.Action.GetLabelSublistAction()
+		if act == nil || act.SubListID == nil {
+			return
+		}
+		eventToDispatch = &events.LabelSublist{
+			JID:          chatJID,
+			PredefinedID: int32(predefinedID),
+			SubListID:    act.GetSubListID(),
+			Removed:      false,
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexCallLog:
+		if len(mutation.Index) != 4 || mutation.Index[2] == "" {
+			return
+		}
+		creatorJID, ok := parseAppStateChatJID(mutation.Index[1])
+		if !ok {
+			return
+		}
+		var isIncoming bool
+		switch mutation.Index[3] {
+		case "0":
+			isIncoming = false
+		case "1":
+			isIncoming = true
+		default:
+			return
+		}
+		if isCallLogRemove {
+			eventToDispatch = &events.CallLog{
+				CallCreatorJID: creatorJID,
+				CallID:         mutation.Index[2],
+				IsIncoming:     isIncoming,
+				Removed:        true,
+				Timestamp:      ts,
+				FromFullSync:   fullSync,
+			}
+			break
+		}
+		act := mutation.Action.GetCallLogAction()
+		if act == nil || act.GetCallLogRecord() == nil {
+			return
+		}
+		eventToDispatch = &events.CallLog{
+			CallCreatorJID: creatorJID,
+			CallID:         mutation.Index[2],
+			IsIncoming:     isIncoming,
+			Removed:        false,
+			Timestamp:      ts,
+			Action:         act,
+			FromFullSync:   fullSync,
 		}
 	case appstate.IndexQuickReply:
 		if len(mutation.Index) < 2 {
@@ -786,10 +1001,21 @@ func BuildAppStateRecoveryRequest(collection appstate.WAPatchName) *waE2E.Messag
 	}
 }
 
+func parseAppStateChatJID(raw string) (types.JID, bool) {
+	if strings.Count(raw, "@") != 1 {
+		return types.EmptyJID, false
+	}
+	parsed, err := types.ParseJID(raw)
+	if err != nil || parsed.User == "" || parsed.Server == "" {
+		return types.EmptyJID, false
+	}
+	return parsed, true
+}
+
 // appStateActionForLog returns the action with secret material cleared, so
-// trace logs never contain shared-device or root secrets.
+// trace logs never contain shared-device, root or chat-lock secret material.
 func appStateActionForLog(action *waSyncAction.SyncActionValue) *waSyncAction.SyncActionValue {
-	if action.GetSharedDeviceSecretAction() == nil && action.GetWasaRootSecretAction() == nil {
+	if action.GetSharedDeviceSecretAction() == nil && action.GetWasaRootSecretAction() == nil && action.GetChatLockSettings().GetSecretCode() == nil {
 		return action
 	}
 	redacted := proto.Clone(action).(*waSyncAction.SyncActionValue)
@@ -798,6 +1024,10 @@ func appStateActionForLog(action *waSyncAction.SyncActionValue) *waSyncAction.Sy
 	}
 	for _, entry := range redacted.GetWasaRootSecretAction().GetSecrets() {
 		entry.RootSecret = nil
+	}
+	if secretCode := redacted.GetChatLockSettings().GetSecretCode(); secretCode != nil {
+		secretCode.TransformedData = nil
+		secretCode.TransformerArg = nil
 	}
 	return redacted
 }

@@ -24,6 +24,8 @@ type MutationInfo struct {
 	Version int32
 	// Value contains the data for the mutation.
 	Value *waSyncAction.SyncActionValue
+	// Operation defaults to SyncdMutation_SET when omitted.
+	Operation waServerSync.SyncdMutation_SyncdOperation
 }
 
 // PatchInfo contains information about a patch to the app state.
@@ -329,7 +331,12 @@ func (proc *Processor) EncodePatch(ctx context.Context, keyID []byte, state Hash
 
 	mutations := make([]*waServerSync.SyncdMutation, 0, len(patchInfo.Mutations))
 	for _, mutationInfo := range patchInfo.Mutations {
-		mutationInfo.Value.Timestamp = new(patchInfo.Timestamp.UnixMilli())
+		op := mutationInfo.Operation
+		val := mutationInfo.Value
+		if val == nil {
+			val = &waSyncAction.SyncActionValue{}
+		}
+		val.Timestamp = new(patchInfo.Timestamp.UnixMilli())
 
 		indexBytes, err := json.Marshal(mutationInfo.Index)
 		if err != nil {
@@ -338,7 +345,7 @@ func (proc *Processor) EncodePatch(ctx context.Context, keyID []byte, state Hash
 
 		pbObj := &waSyncAction.SyncActionData{
 			Index:   indexBytes,
-			Value:   mutationInfo.Value,
+			Value:   val,
 			Padding: []byte{},
 			Version: &mutationInfo.Version,
 		}
@@ -353,11 +360,20 @@ func (proc *Processor) EncodePatch(ctx context.Context, keyID []byte, state Hash
 			return nil, fmt.Errorf("failed to encrypt mutation: %w", err)
 		}
 
-		valueMac := generateContentMAC(waServerSync.SyncdMutation_SET, encryptedContent, keyID, keys.ValueMAC)
+		valueMac := generateContentMAC(op, encryptedContent, keyID, keys.ValueMAC)
 		indexMac := concatAndHMAC(sha256.New, keys.Index, indexBytes)
+		if op == waServerSync.SyncdMutation_REMOVE {
+			prev, err := proc.Store.AppState.GetAppStateMutationMAC(ctx, string(patchInfo.Type), indexMac)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get value MAC of the mutation to remove: %w", err)
+			} else if prev == nil {
+				// The SET may be missing or encrypted with an older key. Other devices can't apply such a removal.
+				return nil, fmt.Errorf("%w for %X", ErrMissingPreviousSetValueOperation, indexMac)
+			}
+		}
 
 		mutations = append(mutations, &waServerSync.SyncdMutation{
-			Operation: waServerSync.SyncdMutation_SET.Enum(),
+			Operation: op.Enum(),
 			Record: &waServerSync.SyncdRecord{
 				Index: &waServerSync.SyncdIndex{Blob: indexMac},
 				Value: &waServerSync.SyncdValue{Blob: append(encryptedContent, valueMac...)},
