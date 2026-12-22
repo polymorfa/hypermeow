@@ -24,7 +24,9 @@ type BusinessHydratedButtonsMessageParams struct {
 }
 
 // BuildBusinessHydratedButtonsMessage permits replies mixed with URL/call CTAs.
-// Received Web relays additionally require a server HSM envelope.
+//
+// Deprecated: TemplateMessage.HydratedTemplate does not render from linked
+// devices without a server-stamped <hsm> envelope. Use BuildBusinessNativeFlowButtonsMessage.
 func BuildBusinessHydratedButtonsMessage(p BusinessHydratedButtonsMessageParams) (*waE2E.Message, error) {
 	if strings.TrimSpace(p.Body) == "" || !bounded(p.Body, 4096) || !bounded(p.Title, 256) || !bounded(p.Footer, 256) || len(p.Buttons) < 1 || len(p.Buttons) > 10 {
 		return nil, errors.New("invalid hydrated template text or button count")

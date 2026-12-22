@@ -153,6 +153,8 @@ func setParticipantHashMismatch(resp *SendResponse, sent, acknowledged string) b
 //
 // Trying to add multiple extra parameters will return an error.
 type SendRequestExtra struct {
+	// CTACopyMode selects the direct-chat encoding of copy-code buttons.
+	CTACopyMode CTACopyMode
 	// GuardedSend is an optional process-local admission at the message-node handoff. It is
 	// supported only for a preallocated-ID ordinary one-to-one text send. Nil keeps the
 	// existing send path. See GuardedSendHooks.
@@ -236,7 +238,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 		err = ErrRecipientADJID
 		return
 	}
-	if unwrapBusinessMessage(message).GetButtonsMessage() != nil {
+	if buttons := unwrapBusinessMessage(message).GetButtonsMessage(); buttons != nil && !isCopyButtons(buttons) {
 		err = ErrButtonsMessageUnsupported
 		return
 	}
@@ -276,6 +278,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	needsMessageSecret := isBotMode || cli.shouldIncludeReportingToken(message)
 	var extraParams nodeExtraParams
 	extraParams.guardedSend = req.GuardedSend
+	extraParams.ctaCopyMode = req.CTACopyMode
 
 	if needsMessageSecret {
 		if message.MessageContextInfo == nil {
@@ -288,13 +291,14 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 
 	if isBotMode {
 		if message.MessageContextInfo.BotMetadata == nil {
+			message.MessageContextInfo.BotMetadata = &waAICommon.BotMetadata{}
+		}
+		if message.MessageContextInfo.BotMetadata.PersonaID == nil {
 			personaID := "867051314767696$760019659443059"
 			if to == types.MuseJID {
 				personaID = "1807055946647697$1"
 			}
-			message.MessageContextInfo.BotMetadata = &waAICommon.BotMetadata{
-				PersonaID: new(personaID),
-			}
+			message.MessageContextInfo.BotMetadata.PersonaID = new(personaID)
 		}
 
 		if isInlineBotMode {
@@ -303,6 +307,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 			message = &waE2E.Message{
 				BotInvokeMessage: &waE2E.FutureProofMessage{
 					Message: &waE2E.Message{
+						Conversation:        message.Conversation,
 						ExtendedTextMessage: message.ExtendedTextMessage,
 						MessageContextInfo: &waE2E.MessageContextInfo{
 							BotMetadata: message.MessageContextInfo.BotMetadata,
@@ -424,7 +429,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 
 	// Peer message retries aren't implemented yet. Guarded sends are never cached for retry.
 	if !req.Peer && req.GuardedSend == nil {
-		err = cli.addRecentMessage(ctx, to, req.ID, message, nil)
+		err = cli.addRecentMessageWithMode(ctx, to, req.ID, message, nil, req.CTACopyMode)
 		if err != nil {
 			return
 		}
@@ -559,6 +564,22 @@ func (cli *Client) BuildMessageKey(chat, sender types.JID, id types.MessageID) *
 		}
 	}
 	return key
+}
+
+// BuildKeepInChat builds a keep or undo-keep request for a disappearing message.
+// fromMe identifies the author of the original message.
+func BuildKeepInChat(chat, sender types.JID, id types.MessageID, fromMe, keep bool) *waE2E.Message {
+	key := &waCommon.MessageKey{RemoteJID: new(chat.String()), ID: new(id), FromMe: new(fromMe)}
+	if chat.Server == types.GroupServer && !fromMe && !sender.IsEmpty() {
+		key.Participant = new(sender.ToNonAD().String())
+	}
+	kind := waE2E.KeepType_KEEP_FOR_ALL
+	if !keep {
+		kind = waE2E.KeepType_UNDO_KEEP_FOR_ALL
+	}
+	return &waE2E.Message{KeepInChatMessage: &waE2E.KeepInChatMessage{
+		Key: key, KeepType: kind.Enum(), TimestampMS: new(time.Now().UnixMilli()),
+	}}
 }
 
 // BuildRevoke builds a message revocation message using the given variables.
@@ -799,6 +820,8 @@ func (cli *Client) sendNewsletter(
 }
 
 type nodeExtraParams struct {
+	ctaCopyMode     CTACopyMode
+	primary         *devicePlaintexts
 	guardedSend     *GuardedSendHooks
 	botNode         *waBinary.Node
 	metaNode        *waBinary.Node
@@ -871,6 +894,9 @@ func (cli *Client) sendGroup(
 	if mediaType := getMediaTypeFromMessage(message); mediaType != "" {
 		skMsg.Attrs["mediatype"] = mediaType
 	}
+	if hideDecryptFailure(message) {
+		skMsg.Attrs["decrypt-fail"] = string(events.DecryptFailHide)
+	}
 	node.Content = append(node.GetChildren(), skMsg)
 	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
 		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(plaintext, message, ownID, to, id))
@@ -915,6 +941,14 @@ func (cli *Client) sendDM(
 	extraParams nodeExtraParams,
 ) (string, []byte, error) {
 	start := time.Now()
+	primary, message := copyCodeMessages(to, message, extraParams.ctaCopyMode)
+	if primary != message {
+		recipient, own, err := marshalMessage(to, primary)
+		if err != nil {
+			return "", nil, err
+		}
+		extraParams.primary = &devicePlaintexts{recipient, own}
+	}
 	messagePlaintext, deviceSentMessagePlaintext, err := marshalMessage(to, message)
 	timings.Marshal = time.Since(start)
 	if err != nil {
@@ -974,6 +1008,8 @@ func (cli *Client) sendDM(
 
 func getTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetBotInvokeMessage().GetMessage() != nil:
+		return getTypeFromMessage(msg.BotInvokeMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -993,6 +1029,8 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return getTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ReactionMessage != nil, msg.EncReactionMessage != nil:
 		return "reaction"
+	case eventType(msg) != "":
+		return "event"
 	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil:
 		return "poll"
 	case getMediaTypeFromMessage(msg) != "":
@@ -1006,6 +1044,8 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 
 func getMediaTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetBotInvokeMessage().GetMessage() != nil:
+		return getMediaTypeFromMessage(msg.BotInvokeMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getMediaTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -1068,20 +1108,16 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 // getButtonTypeFromMessage selects relay business metadata after following
 // ephemeral/view-once wrappers, or returns an empty string for other message forms.
 func getButtonTypeFromMessage(msg *waE2E.Message) string {
+	msg = unwrapBusinessMessage(msg)
 	switch {
-	case msg.ViewOnceMessage != nil:
-		return getButtonTypeFromMessage(msg.ViewOnceMessage.Message)
-	case msg.ViewOnceMessageV2 != nil:
-		return getButtonTypeFromMessage(msg.ViewOnceMessageV2.Message)
-	case msg.ViewOnceMessageV2Extension != nil:
-		return getButtonTypeFromMessage(msg.ViewOnceMessageV2Extension.Message)
-	case msg.EphemeralMessage != nil:
-		return getButtonTypeFromMessage(msg.EphemeralMessage.Message)
+	case msg == nil:
+		return ""
+	case isCopyButtons(msg.ButtonsMessage):
+		return "native_flow"
 	case msg.TemplateMessage != nil && msg.TemplateMessage.GetHydratedTemplate() != nil:
 		return "template"
 	case msg.ButtonsMessage != nil:
-		// SendMessage refuses a new buttonsMessage. This only serves retry
-		// receipts for one sent before that.
+		// Legacy retries only. New reply buttons are rejected by SendMessage.
 		return "buttons"
 	case msg.ListMessage != nil:
 		return "list"
@@ -1094,11 +1130,12 @@ func getButtonTypeFromMessage(msg *waE2E.Message) string {
 	}
 }
 
-// unwrapBusinessMessage follows the view-once and ephemeral wrappers that
-// getButtonTypeFromMessage also follows.
+// unwrapBusinessMessage follows wrappers used for business content.
 func unwrapBusinessMessage(msg *waE2E.Message) *waE2E.Message {
 	for {
 		switch {
+		case msg.GetDocumentWithCaptionMessage() != nil:
+			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
 		case msg.GetViewOnceMessage() != nil:
 			msg = msg.GetViewOnceMessage().GetMessage()
 		case msg.GetViewOnceMessageV2() != nil:
@@ -1113,45 +1150,35 @@ func unwrapBusinessMessage(msg *waE2E.Message) *waE2E.Message {
 	}
 }
 
-// buildNativeFlowBizNode always names the flow "mixed". WhatsApp Web accepts
-// "mixed" for any button set and still validates each flow from the buttons
-// (WAWebE2EProtoUtils.isValidNativeFlowName). A button name is not always its
-// flow name (review_and_pay is order_details), so copying it could fail that check.
-func buildNativeFlowBizNode(nowUnix int64) waBinary.Node {
-	return waBinary.Node{
-		Tag: "biz",
-		Attrs: waBinary.Attrs{
-			"actual_actors":   "2",
-			"host_storage":    "2",
-			"privacy_mode_ts": strconv.FormatInt(nowUnix, 10),
-		},
-		Content: []waBinary.Node{
-			{Tag: "interactive", Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"}, Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": "mixed", "v": "9"}}}},
-			{Tag: "quality_control", Attrs: waBinary.Attrs{"source_type": "third_party"}},
-		},
-	}
+func buildNativeFlowBizNode(name string) waBinary.Node {
+	return waBinary.Node{Tag: "biz", Content: []waBinary.Node{{
+		Tag: "interactive", Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"},
+		Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": name, "v": "9"}}},
+	}}}
 }
 
 func getButtonAttributes(msg *waE2E.Message) waBinary.Attrs {
-	switch {
-	case msg.ViewOnceMessage != nil:
-		return getButtonAttributes(msg.ViewOnceMessage.Message)
-	case msg.ViewOnceMessageV2 != nil:
-		return getButtonAttributes(msg.ViewOnceMessageV2.Message)
-	case msg.ViewOnceMessageV2Extension != nil:
-		return getButtonAttributes(msg.ViewOnceMessageV2Extension.Message)
-	case msg.EphemeralMessage != nil:
-		return getButtonAttributes(msg.EphemeralMessage.Message)
-	case msg.TemplateMessage != nil:
-		return waBinary.Attrs{}
-	case msg.ListMessage != nil:
-		return waBinary.Attrs{
-			"v":    "2",
-			"type": strings.ToLower(waE2E.ListMessage_ListType_name[int32(msg.ListMessage.GetListType())]),
-		}
-	default:
-		return waBinary.Attrs{}
+	if unwrapBusinessMessage(msg).GetListMessage() != nil {
+		return waBinary.Attrs{"v": "2", "type": "product_list"}
 	}
+	return waBinary.Attrs{}
+}
+
+func eventType(msg *waE2E.Message) string {
+	switch {
+	case msg.GetEventMessage() != nil:
+		return "creation"
+	case msg.GetEncEventResponseMessage() != nil:
+		return "response"
+	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_EVENT_EDIT:
+		return "edit"
+	default:
+		return ""
+	}
+}
+
+func hideDecryptFailure(msg *waE2E.Message) bool {
+	return msg.GetPollUpdateMessage() != nil || msg.GetEncEventResponseMessage() != nil || msg.GetKeepInChatMessage() != nil
 }
 
 const RemoveReactionText = ""
@@ -1264,6 +1291,10 @@ func (cli *Client) getMessageContent(
 		})
 	}
 
+	if kind := eventType(message); kind != "" {
+		content = append(content, waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{"event_type": kind}})
+	}
+
 	if extraParams.botNode != nil {
 		content = append(content, *extraParams.botNode)
 	}
@@ -1281,7 +1312,7 @@ func (cli *Client) getMessageContent(
 			// and WhatsApp Web never sends one from a Linked Device.
 			content = append(content, waBinary.Node{Tag: "biz"})
 		} else if buttonType == "native_flow" {
-			content = append(content, buildNativeFlowBizNode(time.Now().Unix()))
+			content = append(content, buildNativeFlowBizNode(nativeFlowName(cli.Store, message)))
 		} else {
 			content = append(content, waBinary.Node{
 				Tag: "biz",
@@ -1340,7 +1371,7 @@ func (cli *Client) prepareMessageNode(
 		attrs["edit"] = string(editAttr)
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
-	if msgType == "reaction" || message.GetPollUpdateMessage() != nil {
+	if msgType == "reaction" || hideDecryptFailure(message) {
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
 
@@ -1349,8 +1380,8 @@ func (cli *Client) prepareMessageNode(
 	if (to.Server == types.DefaultUserServer || to.Server == types.HiddenUserServer) && !to.IsBot() && cli.pqSignalGates().oneToOne() {
 		encryptCtx = withPQFanout(ctx)
 	}
-	participantNodes, includeIdentity, err := cli.encryptMessageForDevices(
-		encryptCtx, allDevices, id, plaintext, dsmPlaintext, encAttrs,
+	participantNodes, includeIdentity, err := cli.encryptDeviceFanout(
+		encryptCtx, allDevices, id, devicePlaintexts{plaintext, dsmPlaintext}, extraParams.primary, encAttrs,
 	)
 	timings.PeerEncrypt = time.Since(start)
 	if err != nil {
@@ -1369,6 +1400,16 @@ func (cli *Client) prepareMessageNode(
 	}, allDevices, nil
 }
 
+func deviceSentMessage(to types.JID, message *waE2E.Message) *waE2E.Message {
+	return &waE2E.Message{
+		DeviceSentMessage: &waE2E.DeviceSentMessage{
+			DestinationJID: new(to.String()),
+			Message:        message,
+		},
+		MessageContextInfo: message.MessageContextInfo,
+	}
+}
+
 func marshalMessage(to types.JID, message *waE2E.Message) (plaintext, dsmPlaintext []byte, err error) {
 	if message == nil && to.Server == types.NewsletterServer {
 		return
@@ -1380,13 +1421,7 @@ func marshalMessage(to types.JID, message *waE2E.Message) (plaintext, dsmPlainte
 	}
 
 	if to.Server != types.GroupServer && to.Server != types.NewsletterServer {
-		dsmPlaintext, err = proto.Marshal(&waE2E.Message{
-			DeviceSentMessage: &waE2E.DeviceSentMessage{
-				DestinationJID: new(to.String()),
-				Message:        message,
-			},
-			MessageContextInfo: message.MessageContextInfo,
-		})
+		dsmPlaintext, err = proto.Marshal(deviceSentMessage(to, message))
 		if err != nil {
 			err = fmt.Errorf("failed to marshal message (for own devices): %w", err)
 			return
@@ -1413,6 +1448,17 @@ func (cli *Client) encryptMessageForDevices(
 	id string,
 	msgPlaintext, dsmPlaintext []byte,
 	encAttrs waBinary.Attrs,
+) ([]waBinary.Node, bool, error) {
+	return cli.encryptDeviceFanout(ctx, allDevices, id, devicePlaintexts{msgPlaintext, dsmPlaintext}, nil, encAttrs)
+}
+
+type devicePlaintexts struct {
+	recipient, own []byte
+}
+
+func (cli *Client) encryptDeviceFanout(
+	ctx context.Context, allDevices []types.JID, id string,
+	standard devicePlaintexts, primary *devicePlaintexts, encAttrs waBinary.Attrs,
 ) ([]waBinary.Node, bool, error) {
 	ownJID := cli.getOwnID()
 	ownLID := cli.getOwnLID()
@@ -1482,12 +1528,16 @@ func (cli *Client) encryptMessageForDevices(
 	bundles := cli.fetchPreKeysNoErrorPQ(ctx, retryDevices, fetchPQ)
 
 	for _, jid := range allDevices {
-		plaintext := msgPlaintext
 		if jid == ownJID || jid == ownLID {
 			continue
 		}
-		if (jid.User == ownJID.User || jid.User == ownLID.User) && dsmPlaintext != nil {
-			plaintext = dsmPlaintext
+		variant := standard
+		if jid.Device == 0 && primary != nil {
+			variant = *primary
+		}
+		plaintext := variant.recipient
+		if (jid.User == ownJID.User || jid.User == ownLID.User) && variant.own != nil {
+			plaintext = variant.own
 		}
 		deviceCtx := ctx
 		if pqDevices[jid] && usePQSendScope(encryptionIdentities[jid].SignalAddress().String(), bundles[jid], existingSessions) {

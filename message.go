@@ -471,7 +471,9 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 				err = fmt.Errorf("failed to get message secret for %s: %v", info.MsgMetaInfo.TargetID, err)
 			} else if messageSecret == nil {
 				err = fmt.Errorf("message secret for %s not found", info.MsgMetaInfo.TargetID)
-			} else if err = proto.Unmarshal(child.Content.([]byte), &msMsg); err != nil {
+			} else if payload, ok := child.Content.([]byte); !ok {
+				err = fmt.Errorf("invalid msmsg content")
+			} else if err = proto.Unmarshal(payload, &msMsg); err != nil {
 				err = fmt.Errorf("failed to unmarshal MessageSecretMessage protobuf: %v", err)
 			} else {
 				decrypted, err = cli.decryptBotMessage(ctx, messageSecret, &msMsg, decryptMessageID, targetSenderJID, info)

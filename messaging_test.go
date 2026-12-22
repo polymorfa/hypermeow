@@ -322,12 +322,12 @@ func TestNativeFlowsRequestMixedBusinessMetadata(t *testing.T) {
 			if got := getButtonTypeFromMessage(msg); got != "native_flow" {
 				t.Fatalf("button type = %q", got)
 			}
-			biz := buildNativeFlowBizNode(1_700_000_000)
-			if biz.Tag != "biz" || biz.Attrs["actual_actors"] != "2" || biz.Attrs["host_storage"] != "2" || biz.Attrs["privacy_mode_ts"] != "1700000000" {
+			biz := (&Client{}).getMessageContent(waBinary.Node{Tag: "enc"}, msg, nil, false, nodeExtraParams{})[1]
+			if biz.Tag != "biz" || len(biz.Attrs) != 0 {
 				t.Fatalf("unexpected biz attrs: %#v", biz)
 			}
 			children, ok := biz.Content.([]waBinary.Node)
-			if !ok || len(children) != 2 || children[0].Tag != "interactive" {
+			if !ok || len(children) != 1 || children[0].Tag != "interactive" {
 				t.Fatalf("unexpected biz children: %#v", biz.Content)
 			}
 			flowChildren := children[0].Content.([]waBinary.Node)
@@ -370,7 +370,7 @@ func TestListBusinessMetadataUnwrapsViewOnceV2Extension(t *testing.T) {
 		ListMessage: &waE2E.ListMessage{ListType: waE2E.ListMessage_SINGLE_SELECT.Enum()},
 	}}}
 	attrs := getButtonAttributes(msg)
-	if attrs["v"] != "2" || attrs["type"] != "single_select" {
+	if attrs["v"] != "2" || attrs["type"] != "product_list" {
 		t.Fatalf("unexpected list metadata: %#v", attrs)
 	}
 }

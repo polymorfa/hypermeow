@@ -1908,7 +1908,7 @@ func TestNativeButtonsWebConstraintsAndBusinessMetadata(t *testing.T) {
 			if got := getButtonTypeFromMessage(msg); got != "native_flow" {
 				t.Fatalf("transport kind=%s", got)
 			}
-			biz := buildNativeFlowBizNode(1)
+			biz := (&Client{}).getMessageContent(waBinary.Node{Tag: "enc"}, msg, nil, false, nodeExtraParams{})[1]
 			interactive := biz.GetChildren()[0]
 			if interactive.Attrs["type"] != "native_flow" || interactive.GetChildren()[0].Attrs["name"] != tc.flowName {
 				t.Fatalf("wrong business metadata: %#v", biz)

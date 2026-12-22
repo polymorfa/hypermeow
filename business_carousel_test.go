@@ -8,6 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 )
 
@@ -64,7 +65,7 @@ func TestBusinessCarouselRoundTripAndRelayMetadata(t *testing.T) {
 			if getButtonTypeFromMessage(&decoded) != "native_flow" {
 				t.Fatal("carousel must request native business metadata")
 			}
-			biz := buildNativeFlowBizNode(1)
+			biz := (&Client{}).getMessageContent(waBinary.Node{Tag: "enc"}, &decoded, nil, false, nodeExtraParams{})[1]
 			if biz.GetChildren()[0].GetChildren()[0].Attrs["name"] != "mixed" {
 				t.Fatal("carousel requires mixed metadata for card controls")
 			}

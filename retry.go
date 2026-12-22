@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/polymorfa/libsignal-protocol-go/ecc"
@@ -41,8 +42,9 @@ type recentMessageKey struct {
 }
 
 type RecentMessage struct {
-	wa *waE2E.Message
-	fb *waMsgApplication.MessageApplication
+	ctaCopyMode CTACopyMode
+	wa          *waE2E.Message
+	fb          *waMsgApplication.MessageApplication
 }
 
 type cachedRecentMessage struct {
@@ -55,12 +57,21 @@ func (rm RecentMessage) IsEmpty() bool {
 }
 
 func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.MessageID, wa *waE2E.Message, fb *waMsgApplication.MessageApplication) error {
+	return cli.addRecentMessageWithMode(ctx, to, id, wa, fb, CTACopyModeAuto)
+}
+
+func (cli *Client) addRecentMessageWithMode(ctx context.Context, to types.JID, id types.MessageID, wa *waE2E.Message, fb *waMsgApplication.MessageApplication, mode CTACopyMode) error {
 	var payload []byte
 	var format string
 	var err error
 	if wa != nil {
 		payload, err = proto.Marshal(wa)
 		format = "wa"
+		// Both the in-memory cache and the persistent retry store keep this tag.
+		// Leave the original protobuf untouched and old "wa" entries readable.
+		if mode != CTACopyModeAuto && hasCopyCode(wa) {
+			format = "wa:cta_copy:" + string(mode)
+		}
 	} else if fb != nil {
 		payload, err = proto.Marshal(fb)
 		format = "fb"
@@ -157,6 +168,10 @@ func (cli *Client) getMessageForRetry(ctx context.Context, receipt *events.Recei
 func parseRecentMessage(format string, buf []byte) (*RecentMessage, error) {
 	var rm RecentMessage
 	var err error
+	if mode, ok := strings.CutPrefix(format, "wa:cta_copy:"); ok {
+		rm.ctaCopyMode = CTACopyMode(mode)
+		format = "wa"
+	}
 	switch format {
 	case "wa":
 		rm.wa = &waE2E.Message{}
@@ -296,6 +311,18 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 		return nil
 	}
 
+	// The relay metadata describes the whole send, including when the retry
+	// plaintext is a primary-only variant or a device-sent message.
+	relayMessage := msg.wa
+	if msg.wa != nil && !receipt.IsGroup {
+		primary, linked := copyCodeMessages(receipt.Chat, msg.wa, msg.ctaCopyMode)
+		relayMessage = linked
+		msg.wa = linked
+		if receipt.Sender.Device == 0 {
+			msg.wa = primary
+		}
+	}
+
 	var fbSKDM *waMsgTransport.MessageTransport_Protocol_Ancillary_SenderKeyDistributionMessage
 	var fbDSM *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage
 	if receipt.IsGroup {
@@ -317,12 +344,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 		}
 	} else if receipt.IsFromMe {
 		if msg.wa != nil {
-			msg.wa = &waE2E.Message{
-				DeviceSentMessage: &waE2E.DeviceSentMessage{
-					DestinationJID: new(receipt.Chat.String()),
-					Message:        msg.wa,
-				},
-			}
+			msg.wa = deviceSentMessage(receipt.Chat, msg.wa)
 		} else {
 			fbDSM = &waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage{
 				DestinationJID: new(receipt.Chat.String()),
@@ -386,8 +408,11 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	encAttrs := waBinary.Attrs{}
 	var msgAttrs messageAttrs
 	if msg.wa != nil {
-		msgAttrs.MediaType = getMediaTypeFromMessage(msg.wa)
-		msgAttrs.Type = getTypeFromMessage(msg.wa)
+		msgAttrs.MediaType = getMediaTypeFromMessage(relayMessage)
+		msgAttrs.Type = getTypeFromMessage(relayMessage)
+		if hideDecryptFailure(relayMessage) {
+			encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
+		}
 	} else if fbConsumerMsg != nil {
 		msgAttrs = getAttrsFromFBMessage(fbConsumerMsg)
 	} else {
@@ -454,7 +479,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	var content []waBinary.Node
 	if msg.wa != nil {
 		content = cli.getMessageContent(
-			*encrypted, msg.wa, attrs, includeDeviceIdentity, nodeExtraParams{},
+			*encrypted, relayMessage, attrs, includeDeviceIdentity, nodeExtraParams{},
 		)
 	} else {
 		content = []waBinary.Node{
