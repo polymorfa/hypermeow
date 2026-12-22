@@ -215,6 +215,10 @@ func (cli *Client) InjectNode(ctx context.Context, node *waBinary.Node) error {
 		handler(ctx, node)
 		return nil
 	}
+	if isCallNackNode(node) {
+		cli.handleCallNack(ctx, node)
+		return nil
+	}
 	if node.Tag != "ack" {
 		cli.recvLog.Debugf("Didn't handle injected WhatsApp node %s", node.Tag)
 	}
