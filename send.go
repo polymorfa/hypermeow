@@ -1022,7 +1022,7 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		// WAWebBackendJobsCommon recurses into associatedChildMessage when
 		// deriving the enc mediatype.
 		return getMediaTypeFromMessage(msg.AssociatedChildMessage.Message)
-	case msg.ExtendedTextMessage != nil && msg.ExtendedTextMessage.Title != nil:
+	case msg.ExtendedTextMessage != nil && strings.TrimSpace(msg.ExtendedTextMessage.GetMatchedText()) != "":
 		return "url"
 	case msg.ImageMessage != nil:
 		return "image"
