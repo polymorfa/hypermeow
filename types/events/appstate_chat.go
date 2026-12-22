@@ -31,3 +31,11 @@ type ChatLockSettings struct {
 	Action          *waChatLockSettings.ChatLockSettings
 	FromFullSync    bool
 }
+
+// Favorites is emitted when the user's ordered list of favorite chats changes from another device.
+type Favorites struct {
+	Timestamp    time.Time
+	Favorites    []types.JID
+	Action       *waSyncAction.FavoritesAction
+	FromFullSync bool
+}

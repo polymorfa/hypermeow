@@ -182,3 +182,78 @@ func TestChatLockSettingsAppStateEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestFavoritesAppStateEvents(t *testing.T) {
+	cli := &Client{}
+	chat1 := types.NewJID("15551234567", types.DefaultUserServer)
+	chat2 := types.NewJID("120363000000000001", types.GroupServer)
+	ts := int64(1700000002000)
+
+	got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularHigh, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexFavorites},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp: proto.Int64(ts),
+			FavoritesAction: &waSyncAction.FavoritesAction{
+				Favorites: []*waSyncAction.FavoritesAction_Favorite{
+					{ID: proto.String(chat1.String())},
+					{},
+					{ID: proto.String(chat2.String())},
+				},
+			},
+		},
+	}, true)
+	evt, ok := got.(*events.Favorites)
+	if !ok {
+		t.Fatalf("event = %T, want *events.Favorites", got)
+	}
+	if len(evt.Favorites) != 2 || evt.Favorites[0] != chat1 || evt.Favorites[1] != chat2 || !evt.FromFullSync || evt.Timestamp != time.UnixMilli(ts) {
+		t.Fatalf("event = %#v", evt)
+	}
+
+	// Empty list is a valid clear-all mutation.
+	got = cli.dispatchAppState(context.Background(), appstate.WAPatchRegularHigh, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexFavorites},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp:       proto.Int64(ts),
+			FavoritesAction: &waSyncAction.FavoritesAction{},
+		},
+	}, false)
+	evt, ok = got.(*events.Favorites)
+	if !ok || len(evt.Favorites) != 0 {
+		t.Fatalf("empty favorites event = %#v", got)
+	}
+
+	malformed := []appstate.Mutation{
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexFavorites},
+			Action:    &waSyncAction.SyncActionValue{},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexFavorites, "extra"},
+			Action:    &waSyncAction.SyncActionValue{FavoritesAction: &waSyncAction.FavoritesAction{}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexFavorites},
+			Action: &waSyncAction.SyncActionValue{
+				FavoritesAction: &waSyncAction.FavoritesAction{
+					Favorites: []*waSyncAction.FavoritesAction_Favorite{{ID: proto.String("invalid-jid")}},
+				},
+			},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_REMOVE,
+			Index:     []string{appstate.IndexFavorites},
+			Action:    &waSyncAction.SyncActionValue{FavoritesAction: &waSyncAction.FavoritesAction{}},
+		},
+	}
+	for i, m := range malformed {
+		if got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularHigh, m, false); got != nil {
+			t.Fatalf("malformed case %d emitted %#v", i, got)
+		}
+	}
+}

@@ -95,3 +95,30 @@ func BuildChatLockSettings(hideLockedChats bool, secretCode *waUserPassword.User
 		}},
 	}, nil
 }
+
+// BuildFavorites builds a regular_high v1 mutation replacing the ordered list of favorite chats.
+// An empty slice clears the favorites list.
+// Evidence: WAWebFavoritesSync, whatsapp-1057172481, lines 19-26, 84-113.
+func BuildFavorites(chats []types.JID) (PatchInfo, error) {
+	favorites := make([]*waSyncAction.FavoritesAction_Favorite, 0, len(chats))
+	for _, chat := range chats {
+		if !isValidChatJID(chat) {
+			return PatchInfo{}, fmt.Errorf("favorites entry requires a valid chat JID")
+		}
+		favorites = append(favorites, &waSyncAction.FavoritesAction_Favorite{
+			ID: proto.String(chat.String()),
+		})
+	}
+	return PatchInfo{
+		Type: WAPatchRegularHigh,
+		Mutations: []MutationInfo{{
+			Index:   []string{IndexFavorites},
+			Version: 1,
+			Value: &waSyncAction.SyncActionValue{
+				FavoritesAction: &waSyncAction.FavoritesAction{
+					Favorites: favorites,
+				},
+			},
+		}},
+	}, nil
+}

@@ -388,6 +388,31 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Action:          act,
 			FromFullSync:    fullSync,
 		}
+	case appstate.IndexFavorites:
+		if len(mutation.Index) != 1 {
+			return
+		}
+		act := mutation.Action.GetFavoritesAction()
+		if act == nil {
+			return
+		}
+		favorites := make([]types.JID, 0, len(act.GetFavorites()))
+		for _, entry := range act.GetFavorites() {
+			if entry == nil || entry.ID == nil {
+				continue
+			}
+			favJID, ok := parseAppStateChatJID(entry.GetID())
+			if !ok {
+				return
+			}
+			favorites = append(favorites, favJID)
+		}
+		eventToDispatch = &events.Favorites{
+			Timestamp:    ts,
+			Favorites:    favorites,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
 	case appstate.IndexContact:
 		act := mutation.Action.GetContactAction()
 		if isContactRemove {

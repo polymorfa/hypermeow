@@ -247,3 +247,38 @@ func TestBuildChatLockSettings(t *testing.T) {
 		t.Fatal("missing salt accepted")
 	}
 }
+
+func TestBuildFavorites(t *testing.T) {
+	chat1 := types.NewJID("15551234567", types.DefaultUserServer)
+	chat2 := types.NewJID("120363000000000001", types.GroupServer)
+	patch, err := BuildFavorites([]types.JID{chat1, chat2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.Type != WAPatchRegularHigh || len(patch.Mutations) != 1 {
+		t.Fatalf("patch = %#v", patch)
+	}
+	decoded := roundTripPatches(t, patch)
+	m := decoded[0]
+	if m.Version != 1 || !reflect.DeepEqual(m.Index, []string{IndexFavorites}) {
+		t.Fatalf("decoded mutation = %#v", m)
+	}
+	favs := m.Action.GetFavoritesAction().GetFavorites()
+	if len(favs) != 2 || favs[0].GetID() != chat1.String() || favs[1].GetID() != chat2.String() {
+		t.Fatalf("favorites = %#v", favs)
+	}
+
+	// Empty list clears favorites.
+	clearPatch, err := BuildFavorites(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedClear := roundTripPatches(t, clearPatch)
+	if decodedClear[0].Action.GetFavoritesAction() == nil || len(decodedClear[0].Action.GetFavoritesAction().GetFavorites()) != 0 {
+		t.Fatalf("clear favorites = %#v", decodedClear[0].Action.GetFavoritesAction())
+	}
+
+	if _, err := BuildFavorites([]types.JID{chat1, types.EmptyJID}); err == nil {
+		t.Fatal("empty JID in favorites accepted")
+	}
+}
