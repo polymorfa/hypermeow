@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -467,6 +468,91 @@ type newsletterEvent struct {
 	// _on_metadata_update
 	// _on_state_change -> id, is_requestor, state
 	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
+	CommunityOwnerUpdate          *mexCommunityOwnerUpdatePayload       `json:"xwa2_notify_group_on_participants_roles_change"`
+}
+
+type mexGroupUpdatedBy struct {
+	ID         string `json:"id"`
+	NotifyName string `json:"notify_name"`
+	PN         string `json:"pn"`
+}
+
+type mexCommunityOwnerUpdatePayload struct {
+	ID          string             `json:"id"`
+	UpdateTime  json.RawMessage    `json:"update_time"`
+	UpdatedBy   *mexGroupUpdatedBy `json:"updated_by"`
+	RoleUpdates []struct {
+		NewRole string `json:"new_role"`
+		UserJID string `json:"user_jid"`
+		User    *struct {
+			JID string `json:"jid"`
+		} `json:"user"`
+	} `json:"role_updates"`
+}
+
+func parseMexMillisTimestamp(raw json.RawMessage) (time.Time, bool) {
+	if len(raw) == 0 {
+		return time.Time{}, false
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err == nil {
+		ms, err := strconv.ParseInt(asString, 10, 64)
+		if err != nil {
+			return time.Time{}, false
+		}
+		return time.UnixMilli(ms), true
+	}
+	var asInt int64
+	if err := json.Unmarshal(raw, &asInt); err == nil {
+		return time.UnixMilli(asInt), true
+	}
+	return time.Time{}, false
+}
+
+func parseCommunityOwnerUpdateNotification(payload *mexCommunityOwnerUpdatePayload, mnd events.MexNotificationData) (*events.CommunityOwnerUpdate, bool) {
+	if payload == nil || payload.ID == "" || len(payload.RoleUpdates) == 0 {
+		return nil, false
+	}
+	groupJID, err := types.ParseJID(payload.ID)
+	if err != nil || groupJID.Server != types.GroupServer {
+		return nil, false
+	}
+	ts, ok := parseMexMillisTimestamp(payload.UpdateTime)
+	if !ok {
+		return nil, false
+	}
+	update := payload.RoleUpdates[0]
+	if update.NewRole != "SUPERADMIN_MEMBER" {
+		return nil, false
+	}
+	newOwnerRaw := update.UserJID
+	if update.User != nil && update.User.JID != "" {
+		newOwnerRaw = update.User.JID
+	}
+	newOwner, err := types.ParseJID(newOwnerRaw)
+	if err != nil || (newOwner.Server != types.DefaultUserServer && newOwner.Server != types.HiddenUserServer) {
+		return nil, false
+	}
+	evt := &events.CommunityOwnerUpdate{
+		Mex:       mnd,
+		JID:       groupJID,
+		NewOwner:  newOwner,
+		Timestamp: ts,
+	}
+	if payload.UpdatedBy != nil {
+		evt.Notify = payload.UpdatedBy.NotifyName
+		if payload.UpdatedBy.ID != "" {
+			if parsed, err := types.ParseJID(payload.UpdatedBy.ID); err == nil {
+				evt.OldOwner = parsed
+			}
+		}
+		if payload.UpdatedBy.PN != "" {
+			if parsed, err := types.ParseJID(payload.UpdatedBy.PN); err == nil {
+				evt.OldOwnerPN = parsed
+			}
+		}
+	}
+	return evt, true
 }
 
 func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Node) {
@@ -503,6 +589,12 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		} else if wrapper.Data.NotifyAccountReachoutTimelock != nil {
 			wrapper.Data.NotifyAccountReachoutTimelock.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.NotifyAccountReachoutTimelock)
+		} else if wrapper.Data.CommunityOwnerUpdate != nil {
+			if evt, ok := parseCommunityOwnerUpdateNotification(wrapper.Data.CommunityOwnerUpdate, mnd); ok {
+				cli.dispatchEvent(evt)
+			} else {
+				cli.Log.Warnf("Ignoring malformed community owner update mex notification")
+			}
 		}
 	}
 }
