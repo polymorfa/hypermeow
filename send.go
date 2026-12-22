@@ -153,7 +153,7 @@ func setParticipantHashMismatch(resp *SendResponse, sent, acknowledged string) b
 //
 // Trying to add multiple extra parameters will return an error.
 type SendRequestExtra struct {
-	// CTACopyMode selects the direct-chat encoding of copy-code buttons.
+	// CTACopyMode selects the direct-chat encoding of copy buttons and limited-time offers.
 	CTACopyMode CTACopyMode
 	// GuardedSend is an optional process-local admission at the message-node handoff. It is
 	// supported only for a preallocated-ID ordinary one-to-one text send. Nil keeps the

@@ -69,8 +69,11 @@ func (cli *Client) addRecentMessageWithMode(ctx context.Context, to types.JID, i
 		format = "wa"
 		// Both the in-memory cache and the persistent retry store keep this tag.
 		// Leave the original protobuf untouched and old "wa" entries readable.
-		if mode != CTACopyModeAuto && hasCopyCode(wa) {
-			format = "wa:cta_copy:" + string(mode)
+		if mode != CTACopyModeAuto {
+			index, params := copyCodeContent(wa.GetInteractiveMessage().GetNativeFlowMessage())
+			if index >= 0 || params["limited_time_offer"] != nil {
+				format = "wa:cta_copy:" + string(mode)
+			}
 		}
 	} else if fb != nil {
 		payload, err = proto.Marshal(fb)

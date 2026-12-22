@@ -1635,12 +1635,21 @@ type BusinessNativeFlowButton struct {
 	ParamsJSON string
 }
 
+// BusinessLimitedTimeOffer describes a native-flow offer card.
+type BusinessLimitedTimeOffer struct {
+	Text           string `json:"text"`
+	URL            string `json:"url"`
+	CopyCode       string `json:"copy_code,omitempty"`
+	ExpirationTime int64  `json:"expiration_time,omitempty"`
+}
+
 type BusinessNativeFlowButtonsMessageParams struct {
-	Title       string
-	Body        string
-	Footer      string
-	Buttons     []BusinessNativeFlowButton
-	ContextInfo *waE2E.ContextInfo
+	Title            string
+	Body             string
+	Footer           string
+	Buttons          []BusinessNativeFlowButton
+	LimitedTimeOffer *BusinessLimitedTimeOffer
+	ContextInfo      *waE2E.ContextInfo
 }
 
 // BusinessCarouselCard carries already uploaded image or video media and native controls.
@@ -1869,14 +1878,40 @@ func BuildBusinessListMessage(params BusinessListMessageParams) (*waE2E.Message,
 	}}, nil
 }
 
+func (offer *BusinessLimitedTimeOffer) messageParamsJSON() (*string, error) {
+	if offer == nil {
+		return nil, nil
+	}
+	if strings.TrimSpace(offer.Text) == "" || !bounded(offer.Text, 256) || !bounded(offer.CopyCode, 256) {
+		return nil, errors.New("invalid business limited-time offer text or copy code")
+	}
+	if offer.URL != "" {
+		parsed, err := url.ParseRequestURI(offer.URL)
+		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || !bounded(offer.URL, 2048) {
+			return nil, errors.New("business limited-time offer URL must be absolute HTTPS and at most 2048 bytes")
+		}
+	}
+	if offer.ExpirationTime < 0 {
+		return nil, errors.New("business limited-time offer expiration cannot be negative")
+	}
+	data, err := json.Marshal(map[string]*BusinessLimitedTimeOffer{"limited_time_offer": offer})
+	if err != nil {
+		return nil, err
+	}
+	return proto.String(string(data)), nil
+}
+
 // BuildBusinessNativeFlowButtonsMessage creates the native InteractiveMessage form.
-// Web supports up to ten quick replies or three CTA buttons, without mixing them.
+// An offer can stand alone or accompany up to ten quick replies or three CTA buttons.
 func BuildBusinessNativeFlowButtonsMessage(params BusinessNativeFlowButtonsMessageParams) (*waE2E.Message, error) {
 	if strings.TrimSpace(params.Body) == "" || !bounded(params.Body, 4096) || !bounded(params.Title, 256) || !bounded(params.Footer, 256) {
 		return nil, errors.New("invalid business native-flow text")
 	}
-	if len(params.Buttons) == 0 || len(params.Buttons) > 10 {
-		return nil, errors.New("business native-flow message must contain 1 to 10 buttons")
+	if len(params.Buttons) == 0 && params.LimitedTimeOffer == nil {
+		return nil, errors.New("business native-flow message requires buttons or a limited-time offer")
+	}
+	if len(params.Buttons) > 10 {
+		return nil, errors.New("business native-flow message exceeds 10 buttons")
 	}
 	buttons := make([]*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton, len(params.Buttons))
 	replies := 0
@@ -1905,11 +1940,15 @@ func BuildBusinessNativeFlowButtonsMessage(params BusinessNativeFlowButtonsMessa
 	if replies == 0 && len(buttons) > 3 {
 		return nil, errors.New("business native-flow message exceeds 3 CTA buttons")
 	}
+	messageParams, err := params.LimitedTimeOffer.messageParamsJSON()
+	if err != nil {
+		return nil, err
+	}
 	message := &waE2E.InteractiveMessage{
 		Body:        &waE2E.InteractiveMessage_Body{Text: proto.String(params.Body)},
 		ContextInfo: params.ContextInfo,
 		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-			Buttons: buttons, MessageVersion: proto.Int32(1),
+			Buttons: buttons, MessageVersion: proto.Int32(1), MessageParamsJSON: messageParams,
 		}},
 	}
 	if params.Title != "" {

@@ -1916,3 +1916,71 @@ func TestNativeButtonsWebConstraintsAndBusinessMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestBusinessLimitedTimeOffer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		offer BusinessLimitedTimeOffer
+		want  map[string]any
+	}{
+		{"text only", BusinessLimitedTimeOffer{Text: "Today"}, map[string]any{"text": "Today", "url": ""}},
+		{"copy", BusinessLimitedTimeOffer{Text: "Save", CopyCode: "SAVE"}, map[string]any{"text": "Save", "url": "", "copy_code": "SAVE"}},
+		{"full", BusinessLimitedTimeOffer{Text: "Save", URL: "https://example.com", CopyCode: "SAVE", ExpirationTime: 1700000000},
+			map[string]any{"text": "Save", "url": "https://example.com", "copy_code": "SAVE", "expiration_time": float64(1700000000)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := BuildBusinessNativeFlowButtonsMessage(BusinessNativeFlowButtonsMessageParams{Body: "Offer", LimitedTimeOffer: &tc.offer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			flow := msg.GetInteractiveMessage().GetNativeFlowMessage()
+			if flow.GetMessageVersion() != 1 || len(flow.GetButtons()) != 0 || getButtonTypeFromMessage(msg) != "native_flow" {
+				t.Fatalf("unexpected offer envelope: %v", msg)
+			}
+			var got map[string]any
+			if err := json.Unmarshal([]byte(flow.GetMessageParamsJSON()), &got); err != nil || !reflect.DeepEqual(got, map[string]any{"limited_time_offer": tc.want}) {
+				t.Fatalf("offer params = %s, error = %v", flow.GetMessageParamsJSON(), err)
+			}
+		})
+	}
+}
+
+func TestBusinessLimitedTimeOfferValidation(t *testing.T) {
+	const prefix = "https://example.com/"
+	maxURL := prefix + strings.Repeat("a", 2048-len(prefix))
+	for name, offer := range map[string]*BusinessLimitedTimeOffer{
+		"missing offer and buttons": nil,
+		"blank":                     {Text: " \t "},
+		"long text":                 {Text: strings.Repeat("a", 257)},
+		"long code":                 {Text: "Save", CopyCode: strings.Repeat("a", 257)},
+		"relative":                  {Text: "Save", URL: "/offer"},
+		"http":                      {Text: "Save", URL: "http://example.com"},
+		"missing host":              {Text: "Save", URL: "https:///offer"},
+		"long url":                  {Text: "Save", URL: maxURL + "a"},
+		"negative expiration":       {Text: "Save", ExpirationTime: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := BuildBusinessNativeFlowButtonsMessage(BusinessNativeFlowButtonsMessageParams{Body: "Offer", LimitedTimeOffer: offer}); err == nil {
+				t.Fatal("accepted invalid offer")
+			}
+		})
+	}
+	offer := &BusinessLimitedTimeOffer{Text: strings.Repeat("a", 256), CopyCode: strings.Repeat("b", 256), URL: maxURL}
+	cta := BusinessNativeFlowButton{Name: "cta_url", ParamsJSON: `{"url":"https://example.com"}`}
+	reply := BusinessNativeFlowButton{Name: "quick_reply", ParamsJSON: `{"id":"1"}`}
+	for _, tc := range []struct {
+		buttons []BusinessNativeFlowButton
+		valid   bool
+	}{
+		{slices.Repeat([]BusinessNativeFlowButton{cta}, 3), true},
+		{slices.Repeat([]BusinessNativeFlowButton{cta}, 4), false},
+		{slices.Repeat([]BusinessNativeFlowButton{reply}, 10), true},
+		{slices.Repeat([]BusinessNativeFlowButton{reply}, 11), false},
+		{[]BusinessNativeFlowButton{cta, reply}, false},
+	} {
+		msg, err := BuildBusinessNativeFlowButtonsMessage(BusinessNativeFlowButtonsMessageParams{Body: "Offer", LimitedTimeOffer: offer, Buttons: tc.buttons})
+		if (err == nil) != tc.valid || tc.valid && len(msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()) != len(tc.buttons) {
+			t.Fatalf("offer with %d buttons, valid=%v: %v", len(tc.buttons), tc.valid, err)
+		}
+	}
+}
