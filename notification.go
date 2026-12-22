@@ -467,6 +467,8 @@ type newsletterEvent struct {
 	// _on_metadata_update
 	// _on_state_change -> id, is_requestor, state
 	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
+	TextStatusUpdate              *mexTextStatusRecord                  `json:"xwa2_notify_text_status_on_update"`
+	TextStatusSideSub             *mexTextStatusSideSub                 `json:"xwa2_notify_text_status_on_update_side_sub"`
 }
 
 func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Node) {
@@ -503,6 +505,33 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		} else if wrapper.Data.NotifyAccountReachoutTimelock != nil {
 			wrapper.Data.NotifyAccountReachoutTimelock.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.NotifyAccountReachoutTimelock)
+		} else if wrapper.Data.TextStatusUpdate != nil {
+			if mnd.OpName != "" && mnd.OpName != "TextStatusUpdateNotification" {
+				cli.Log.Warnf("Ignoring text status update payload under unexpected op_name %q", mnd.OpName)
+				continue
+			}
+			parsed, err := parseTextStatusRecord(wrapper.Data.TextStatusUpdate)
+			if err != nil {
+				cli.Log.Warnf("Ignoring malformed text status update notification: %v", err)
+				continue
+			}
+			cli.dispatchEvent(&events.TextStatusUpdate{
+				Mex:        mnd,
+				TextStatus: parsed,
+			})
+		} else if wrapper.Data.TextStatusSideSub != nil {
+			if mnd.OpName != "" && mnd.OpName != "TextStatusUpdateNotificationSideSub" {
+				cli.Log.Warnf("Ignoring text status side-sub payload under unexpected op_name %q", mnd.OpName)
+				continue
+			}
+			if wrapper.Data.TextStatusSideSub.Hash == "" {
+				cli.Log.Warnf("Ignoring text status side-sub notification with empty hash")
+				continue
+			}
+			cli.dispatchEvent(&events.TextStatusSideSubUpdate{
+				Mex:  mnd,
+				Hash: wrapper.Data.TextStatusSideSub.Hash,
+			})
 		}
 	}
 }

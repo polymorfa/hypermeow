@@ -755,3 +755,18 @@ type NotifyAccountReachoutTimelock struct {
 	IsActive            bool                `json:"is_active,omitzero"`
 	TimeEnforcementEnds jsontime.UnixString `json:"time_enforcement_ends,omitzero"`
 }
+
+// TextStatusUpdate is emitted when a MEX TextStatusUpdateNotification
+// (xwa2_notify_text_status_on_update) arrives.
+type TextStatusUpdate struct {
+	Mex MexNotificationData
+	types.TextStatus
+}
+
+// TextStatusSideSubUpdate is emitted when a MEX TextStatusUpdateNotificationSideSub
+// (xwa2_notify_text_status_on_update_side_sub) arrives. The server only includes a
+// contact hash, signalling that the caller should re-fetch the contact's text status.
+type TextStatusSideSubUpdate struct {
+	Mex  MexNotificationData
+	Hash string
+}
