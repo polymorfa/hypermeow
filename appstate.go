@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -235,7 +237,11 @@ func (cli *Client) shouldEmitFullSyncMutation(index []string) bool {
 		return false
 	}
 	switch index[0] {
-	case appstate.IndexLabelEdit, appstate.IndexLabelAssociationChat, appstate.IndexLabelAssociationMessage:
+	case appstate.IndexLabelEdit,
+		appstate.IndexLabelAssociationChat,
+		appstate.IndexLabelAssociationMessage,
+		appstate.IndexLabelReordering,
+		appstate.IndexLabelSublist:
 		return true
 	default:
 		return false
@@ -306,7 +312,8 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 	}
 
 	isContactRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexContact
-	if mutation.Operation != waServerSync.SyncdMutation_SET && !isContactRemove {
+	isLabelSublistRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexLabelSublist
+	if mutation.Operation != waServerSync.SyncdMutation_SET && !isContactRemove && !isLabelSublistRemove {
 		return
 	}
 
@@ -613,6 +620,55 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Timestamp:    ts,
 			LabelID:      mutation.Index[1],
 			MessageID:    mutation.Index[3],
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexLabelReordering:
+		if len(mutation.Index) != 1 {
+			return
+		}
+		act := mutation.Action.GetLabelReorderingAction()
+		if act == nil || len(act.GetSortedLabelIDs()) == 0 {
+			return
+		}
+		eventToDispatch = &events.LabelReordering{
+			Timestamp:      ts,
+			SortedLabelIDs: slices.Clone(act.GetSortedLabelIDs()),
+			Action:         act,
+			FromFullSync:   fullSync,
+		}
+	case appstate.IndexLabelSublist:
+		if len(mutation.Index) != 3 {
+			return
+		}
+		predefinedID, err := strconv.ParseInt(mutation.Index[1], 10, 32)
+		if err != nil {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(mutation.Index[2])
+		if !ok {
+			return
+		}
+		if isLabelSublistRemove {
+			eventToDispatch = &events.LabelSublist{
+				JID:          chatJID,
+				PredefinedID: int32(predefinedID),
+				Removed:      true,
+				Timestamp:    ts,
+				FromFullSync: fullSync,
+			}
+			break
+		}
+		act := mutation.Action.GetLabelSublistAction()
+		if act == nil || act.SubListID == nil {
+			return
+		}
+		eventToDispatch = &events.LabelSublist{
+			JID:          chatJID,
+			PredefinedID: int32(predefinedID),
+			SubListID:    act.GetSubListID(),
+			Removed:      false,
+			Timestamp:    ts,
 			Action:       act,
 			FromFullSync: fullSync,
 		}

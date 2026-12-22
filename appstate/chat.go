@@ -8,12 +8,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/polymorfa/hypermeow/proto/waChatLockSettings"
+	"github.com/polymorfa/hypermeow/proto/waServerSync"
 	"github.com/polymorfa/hypermeow/proto/waSyncAction"
 	"github.com/polymorfa/hypermeow/proto/waUserPassword"
 	"github.com/polymorfa/hypermeow/types"
@@ -209,6 +212,65 @@ func BuildThreadPin(chat types.JID, threadID string, pinned bool) (PatchInfo, er
 					Pinned: proto.Bool(pinned),
 				},
 			},
+		}},
+	}, nil
+}
+
+// BuildLabelReordering builds a regular v3 mutation for setting the display order of labels.
+// Evidence: WAWebLabelReorderingSync, whatsapp-1057172481, lines 18-25, 31-37; WAWebListsActions, lines 342, 356-364.
+func BuildLabelReordering(sortedLabelIDs []int32) (PatchInfo, error) {
+	if len(sortedLabelIDs) == 0 {
+		return PatchInfo{}, fmt.Errorf("label reordering requires at least one label ID")
+	}
+	return PatchInfo{
+		Type: WAPatchRegular,
+		Mutations: []MutationInfo{{
+			Index:   []string{IndexLabelReordering},
+			Version: 3,
+			Value: &waSyncAction.SyncActionValue{
+				LabelReorderingAction: &waSyncAction.LabelReorderingAction{
+					SortedLabelIDs: slices.Clone(sortedLabelIDs),
+				},
+			},
+		}},
+	}, nil
+}
+
+// BuildLabelSublist builds a regular v1 SET mutation assigning a chat to a sublist under predefinedID.
+// Evidence: WAWebLabelSublistSync, whatsapp-1057172481, lines 23-30, 147-159; WAWebSyncdConst, lines 3, 12, 125.
+func BuildLabelSublist(predefinedID int32, target types.JID, subListID int32) (PatchInfo, error) {
+	if !isValidChatJID(target) {
+		return PatchInfo{}, fmt.Errorf("label sublist requires a valid chat JID")
+	}
+	return PatchInfo{
+		Type: WAPatchRegular,
+		Mutations: []MutationInfo{{
+			Index:     []string{IndexLabelSublist, strconv.FormatInt(int64(predefinedID), 10), target.String()},
+			Version:   1,
+			Operation: waServerSync.SyncdMutation_SET,
+			Value: &waSyncAction.SyncActionValue{
+				LabelSublistAction: &waSyncAction.LabelSublistAction{
+					SubListID: proto.Int32(subListID),
+				},
+			},
+		}},
+	}, nil
+}
+
+// BuildLabelSublistRemove builds a regular v1 REMOVE mutation removing a chat's sublist assignment under predefinedID.
+// Sending it fails with ErrMissingPreviousSetValueOperation if there is no assignment stored under the current app state key.
+// Evidence: WAWebLabelSublistSync, whatsapp-1057172481, lines 23-30, 164-176.
+func BuildLabelSublistRemove(predefinedID int32, target types.JID) (PatchInfo, error) {
+	if !isValidChatJID(target) {
+		return PatchInfo{}, fmt.Errorf("label sublist removal requires a valid chat JID")
+	}
+	return PatchInfo{
+		Type: WAPatchRegular,
+		Mutations: []MutationInfo{{
+			Index:     []string{IndexLabelSublist, strconv.FormatInt(int64(predefinedID), 10), target.String()},
+			Version:   1,
+			Operation: waServerSync.SyncdMutation_REMOVE,
+			Value:     &waSyncAction.SyncActionValue{},
 		}},
 	}, nil
 }

@@ -394,3 +394,105 @@ func TestThreadPinAppStateEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestLabelReorderingAndSublistAppStateEvents(t *testing.T) {
+	cli := &Client{EmitLabelEventsOnFullSync: true}
+	chat := types.NewJID("15551234567", types.DefaultUserServer)
+	ts := int64(1700000005000)
+
+	for _, idx := range []string{appstate.IndexLabelReordering, appstate.IndexLabelSublist} {
+		if !cli.shouldEmitFullSyncMutation([]string{idx}) {
+			t.Fatalf("EmitLabelEventsOnFullSync suppressed %q", idx)
+		}
+	}
+
+	got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegular, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexLabelReordering},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp:             proto.Int64(ts),
+			LabelReorderingAction: &waSyncAction.LabelReorderingAction{SortedLabelIDs: []int32{5, 2, 1}},
+		},
+	}, true)
+	reorderEvt, ok := got.(*events.LabelReordering)
+	if !ok {
+		t.Fatalf("event = %T, want *events.LabelReordering", got)
+	}
+	if len(reorderEvt.SortedLabelIDs) != 3 || reorderEvt.SortedLabelIDs[0] != 5 || reorderEvt.SortedLabelIDs[2] != 1 || !reorderEvt.FromFullSync || reorderEvt.Timestamp != time.UnixMilli(ts) {
+		t.Fatalf("reorder event = %#v", reorderEvt)
+	}
+
+	// Label sublist SET.
+	got = cli.dispatchAppState(context.Background(), appstate.WAPatchRegular, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexLabelSublist, "16", chat.String()},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp:          proto.Int64(ts),
+			LabelSublistAction: &waSyncAction.LabelSublistAction{SubListID: proto.Int32(3)},
+		},
+	}, false)
+	sublistEvt, ok := got.(*events.LabelSublist)
+	if !ok {
+		t.Fatalf("event = %T, want *events.LabelSublist", got)
+	}
+	if sublistEvt.JID != chat || sublistEvt.PredefinedID != 16 || sublistEvt.SubListID != 3 || sublistEvt.Removed || sublistEvt.Action == nil {
+		t.Fatalf("sublist set event = %#v", sublistEvt)
+	}
+
+	// Label sublist REMOVE.
+	got = cli.dispatchAppState(context.Background(), appstate.WAPatchRegular, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_REMOVE,
+		Index:     []string{appstate.IndexLabelSublist, "16", chat.String()},
+		Action:    &waSyncAction.SyncActionValue{Timestamp: proto.Int64(ts)},
+	}, false)
+	sublistEvt, ok = got.(*events.LabelSublist)
+	if !ok {
+		t.Fatalf("remove event = %T, want *events.LabelSublist", got)
+	}
+	if sublistEvt.JID != chat || sublistEvt.PredefinedID != 16 || !sublistEvt.Removed || sublistEvt.Action != nil || sublistEvt.SubListID != 0 {
+		t.Fatalf("sublist remove event = %#v", sublistEvt)
+	}
+
+	malformed := []appstate.Mutation{
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLabelReordering},
+			Action:    &waSyncAction.SyncActionValue{LabelReorderingAction: &waSyncAction.LabelReorderingAction{}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLabelReordering, "extra"},
+			Action:    &waSyncAction.SyncActionValue{LabelReorderingAction: &waSyncAction.LabelReorderingAction{SortedLabelIDs: []int32{1}}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_REMOVE,
+			Index:     []string{appstate.IndexLabelReordering},
+			Action:    &waSyncAction.SyncActionValue{LabelReorderingAction: &waSyncAction.LabelReorderingAction{SortedLabelIDs: []int32{1}}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLabelSublist, "not-a-number", chat.String()},
+			Action:    &waSyncAction.SyncActionValue{LabelSublistAction: &waSyncAction.LabelSublistAction{SubListID: proto.Int32(1)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLabelSublist, "16", "not-a-jid"},
+			Action:    &waSyncAction.SyncActionValue{LabelSublistAction: &waSyncAction.LabelSublistAction{SubListID: proto.Int32(1)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexLabelSublist, "16", chat.String()},
+			Action:    &waSyncAction.SyncActionValue{LabelSublistAction: &waSyncAction.LabelSublistAction{}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_REMOVE,
+			Index:     []string{appstate.IndexLabelSublist, "bad", chat.String()},
+			Action:    &waSyncAction.SyncActionValue{},
+		},
+	}
+	for i, m := range malformed {
+		if got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegular, m, false); got != nil {
+			t.Fatalf("malformed case %d emitted %#v", i, got)
+		}
+	}
+}

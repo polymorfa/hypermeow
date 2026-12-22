@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -365,5 +366,81 @@ func TestBuildThreadPin(t *testing.T) {
 	}
 	if _, err := BuildThreadPin(botChat, "   ", true); err == nil {
 		t.Fatal("whitespace thread ID accepted")
+	}
+}
+
+func TestBuildLabelReordering(t *testing.T) {
+	ids := []int32{3, 1, 2}
+	patch, err := BuildLabelReordering(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids[0] = 99
+	if patch.Type != WAPatchRegular || len(patch.Mutations) != 1 {
+		t.Fatalf("patch = %#v", patch)
+	}
+	decoded := roundTripPatches(t, patch)
+	m := decoded[0]
+	if m.Version != 3 || !reflect.DeepEqual(m.Index, []string{IndexLabelReordering}) {
+		t.Fatalf("decoded mutation = %#v", m)
+	}
+	if !reflect.DeepEqual(m.Action.GetLabelReorderingAction().GetSortedLabelIDs(), []int32{3, 1, 2}) {
+		t.Fatalf("sorted label IDs = %#v", m.Action.GetLabelReorderingAction().GetSortedLabelIDs())
+	}
+
+	if _, err := BuildLabelReordering(nil); err == nil {
+		t.Fatal("empty sorted label IDs accepted")
+	}
+}
+
+func TestBuildLabelSublistSetAndRemove(t *testing.T) {
+	chat := types.NewJID("15551234567", types.DefaultUserServer)
+	setPatch, err := BuildLabelSublist(16, chat, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removePatch, err := BuildLabelSublistRemove(16, chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setPatch.Type != WAPatchRegular || removePatch.Type != WAPatchRegular {
+		t.Fatalf("patch types = %q, %q", setPatch.Type, removePatch.Type)
+	}
+
+	// Roundtrip SET followed by REMOVE through EncodePatch and DecodePatches to verify LTHash and MACs.
+	decoded := roundTripPatches(t, setPatch, removePatch)
+	if len(decoded) != 2 {
+		t.Fatalf("decoded len = %d, want 2", len(decoded))
+	}
+	setMut, rmMut := decoded[0], decoded[1]
+	wantIndex := []string{IndexLabelSublist, "16", chat.String()}
+	if setMut.Operation != waServerSync.SyncdMutation_SET || setMut.Version != 1 || !reflect.DeepEqual(setMut.Index, wantIndex) {
+		t.Fatalf("set mutation = %#v", setMut)
+	}
+	if setMut.Action.GetLabelSublistAction().SubListID == nil || setMut.Action.GetLabelSublistAction().GetSubListID() != 2 {
+		t.Fatalf("set sublist action = %#v", setMut.Action.GetLabelSublistAction())
+	}
+	if rmMut.Operation != waServerSync.SyncdMutation_REMOVE || rmMut.Version != 1 || !reflect.DeepEqual(rmMut.Index, wantIndex) {
+		t.Fatalf("remove mutation = %#v", rmMut)
+	}
+
+	if _, err := BuildLabelSublist(16, types.EmptyJID, 2); err == nil {
+		t.Fatal("empty JID accepted on set")
+	}
+	if _, err := BuildLabelSublistRemove(16, types.EmptyJID); err == nil {
+		t.Fatal("empty JID accepted on remove")
+	}
+}
+
+func TestEncodePatchRefusesRemovalWithoutSet(t *testing.T) {
+	patch, err := BuildLabelSublistRemove(16, types.NewJID("15551234567", types.DefaultUserServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyID := []byte{1, 2, 3, 4}
+	mem := newMemoryAppStateStore(keyID, bytes.Repeat([]byte{0x42}, 32))
+	proc := NewProcessor(&store.Device{AppState: mem, AppStateKeys: mem}, waLog.Noop)
+	if _, err = proc.EncodePatch(t.Context(), keyID, HashState{}, patch); !errors.Is(err, ErrMissingPreviousSetValueOperation) {
+		t.Fatalf("err = %v, want ErrMissingPreviousSetValueOperation", err)
 	}
 }

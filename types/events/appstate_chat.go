@@ -60,3 +60,23 @@ type ThreadPin struct {
 	Action       *waSyncAction.ThreadPinAction
 	FromFullSync bool
 }
+
+// LabelReordering is emitted when the display order of labels changes from any device.
+type LabelReordering struct {
+	Timestamp      time.Time
+	SortedLabelIDs []int32
+	Action         *waSyncAction.LabelReorderingAction
+	FromFullSync   bool
+}
+
+// LabelSublist is emitted when a chat's label sublist assignment is set or removed from any device.
+// When Removed is true, Action is nil and SubListID is zero.
+type LabelSublist struct {
+	JID          types.JID
+	PredefinedID int32
+	SubListID    int32
+	Removed      bool
+	Timestamp    time.Time
+	Action       *waSyncAction.LabelSublistAction
+	FromFullSync bool
+}
