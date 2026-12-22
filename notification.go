@@ -459,13 +459,20 @@ type newsLetterEventWrapper struct {
 }
 
 type newsletterEvent struct {
-	Join       *events.NewsletterJoin       `json:"xwa2_notify_newsletter_on_join"`
-	Leave      *events.NewsletterLeave      `json:"xwa2_notify_newsletter_on_leave"`
-	MuteChange *events.NewsletterMuteChange `json:"xwa2_notify_newsletter_on_mute_change"`
-	Milestone  *events.NewsletterMilestone  `json:"xwa2_notify_newsletter_milestone"`
-	// _on_admin_metadata_update -> id, thread_metadata, messages
-	// _on_metadata_update
-	// _on_state_change -> id, is_requestor, state
+	Join                          *events.NewsletterJoin                `json:"xwa2_notify_newsletter_on_join"`
+	Leave                         *events.NewsletterLeave               `json:"xwa2_notify_newsletter_on_leave"`
+	MuteChange                    *events.NewsletterMuteChange          `json:"xwa2_notify_newsletter_on_mute_change"`
+	UserSettingChange             *events.NewsletterUserSettingChange   `json:"xwa2_notify_newsletter_on_user_setting_change"`
+	StateChange                   *events.NewsletterStateChange         `json:"xwa2_notify_newsletter_on_state_change"`
+	MetadataUpdate                *events.NewsletterMetadataUpdate      `json:"xwa2_notify_newsletter_on_metadata_update"`
+	AdminMetadataUpdate           *events.NewsletterAdminMetadataUpdate `json:"xwa2_notify_newsletter_on_admin_metadata_update"`
+	OwnerMetadataUpdate           *events.NewsletterOwnerMetadataUpdate `json:"xwa2_notify_newsletter_owner_on_metadata_update"`
+	AdminPromote                  *events.NewsletterAdminPromote        `json:"xwa2_notify_newsletter_admin_promote"`
+	AdminDemote                   *events.NewsletterAdminDemote         `json:"xwa2_notify_newsletter_admin_demote"`
+	AdminInviteRevoke             *events.NewsletterAdminInviteRevoke   `json:"xwa2_notify_newsletter_admin_invite_revoke"`
+	AdminProfileReplace           *events.NewsletterAdminProfileReplace `json:"xwa2_notify_newsletter_on_admin_profile_replace"`
+	BlockUser                     *events.NewsletterBlockUser           `json:"xwa2_notify_newsletter_block_user"`
+	Milestone                     *events.NewsletterMilestone           `json:"xwa2_notify_newsletter_milestone"`
 	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
 }
 
@@ -488,19 +495,100 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 			cli.Log.Errorf("Failed to unmarshal JSON in mex event: %v", err)
 			continue
 		}
-		if wrapper.Data.Join != nil {
+		switch {
+		case wrapper.Data.Join != nil:
 			wrapper.Data.Join.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Join)
-		} else if wrapper.Data.Leave != nil {
+		case wrapper.Data.Leave != nil:
 			wrapper.Data.Leave.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Leave)
-		} else if wrapper.Data.MuteChange != nil {
+		case wrapper.Data.MuteChange != nil:
 			wrapper.Data.MuteChange.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.MuteChange)
-		} else if wrapper.Data.Milestone != nil {
+		case wrapper.Data.UserSettingChange != nil:
+			evt := wrapper.Data.UserSettingChange
+			if evt.ID.IsEmpty() || evt.Setting.Type == "" || evt.Setting.Value == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter user setting notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.StateChange != nil:
+			evt := wrapper.Data.StateChange
+			if evt.ID.IsEmpty() || evt.State.Type == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter state change notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.MetadataUpdate != nil:
+			evt := wrapper.Data.MetadataUpdate
+			if evt.ID.IsEmpty() {
+				cli.Log.Warnf("Ignoring newsletter metadata update notification without id")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminMetadataUpdate != nil:
+			evt := wrapper.Data.AdminMetadataUpdate
+			if evt.ID.IsEmpty() {
+				cli.Log.Warnf("Ignoring newsletter admin metadata update notification without id")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.OwnerMetadataUpdate != nil:
+			evt := wrapper.Data.OwnerMetadataUpdate
+			if evt.ID.IsEmpty() || evt.ThreadMeta == nil {
+				cli.Log.Warnf("Ignoring incomplete newsletter owner metadata update notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminPromote != nil:
+			evt := wrapper.Data.AdminPromote
+			if evt.ID.IsEmpty() || evt.User.ID.IsEmpty() || evt.UserNewRole == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin promote notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminDemote != nil:
+			evt := wrapper.Data.AdminDemote
+			if evt.ID.IsEmpty() || evt.User.ID.IsEmpty() || evt.UserNewRole == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin demote notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminInviteRevoke != nil:
+			evt := wrapper.Data.AdminInviteRevoke
+			if evt.ID.IsEmpty() || evt.Actor.ID.IsEmpty() || evt.User.ID.IsEmpty() {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin invite revoke notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.AdminProfileReplace != nil:
+			evt := wrapper.Data.AdminProfileReplace
+			if evt.ID.IsEmpty() || evt.AdminProfile == nil || evt.AdminProfile.ID == "" || evt.AdminProfile.Name == "" {
+				cli.Log.Warnf("Ignoring incomplete newsletter admin profile replace notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.BlockUser != nil:
+			evt := wrapper.Data.BlockUser
+			if evt.ID.IsEmpty() || evt.ServerID <= 0 || evt.ResponseServerID <= 0 {
+				cli.Log.Warnf("Ignoring incomplete newsletter block user notification")
+				continue
+			}
+			evt.Mex = mnd
+			cli.dispatchEvent(evt)
+		case wrapper.Data.Milestone != nil:
 			wrapper.Data.Milestone.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Milestone)
-		} else if wrapper.Data.NotifyAccountReachoutTimelock != nil {
+		case wrapper.Data.NotifyAccountReachoutTimelock != nil:
 			wrapper.Data.NotifyAccountReachoutTimelock.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.NotifyAccountReachoutTimelock)
 		}

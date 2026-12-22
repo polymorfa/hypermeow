@@ -11,9 +11,9 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
-- Add `Client.GetNewsletterFollowers`, `Client.PinNewsletterMessages`, `Client.UnpinNewsletterMessages`, and `Client.GetNewsletterInsights` using generated MEX bindings.
-- Add newsletter admin, invite, ownership, and moderation MEX methods: `Client.GetNewsletterAdminInfo`, `Client.GetNewsletterAdminCapabilities`, `Client.GetNewsletterPendingAdminInvites`, `Client.GetNewsletterAdminProfiles`, `Client.UpdateNewsletterAdminProfile`, `Client.SetNewsletterAdminProfilesEnabled`, `Client.DemoteNewsletterAdmin`, `Client.CreateNewsletterAdminInvite`, `Client.AcceptNewsletterAdminInvite`, `Client.RevokeNewsletterAdminInvite`, `Client.ChangeNewsletterOwner`, and `Client.BlockNewsletterUser`.
-- Add `Client.UpdateNewsletter` and `Client.UpdateNewsletterUserSetting` using generated MEX bindings, and decode `NewsletterViewerMetadata.Settings`, `NewsletterThreadMetadata.PinnedMessages`, and uppercase `NewsletterReactionsMode` values while keeping `NewsletterViewerMetadata.Mute` populated from `MUTE_ADMIN_ACTIVITY`.
+- Add newsletter tools: `UpdateNewsletter`, admin invites, profiles and ownership, followers, pinned messages, insights and blocking users.
+- Add events for newsletter admin, state, metadata and setting changes.
+- Create, follow, unfollow and mute newsletters with the current WhatsApp Web queries.
 
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.
 - Add `Client.UploadStream` and `Client.UploadEncryptedStream`, which upload media from an `UploadSource` without holding the file in memory. `UploadStream` reads the source twice, to hash and then to upload, and refuses a source that changed in between. Documents whose encrypted length is above 50 MiB go up in WhatsApp Web's chunked form: one request per byte range, then a finalize request with `final_hash`. Only the current chunk is held in memory. Other media go up in one streamed request. On js/wasm, Go's Fetch transport reads each request body into memory before sending it, so there a single request holds the whole encrypted file and only the chunked form bounds memory. Each request has a timeout and a stall watchdog. Failed requests are retried as WhatsApp Web retries them, including its move to the fallback upload host. `FormatUploadURL` and `NewUploadMediaID` build upload URLs and media IDs as WhatsApp Web does. `MediaConnHost` now carries the host's fallback marker, fallback hostname and accepted upload types.
@@ -29,8 +29,6 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 - Add `UndecryptableMessage.IsHostedUnavailable` for `<unavailable hosted="true"/>`.
 
 ### Fixed
-
-- Update newsletter follow, unfollow, create, update, and mute MEX operations to the current WhatsApp Web query IDs and schemas (`CreateNewsletter` now sends `input`, and `NewsletterToggleMute` routes through `UpdateNewsletterUserSetting` with `MUTE_ADMIN_ACTIVITY`).
 
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
