@@ -11,7 +11,12 @@ func TestCatalogBindingsMatchPinnedSpec(t *testing.T) {
 		t.Fatalf("source revision = %q", SourceRevision)
 	}
 	tests := map[OperationName]string{
+		CreateNewsletter:             "25149874324715067",
 		DeleteNewsletter:             "30062808666639665",
+		JoinNewsletter:               "24404358912487870",
+		LeaveNewsletter:              "9767147403369991",
+		UpdateNewsletter:             "24250201037901610",
+		UpdateNewsletterUserSetting:  "31938993655691868",
 		QueryCatalog:                 "30445081048424116",
 		QueryCatalogProduct:          "9660926520672123",
 		QueryProductCollections:      "9430970660362540",

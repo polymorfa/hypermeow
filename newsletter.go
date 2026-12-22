@@ -8,11 +8,14 @@ package whatsmeow
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/mex"
 	"github.com/polymorfa/hypermeow/proto/waWa6"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
@@ -112,12 +115,12 @@ const (
 	queryNewslettersDirectory      = "6190824427689257" // variables -> input -> {view: "RECOMMENDED", limit: 50, start_cursor: base64, filters: {country_codes: [string]}}
 	querySubscribedNewsletters     = "6388546374527196" // variables -> empty, output: xwa2_newsletter_subscribed
 	queryNewsletterSubscribers     = "9800646650009898" // variables -> input -> {newsletter_id, count}, output: xwa2_newsletter_subscribers -> subscribers -> edges
-	mutationMuteNewsletter         = "6274038279359549" // variables -> {newsletter_id, updates->{description, settings}}, output: xwa2_newsletter_update -> NewsletterMetadata without viewer meta
+	mutationMuteNewsletter         = "6274038279359549" // only used with the desktop IDs; WhatsApp Web uses UpdateNewsletterUserSetting
 	mutationUnmuteNewsletter       = "6068417879924485"
-	mutationUpdateNewsletter       = "7150902998257522"
-	mutationCreateNewsletter       = "6234210096708695"
-	mutationUnfollowNewsletter     = "6392786840836363"
-	mutationFollowNewsletter       = "9926858900719341"
+	mutationUpdateNewsletter       = "24250201037901610"
+	mutationCreateNewsletter       = "25149874324715067"
+	mutationUnfollowNewsletter     = "9767147403369991"
+	mutationFollowNewsletter       = "24404358912487870"
 	mutationDeleteNewsletter       = "30062808666639665"
 
 	// desktop & mobile
@@ -159,11 +162,20 @@ func convertQueryID(cli *Client, queryID string) string {
 		case mutationDeleteNewsletter:
 			return ""
 		default:
+			if isWebOnlyNewsletterMexID(queryID) {
+				return ""
+			}
 			return queryID
 		}
 	} else {
 		return queryID
 	}
+}
+
+// usesDesktopMexIDs reports whether convertQueryID picks the desktop queries, which
+// have other variables and responses than the ones of WhatsApp Web.
+func usesDesktopMexIDs(cli *Client) bool {
+	return convertQueryID(cli, mutationFollowNewsletter) != mutationFollowNewsletter
 }
 
 func (cli *Client) sendMexIQ(ctx context.Context, queryID string, variables any) (json.RawMessage, error) {
@@ -287,8 +299,15 @@ type respCreateNewsletter struct {
 
 // CreateNewsletter creates a new WhatsApp channel.
 func (cli *Client) CreateNewsletter(ctx context.Context, params CreateNewsletterParams) (*types.NewsletterMetadata, error) {
-	resp, err := cli.sendMexIQ(ctx, mutationCreateNewsletter, map[string]any{
-		"newsletter_input": &params,
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	inputName := "input"
+	if usesDesktopMexIDs(cli) {
+		inputName = "newsletter_input"
+	}
+	resp, err := sendNewsletterMexOp(cli, ctx, mex.CreateNewsletter, map[string]any{
+		inputName: &params,
 	})
 	if err != nil {
 		return nil, err
@@ -297,6 +316,119 @@ func (cli *Client) CreateNewsletter(ctx context.Context, params CreateNewsletter
 	err = json.Unmarshal(resp, &respData)
 	if err != nil {
 		return nil, err
+	}
+	if respData.Newsletter == nil {
+		return nil, fmt.Errorf("create newsletter response is missing xwa2_newsletter_create")
+	}
+	return respData.Newsletter, nil
+}
+
+// UpdateNewsletterParams specifies the fields to update on a WhatsApp channel.
+// Nil pointer fields are left unchanged. To clear a description, pass a pointer to an empty string.
+// To remove the channel picture, set RemovePicture to true and leave Picture empty.
+type UpdateNewsletterParams struct {
+	Name          *string
+	Description   *string
+	Picture       []byte
+	RemovePicture bool
+	ReactionCodes *types.NewsletterReactionsMode
+}
+
+type updateNewsletterReactionCodesInput struct {
+	Value string `json:"value"`
+}
+
+type updateNewsletterSettingsInput struct {
+	ReactionCodes *updateNewsletterReactionCodesInput `json:"reaction_codes,omitempty"`
+}
+
+type updateNewsletterUpdatesInput struct {
+	Name        *string                        `json:"name,omitempty"`
+	Description *string                        `json:"description,omitempty"`
+	Picture     *string                        `json:"picture,omitempty"`
+	Settings    *updateNewsletterSettingsInput `json:"settings"`
+}
+
+type updateNewsletterVariables struct {
+	NewsletterID string                       `json:"newsletter_id"`
+	Updates      updateNewsletterUpdatesInput `json:"updates"`
+}
+
+func mapNewsletterReactionCodesInput(mode types.NewsletterReactionsMode) (string, error) {
+	switch types.NewsletterReactionsMode(strings.ToLower(string(mode))) {
+	case types.NewsletterReactionsModeAll:
+		return "ALL", nil
+	case types.NewsletterReactionsModeBasic:
+		return "BASIC", nil
+	case types.NewsletterReactionsModeNone:
+		return "NONE", nil
+	case types.NewsletterReactionsModeBlocklist:
+		return "BLOCKLIST", nil
+	default:
+		return "", fmt.Errorf("invalid newsletter reaction codes mode %q", mode)
+	}
+}
+
+func buildUpdateNewsletterVariables(jid types.JID, params UpdateNewsletterParams) (updateNewsletterVariables, error) {
+	if err := validateNewsletterJID(jid); err != nil {
+		return updateNewsletterVariables{}, err
+	}
+	if params.RemovePicture && len(params.Picture) > 0 {
+		return updateNewsletterVariables{}, fmt.Errorf("cannot both set and remove newsletter picture")
+	}
+	updates := updateNewsletterUpdatesInput{
+		Name:        params.Name,
+		Description: params.Description,
+	}
+	hasUpdate := params.Name != nil || params.Description != nil
+	if params.RemovePicture {
+		empty := ""
+		updates.Picture = &empty
+		hasUpdate = true
+	} else if len(params.Picture) > 0 {
+		encoded := base64.StdEncoding.EncodeToString(params.Picture)
+		updates.Picture = &encoded
+		hasUpdate = true
+	}
+	if params.ReactionCodes != nil {
+		value, err := mapNewsletterReactionCodesInput(*params.ReactionCodes)
+		if err != nil {
+			return updateNewsletterVariables{}, err
+		}
+		updates.Settings = &updateNewsletterSettingsInput{
+			ReactionCodes: &updateNewsletterReactionCodesInput{Value: value},
+		}
+		hasUpdate = true
+	}
+	if !hasUpdate {
+		return updateNewsletterVariables{}, fmt.Errorf("at least one newsletter update field is required")
+	}
+	return updateNewsletterVariables{
+		NewsletterID: jid.String(),
+		Updates:      updates,
+	}, nil
+}
+
+type respUpdateNewsletter struct {
+	Newsletter *types.NewsletterMetadata `json:"xwa2_newsletter_update"`
+}
+
+// UpdateNewsletter updates a WhatsApp channel's name, description, picture, or reaction codes setting.
+func (cli *Client) UpdateNewsletter(ctx context.Context, jid types.JID, params UpdateNewsletterParams) (*types.NewsletterMetadata, error) {
+	variables, err := buildUpdateNewsletterVariables(jid, params)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := sendNewsletterMexOp(cli, ctx, mex.UpdateNewsletter, variables)
+	if err != nil {
+		return nil, err
+	}
+	var respData respUpdateNewsletter
+	if err = json.Unmarshal(resp, &respData); err != nil {
+		return nil, fmt.Errorf("decode newsletter update response: %w", err)
+	}
+	if respData.Newsletter == nil {
+		return nil, fmt.Errorf("newsletter update response is missing xwa2_newsletter_update")
 	}
 	return respData.Newsletter, nil
 }
@@ -322,32 +454,171 @@ func (cli *Client) AcceptTOSNotice(ctx context.Context, noticeID, stage string) 
 	return err
 }
 
+type newsletterMutationStateResponse struct {
+	ID    string `json:"id"`
+	State *struct {
+		Type types.NewsletterState `json:"type"`
+	} `json:"state"`
+}
+
+func validateNewsletterMutationState(resp *newsletterMutationStateResponse, discriminator string, requested types.JID) error {
+	if resp == nil {
+		return fmt.Errorf("newsletter response is missing %s", discriminator)
+	}
+	if resp.ID != "" && resp.ID != requested.String() {
+		return fmt.Errorf("newsletter response ID %q does not match %q", resp.ID, requested)
+	}
+	if resp.State != nil {
+		switch resp.State.Type {
+		case types.NewsletterStateDeleted, types.NewsletterStateNonExisting:
+			return fmt.Errorf("newsletter %s is %s", requested, resp.State.Type)
+		case types.NewsletterStateSuspended:
+			return fmt.Errorf("newsletter %s is suspended", requested)
+		}
+	}
+	return nil
+}
+
+type updateNewsletterUserSettingInput struct {
+	NewsletterID string                           `json:"newsletter_id"`
+	Type         types.NewsletterUserSettingType  `json:"type"`
+	Value        types.NewsletterUserSettingValue `json:"value"`
+}
+
+type updateNewsletterUserSettingVariables struct {
+	Input updateNewsletterUserSettingInput `json:"input"`
+}
+
+func buildUpdateNewsletterUserSettingVariables(jid types.JID, setting types.NewsletterUserSetting) (updateNewsletterUserSettingVariables, error) {
+	if err := validateNewsletterJID(jid); err != nil {
+		return updateNewsletterUserSettingVariables{}, err
+	}
+	switch setting.Type {
+	case types.NewsletterUserSettingMuteAdminActivity, types.NewsletterUserSettingMuteFollowerActivity:
+	default:
+		return updateNewsletterUserSettingVariables{}, fmt.Errorf("invalid newsletter user setting type %q", setting.Type)
+	}
+	switch setting.Value {
+	case types.NewsletterUserSettingOn, types.NewsletterUserSettingOff:
+	default:
+		return updateNewsletterUserSettingVariables{}, fmt.Errorf("invalid newsletter user setting value %q", setting.Value)
+	}
+	return updateNewsletterUserSettingVariables{
+		Input: updateNewsletterUserSettingInput{
+			NewsletterID: jid.String(),
+			Type:         setting.Type,
+			Value:        setting.Value,
+		},
+	}, nil
+}
+
+// UpdateNewsletterUserSetting updates a per-user notification setting on a WhatsApp channel.
+func (cli *Client) UpdateNewsletterUserSetting(ctx context.Context, jid types.JID, setting types.NewsletterUserSetting) error {
+	variables, err := buildUpdateNewsletterUserSettingVariables(jid, setting)
+	if err != nil {
+		return err
+	}
+	data, err := sendNewsletterMexOp(cli, ctx, mex.UpdateNewsletterUserSetting, variables)
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Result *newsletterMutationStateResponse `json:"xwa2_newsletter_update_user_setting"`
+	}
+	if err = json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("decode newsletter user setting response: %w", err)
+	}
+	return validateNewsletterMutationState(resp.Result, "xwa2_newsletter_update_user_setting", jid)
+}
+
 // NewsletterToggleMute changes the mute status of a newsletter.
 func (cli *Client) NewsletterToggleMute(ctx context.Context, jid types.JID, mute bool) error {
-	query := mutationUnmuteNewsletter
-	if mute {
-		query = mutationMuteNewsletter
+	if cli == nil {
+		return ErrClientIsNil
 	}
-	_, err := cli.sendMexIQ(ctx, query, map[string]any{
-		"newsletter_id": jid.String(),
+	if usesDesktopMexIDs(cli) {
+		query := mutationUnmuteNewsletter
+		if mute {
+			query = mutationMuteNewsletter
+		}
+		_, err := cli.sendMexIQ(ctx, query, map[string]any{
+			"newsletter_id": jid.String(),
+		})
+		return err
+	}
+	val := types.NewsletterUserSettingOff
+	if mute {
+		val = types.NewsletterUserSettingOn
+	}
+	return cli.UpdateNewsletterUserSetting(ctx, jid, types.NewsletterUserSetting{
+		Type:  types.NewsletterUserSettingMuteAdminActivity,
+		Value: val,
 	})
-	return err
 }
 
 // FollowNewsletter makes the user follow (join) a WhatsApp channel.
 func (cli *Client) FollowNewsletter(ctx context.Context, jid types.JID) error {
-	_, err := cli.sendMexIQ(ctx, mutationFollowNewsletter, map[string]any{
+	if err := validateNewsletterJID(jid); err != nil {
+		return err
+	}
+	data, err := sendNewsletterMexOp(cli, ctx, mex.JoinNewsletter, map[string]any{
 		"newsletter_id": jid.String(),
 	})
-	return err
+	if err != nil || usesDesktopMexIDs(cli) {
+		return err
+	}
+	var resp struct {
+		Result *newsletterMutationStateResponse `json:"xwa2_newsletter_join_v2"`
+	}
+	if err = json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("decode newsletter join response: %w", err)
+	}
+	return validateNewsletterMutationState(resp.Result, "xwa2_newsletter_join_v2", jid)
 }
 
 // UnfollowNewsletter makes the user unfollow (leave) a WhatsApp channel.
 func (cli *Client) UnfollowNewsletter(ctx context.Context, jid types.JID) error {
-	_, err := cli.sendMexIQ(ctx, mutationUnfollowNewsletter, map[string]any{
+	if err := validateNewsletterJID(jid); err != nil {
+		return err
+	}
+	data, err := sendNewsletterMexOp(cli, ctx, mex.LeaveNewsletter, map[string]any{
 		"newsletter_id": jid.String(),
 	})
-	return err
+	if err != nil || usesDesktopMexIDs(cli) {
+		return err
+	}
+	var resp struct {
+		Result *newsletterMutationStateResponse `json:"xwa2_newsletter_leave_v2"`
+	}
+	if err = json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("decode newsletter leave response: %w", err)
+	}
+	return validateNewsletterMutationState(resp.Result, "xwa2_newsletter_leave_v2", jid)
+}
+
+var webOnlyNewsletterMexOps = []mex.OperationName{
+	mex.DeleteNewsletter,
+	mex.UpdateNewsletterUserSetting,
+}
+
+func isWebOnlyNewsletterMexID(queryID string) bool {
+	for _, op := range webOnlyNewsletterMexOps {
+		if binding, ok := mex.Lookup(op); ok && binding.DocumentID == queryID {
+			return true
+		}
+	}
+	return false
+}
+
+func sendNewsletterMexOp(cli *Client, ctx context.Context, op mex.OperationName, variables any) (json.RawMessage, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	binding, ok := mex.Lookup(op)
+	if !ok {
+		return nil, fmt.Errorf("missing %s MEX binding", op)
+	}
+	return cli.sendMexIQ(ctx, binding.DocumentID, variables)
 }
 
 type GetNewsletterMessagesParams struct {
