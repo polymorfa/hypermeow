@@ -974,6 +974,8 @@ func (cli *Client) sendDM(
 
 func getTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		return getTypeFromMessage(msg.DeviceSentMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -1006,6 +1008,8 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 
 func getMediaTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.GetDeviceSentMessage().GetMessage() != nil:
+		return getMediaTypeFromMessage(msg.DeviceSentMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getMediaTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -1238,8 +1242,53 @@ func (cli *Client) preparePeerMessageNode(
 	}, nil
 }
 
+// isViewOnceMedia reports whether msg carries view-once media (image, video,
+// PTV or audio) rather than a non-media message inside a view-once wrapper,
+// matching WAWebSendMsgMetaNode (mediaData.isViewOnce).
+func isViewOnceMedia(msg *waE2E.Message) bool {
+	for range 4 {
+		if msg == nil {
+			return false
+		}
+		switch {
+		case msg.GetDeviceSentMessage().GetMessage() != nil:
+			msg = msg.DeviceSentMessage.Message
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			msg = msg.EphemeralMessage.Message
+		default:
+			goto unwrapped
+		}
+	}
+unwrapped:
+	if msg == nil {
+		return false
+	}
+	var wrapped *waE2E.Message
+	switch {
+	case msg.GetViewOnceMessage().GetMessage() != nil:
+		wrapped = msg.ViewOnceMessage.Message
+	case msg.GetViewOnceMessageV2().GetMessage() != nil:
+		wrapped = msg.ViewOnceMessageV2.Message
+	case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+		wrapped = msg.ViewOnceMessageV2Extension.Message
+	}
+	if wrapped != nil {
+		if wrapped.GetEphemeralMessage().GetMessage() != nil {
+			wrapped = wrapped.EphemeralMessage.Message
+		}
+		return wrapped.ImageMessage != nil ||
+			wrapped.VideoMessage != nil ||
+			wrapped.PtvMessage != nil ||
+			wrapped.AudioMessage != nil
+	}
+	return msg.GetImageMessage().GetViewOnce() ||
+		msg.GetVideoMessage().GetViewOnce() ||
+		msg.GetPtvMessage().GetViewOnce() ||
+		msg.GetAudioMessage().GetViewOnce()
+}
+
 // getMessageContent retains the supplied encrypted node and appends optional
-// device, poll, caller-supplied and business-format metadata for the relay.
+// device, poll, view-once, caller-supplied and business-format metadata for the relay.
 func (cli *Client) getMessageContent(
 	baseNode waBinary.Node,
 	message *waE2E.Message,
@@ -1251,24 +1300,44 @@ func (cli *Client) getMessageContent(
 	if includeIdentity {
 		content = append(content, cli.makeDeviceIdentityNode())
 	}
+	var metaAttrs waBinary.Attrs
+	var metaContent any
+	hasMeta := false
+	if extraParams.metaNode != nil {
+		hasMeta = true
+		metaContent = extraParams.metaNode.Content
+		if len(extraParams.metaNode.Attrs) > 0 {
+			metaAttrs = maps.Clone(extraParams.metaNode.Attrs)
+		}
+	}
 	if msgAttrs["type"] == "poll" {
+		hasMeta = true
+		if metaAttrs == nil {
+			metaAttrs = waBinary.Attrs{}
+		}
 		pollType := "creation"
 		if message.PollUpdateMessage != nil {
 			pollType = "vote"
 		}
-		content = append(content, waBinary.Node{
-			Tag: "meta",
-			Attrs: waBinary.Attrs{
-				"polltype": pollType,
-			},
-		})
+		metaAttrs["polltype"] = pollType
+	}
+	if isViewOnceMedia(message) {
+		hasMeta = true
+		if metaAttrs == nil {
+			metaAttrs = waBinary.Attrs{}
+		}
+		metaAttrs["view_once"] = "true"
 	}
 
 	if extraParams.botNode != nil {
 		content = append(content, *extraParams.botNode)
 	}
-	if extraParams.metaNode != nil {
-		content = append(content, *extraParams.metaNode)
+	if hasMeta {
+		content = append(content, waBinary.Node{
+			Tag:     "meta",
+			Attrs:   metaAttrs,
+			Content: metaContent,
+		})
 	}
 	if extraParams.additionalNodes != nil {
 		content = append(content, *extraParams.additionalNodes...)
