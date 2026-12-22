@@ -1190,6 +1190,156 @@ func (cli *Client) parseBatchGroupInfoResponse(ctx context.Context, resp *waBina
 	return results, nil
 }
 
+// GetGroupProfilePicturesParams contains optional query-level parameters for GetGroupProfilePictures.
+type GetGroupProfilePicturesParams struct {
+	// To is the community group JID to send the query to. If empty, the query is sent to g.us.
+	To types.JID
+	// SubGroupHintJID sets the optional linked_groups_membership_hint attribute on <pictures>.
+	SubGroupHintJID types.JID
+	// Size sets the optional size attribute on <pictures> when greater than zero.
+	Size int
+}
+
+// GetGroupProfilePictures queries profile pictures for one or more community parent groups or subgroups.
+func (cli *Client) GetGroupProfilePictures(ctx context.Context, targets []types.GroupProfilePictureTarget, params *GetGroupProfilePicturesParams) ([]types.GroupProfilePictureResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	if len(targets) == 0 || len(targets) > 1000 {
+		return nil, fmt.Errorf("group profile pictures query requires between 1 and 1000 targets, got %d", len(targets))
+	}
+	to := types.GroupServerJID
+	picturesAttrs := waBinary.Attrs{}
+	if params != nil {
+		if !params.To.IsEmpty() {
+			var err error
+			to, err = validateGroupJID(params.To)
+			if err != nil {
+				return nil, fmt.Errorf("invalid target community JID: %w", err)
+			}
+		}
+		if !params.SubGroupHintJID.IsEmpty() {
+			hint, err := validateGroupJID(params.SubGroupHintJID)
+			if err != nil {
+				return nil, fmt.Errorf("invalid subgroup hint JID: %w", err)
+			}
+			picturesAttrs["linked_groups_membership_hint"] = hint
+		}
+		if params.Size < 0 {
+			return nil, fmt.Errorf("group profile pictures size must not be negative, got %d", params.Size)
+		}
+		if params.Size > 0 {
+			picturesAttrs["size"] = params.Size
+		}
+	}
+	pictureNodes := make([]waBinary.Node, len(targets))
+	for i, target := range targets {
+		jid, err := validateGroupJID(target.JID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid group JID at index %d: %w", i, err)
+		}
+		queryKind := target.Query
+		if queryKind == "" {
+			queryKind = "url"
+		}
+		if queryKind != "url" && queryKind != "blob" {
+			return nil, fmt.Errorf("invalid picture query %q at index %d, must be 'url' or 'blob'", target.Query, i)
+		}
+		picType := "image"
+		if target.Preview {
+			picType = "preview"
+		}
+		attrs := waBinary.Attrs{
+			"type":  picType,
+			"query": queryKind,
+		}
+		if target.IsParentGroup {
+			attrs["parent_group_jid"] = jid
+		} else {
+			attrs["sub_group_jid"] = jid
+		}
+		if target.ExistingID != "" {
+			attrs["id"] = target.ExistingID
+		}
+		pictureNodes[i] = waBinary.Node{
+			Tag:   "picture",
+			Attrs: attrs,
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqGet, to, waBinary.Node{
+		Tag:     "pictures",
+		Attrs:   picturesAttrs,
+		Content: pictureNodes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseGroupProfilePicturesResponse(resp)
+}
+
+func parseGroupProfilePicturesResponse(resp *waBinary.Node) ([]types.GroupProfilePictureResult, error) {
+	picsNode, ok := resp.GetOptionalChildByTag("pictures")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "pictures", In: "response to group profile pictures query"}
+	}
+	children := picsNode.GetChildrenByTag("picture")
+	if len(children) == 0 {
+		return nil, &ElementMissingError{Tag: "picture", In: "response to group profile pictures query"}
+	}
+	results := make([]types.GroupProfilePictureResult, len(children))
+	for i := range children {
+		child := &children[i]
+		ag := child.AttrGetter()
+		parentJID := ag.OptionalJIDOrEmpty("parent_group_jid")
+		subJID := ag.OptionalJIDOrEmpty("sub_group_jid")
+		var res types.GroupProfilePictureResult
+		switch {
+		case !parentJID.IsEmpty() && subJID.IsEmpty():
+			res.JID = parentJID
+			res.IsParentGroup = true
+		case parentJID.IsEmpty() && !subJID.IsEmpty():
+			res.JID = subJID
+			res.IsParentGroup = false
+		default:
+			return nil, fmt.Errorf("picture element must contain exactly one of parent_group_jid or sub_group_jid")
+		}
+		if res.JID.Server != types.GroupServer {
+			return nil, fmt.Errorf("picture element jid %s is not a group JID", res.JID)
+		}
+		if _, hasStatus := child.Attrs["status"]; hasStatus {
+			res.Status = ag.Int("status")
+			if !ag.OK() {
+				return nil, fmt.Errorf("malformed status on picture %s: %w", res.JID, ag.Error())
+			}
+			results[i] = res
+			continue
+		}
+		picID := ag.String("id")
+		picType := ag.String("type")
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed picture %s: %w", res.JID, ag.Error())
+		}
+		if picType != "image" && picType != "preview" {
+			return nil, fmt.Errorf("unexpected picture type %q for %s", picType, res.JID)
+		}
+		info := &types.ProfilePictureInfo{
+			ID:         picID,
+			Type:       picType,
+			URL:        ag.OptionalString("url"),
+			DirectPath: ag.OptionalString("direct_path"),
+		}
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed picture URL attributes for %s: %w", res.JID, ag.Error())
+		}
+		if blob, ok := child.Content.([]byte); ok && len(blob) > 0 {
+			res.Data = blob
+		}
+		res.Info = info
+		results[i] = res
+	}
+	return results, nil
+}
+
 func (cli *Client) cacheGroupInfo(groupInfo *types.GroupInfo, lock bool) ([]store.LIDMapping, []store.RedactedPhoneEntry) {
 	participants := make([]types.JID, len(groupInfo.Participants))
 	lidPairs := make([]store.LIDMapping, len(groupInfo.Participants))

@@ -630,3 +630,156 @@ func TestCancelGroupMembershipRequests(t *testing.T) {
 		t.Fatal("expected error for missing cancel_membership_requests element")
 	}
 }
+
+func TestGetGroupProfilePictures(t *testing.T) {
+	ctx := context.Background()
+	community := types.NewJID("120363000000000401", types.GroupServer)
+	sub1 := types.NewJID("120363000000000402", types.GroupServer)
+	sub2 := types.NewJID("120363000000000403", types.GroupServer)
+	hint := types.NewJID("120363000000000404", types.GroupServer)
+
+	t.Run("queries parent and subgroup pictures with hint and size", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "pictures",
+				Content: []waBinary.Node{
+					{
+						Tag: "picture",
+						Attrs: waBinary.Attrs{
+							"parent_group_jid": community,
+							"id":               "pic-1",
+							"type":             "image",
+							"url":              "https://pps.whatsapp.net/v/pic1",
+							"direct_path":      "/v/pic1",
+						},
+					},
+					{
+						Tag: "picture",
+						Attrs: waBinary.Attrs{
+							"sub_group_jid": sub1,
+							"id":            "pic-2",
+							"type":          "preview",
+						},
+						Content: []byte{0xff, 0xd8, 0xff},
+					},
+					{
+						Tag: "picture",
+						Attrs: waBinary.Attrs{
+							"sub_group_jid": sub2,
+							"status":        "304",
+						},
+					},
+				},
+			})
+		})
+
+		results, err := cli.GetGroupProfilePictures(ctx, []types.GroupProfilePictureTarget{
+			{JID: community, IsParentGroup: true},
+			{JID: sub1, Preview: true, Query: "blob"},
+			{JID: sub2, Preview: true, ExistingID: "old-id"},
+		}, &GetGroupProfilePicturesParams{
+			To:              community,
+			SubGroupHintJID: hint,
+			Size:            3,
+		})
+		if err != nil {
+			t.Fatalf("GetGroupProfilePictures failed: %v", err)
+		}
+
+		iqs := sent.iqs()
+		if len(iqs) != 1 {
+			t.Fatalf("sent %d IQs, want 1", len(iqs))
+		}
+		ag := iqs[0].AttrGetter()
+		if ag.String("xmlns") != "w:g2" || ag.String("type") != "get" || ag.JID("to") != community {
+			t.Fatalf("unexpected IQ attrs: %v", iqs[0].Attrs)
+		}
+		picsNode, ok := iqs[0].GetOptionalChildByTag("pictures")
+		if !ok {
+			t.Fatal("missing <pictures> node")
+		}
+		pag := picsNode.AttrGetter()
+		if pag.JID("linked_groups_membership_hint") != hint || pag.Int("size") != 3 {
+			t.Fatalf("unexpected <pictures> attrs: %v", picsNode.Attrs)
+		}
+		pNodes := picsNode.GetChildrenByTag("picture")
+		if len(pNodes) != 3 {
+			t.Fatalf("got %d picture nodes, want 3", len(pNodes))
+		}
+		p0 := pNodes[0].AttrGetter()
+		if p0.JID("parent_group_jid") != community || p0.String("type") != "image" || p0.String("query") != "url" {
+			t.Fatalf("unexpected picture[0]: %v", pNodes[0].Attrs)
+		}
+		p1 := pNodes[1].AttrGetter()
+		if p1.JID("sub_group_jid") != sub1 || p1.String("type") != "preview" || p1.String("query") != "blob" {
+			t.Fatalf("unexpected picture[1]: %v", pNodes[1].Attrs)
+		}
+		p2 := pNodes[2].AttrGetter()
+		if p2.JID("sub_group_jid") != sub2 || p2.String("id") != "old-id" || p2.String("type") != "preview" {
+			t.Fatalf("unexpected picture[2]: %v", pNodes[2].Attrs)
+		}
+
+		if len(results) != 3 {
+			t.Fatalf("got %d results, want 3", len(results))
+		}
+		if !results[0].IsParentGroup || results[0].JID != community || results[0].Status != 0 ||
+			results[0].Info == nil || results[0].Info.ID != "pic-1" || results[0].Info.URL != "https://pps.whatsapp.net/v/pic1" || results[0].Info.DirectPath != "/v/pic1" {
+			t.Fatalf("unexpected results[0]: %+v", results[0])
+		}
+		if results[1].IsParentGroup || results[1].JID != sub1 || results[1].Info == nil || results[1].Info.Type != "preview" || len(results[1].Data) != 3 {
+			t.Fatalf("unexpected results[1]: %+v", results[1])
+		}
+		if results[2].IsParentGroup || results[2].JID != sub2 || results[2].Status != 304 || results[2].Info != nil {
+			t.Fatalf("unexpected results[2]: %+v", results[2])
+		}
+	})
+
+	t.Run("defaults IQ recipient to g.us and handles 204", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag:     "pictures",
+				Content: []waBinary.Node{{Tag: "picture", Attrs: waBinary.Attrs{"sub_group_jid": sub1, "status": "204"}}},
+			})
+		})
+		results, err := cli.GetGroupProfilePictures(ctx, []types.GroupProfilePictureTarget{{JID: sub1}}, nil)
+		if err != nil {
+			t.Fatalf("GetGroupProfilePictures failed: %v", err)
+		}
+		if sent.iqs()[0].AttrGetter().JID("to") != types.GroupServerJID {
+			t.Fatalf("expected to=g.us, got %v", sent.iqs()[0].Attrs["to"])
+		}
+		if len(results) != 1 || results[0].Status != 204 {
+			t.Fatalf("unexpected results: %+v", results)
+		}
+	})
+
+	t.Run("validates arguments and malformed responses", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		if _, err := cli.GetGroupProfilePictures(ctx, nil, nil); err == nil {
+			t.Fatal("expected error for empty targets")
+		}
+		if _, err := cli.GetGroupProfilePictures(ctx, []types.GroupProfilePictureTarget{{JID: sub1, Query: "xml"}}, nil); err == nil {
+			t.Fatal("expected error for invalid query")
+		}
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag:     "pictures",
+				Content: []waBinary.Node{{Tag: "picture", Attrs: waBinary.Attrs{"id": "x", "type": "image"}}},
+			})
+		})
+		if _, err := cli.GetGroupProfilePictures(ctx, []types.GroupProfilePictureTarget{{JID: sub1}}, nil); err == nil {
+			t.Fatal("expected error for picture missing parent_group_jid/sub_group_jid")
+		}
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag:     "pictures",
+				Content: []waBinary.Node{{Tag: "picture", Attrs: waBinary.Attrs{"sub_group_jid": sub1, "id": "x", "type": "avatar"}}},
+			})
+		})
+		if _, err := cli.GetGroupProfilePictures(ctx, []types.GroupProfilePictureTarget{{JID: sub1}}, nil); err == nil {
+			t.Fatal("expected error for invalid picture type")
+		}
+	})
+}

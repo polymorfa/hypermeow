@@ -205,3 +205,24 @@ type BatchGroupInfoResult struct {
 	Size      int
 	Error     int
 }
+
+// GroupProfilePictureTarget describes one community or subgroup picture to request via GetGroupProfilePictures.
+type GroupProfilePictureTarget struct {
+	JID           JID
+	IsParentGroup bool
+	ExistingID    string
+	Preview       bool
+	// Query selects the response format: "url" (default when empty) or "blob".
+	Query string
+}
+
+// GroupProfilePictureResult contains the outcome for one picture returned by GetGroupProfilePictures.
+type GroupProfilePictureResult struct {
+	JID           JID
+	IsParentGroup bool
+	// Status is 0 on success, or the server partial status code (204 not found, 304 unchanged, 405 bad linked group, 500 server error).
+	Status int
+	Info   *ProfilePictureInfo
+	// Data contains raw image bytes when the server returns a blob response.
+	Data []byte
+}
