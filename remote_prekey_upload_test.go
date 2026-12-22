@@ -275,22 +275,22 @@ func TestRemoteActualUploadIQFailureNeverAcknowledgesAndReopenRecovers812(t *tes
 		t.Fatal("failed IQ lost or acknowledged prepared keys")
 	}
 	// A different client/store instance simulates reopening against the same
-	// durable remote state. A normal50 request still uploads the full812.
+	// durable remote state and recovers the full 812-key batch.
 	second := NewRemoteSignalClient(&store.Device{}, testRemoteIdentity, remote, nil)
 	installUploadIQ(t, second, remote, "", 812)
 	second.uploadPreKeys(context.Background(), false)
-	if len(remote.prepares) != 2 || remote.prepares[0] != 812 || remote.prepares[1] != 50 || len(remote.acks) != 1 || len(remote.acks[0].ids) != 812 || remote.nextID != 812 || len(remote.marked) != 0 {
+	if len(remote.prepares) != 2 || remote.prepares[0] != 812 || remote.prepares[1] != 812 || len(remote.acks) != 1 || len(remote.acks[0].ids) != 812 || remote.nextID != 812 || len(remote.marked) != 0 {
 		t.Fatalf("prepares=%v ACKs=%d allocated=%d", remote.prepares, len(remote.acks), remote.nextID)
 	}
 }
 
 func TestRemoteActualUploadIQServerErrorDoesNotAcknowledgeOnPrepare(t *testing.T) {
 	cli, remote, _ := newTestRemote(t)
-	installUploadIQ(t, cli, remote, "server", 50)
+	installUploadIQ(t, cli, remote, "server", WantedPreKeyCount)
 	cli.uploadPreKeys(context.Background(), false)
 	first := remote.batch.BatchID
-	batch, err := cli.Store.PreKeys.GetOrGenPreKeys(context.Background(), 812)
-	if err != nil || len(batch) != 50 || remote.batch.BatchID != first || len(remote.acks) != 0 || len(remote.marked) != 0 || remote.nextID != 50 {
+	batch, err := cli.Store.PreKeys.GetOrGenPreKeys(context.Background(), 50)
+	if err != nil || len(batch) != WantedPreKeyCount || remote.batch.BatchID != first || len(remote.acks) != 0 || len(remote.marked) != 0 || remote.nextID != WantedPreKeyCount {
 		t.Fatalf("failed IQ prepare len=%d err=%v ACKs=%v", len(batch), err, remote.acks)
 	}
 }
@@ -298,7 +298,7 @@ func TestRemoteActualUploadIQServerErrorDoesNotAcknowledgeOnPrepare(t *testing.T
 func TestRemoteLostACKIsReplayedBeforePreparingAnotherBatch(t *testing.T) {
 	cli, remote, _ := newTestRemote(t)
 	remote.ackLost = true
-	installUploadIQ(t, cli, remote, "", 50)
+	installUploadIQ(t, cli, remote, "", WantedPreKeyCount)
 	cli.uploadPreKeys(context.Background(), false)
 	if remote.batch != nil || len(remote.acks) != 1 || !cli.lastPreKeyUpload.IsZero() {
 		t.Fatal("lost ACK fixture did not apply the first batch before response loss")
@@ -307,7 +307,7 @@ func TestRemoteLostACKIsReplayedBeforePreparingAnotherBatch(t *testing.T) {
 	if _, err := pk.GetOrGenPreKeys(context.Background(), 50); err != nil {
 		t.Fatal(err)
 	}
-	if len(remote.acks) != 2 || remote.acks[0].batchID != remote.acks[1].batchID || !equalIDs(remote.acks[0].ids, remote.acks[1].ids) || remote.batch == nil || remote.batch.BatchID == remote.acks[0].batchID || remote.nextID != 100 {
+	if len(remote.acks) != 2 || remote.acks[0].batchID != remote.acks[1].batchID || !equalIDs(remote.acks[0].ids, remote.acks[1].ids) || remote.batch == nil || remote.batch.BatchID == remote.acks[0].batchID || remote.nextID != WantedPreKeyCount+50 {
 		t.Fatalf("lost ACK was not resolved before new prepare: acks=%v", remote.acks)
 	}
 	if strings.Join(remote.operations, ",") != "prepare,iq,ack,ack,prepare" {
@@ -323,7 +323,7 @@ func TestRemoteLostACKIsReplayedBeforePreparingAnotherBatch(t *testing.T) {
 		t.Fatal("ACK failure hidden")
 	}
 	prepares := len(remote.prepares)
-	if _, err = pk.GetOrGenPreKeys(context.Background(), 50); err == nil || len(remote.prepares) != prepares || remote.nextID != 100 {
+	if _, err = pk.GetOrGenPreKeys(context.Background(), 50); err == nil || len(remote.prepares) != prepares || remote.nextID != WantedPreKeyCount+50 {
 		t.Fatal("prepare replaced an unresolved attempted ACK")
 	}
 }
