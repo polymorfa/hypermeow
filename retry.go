@@ -20,6 +20,7 @@ import (
 	"github.com/polymorfa/libsignal-protocol-go/groups"
 	"github.com/polymorfa/libsignal-protocol-go/keys/prekey"
 	"github.com/polymorfa/libsignal-protocol-go/protocol"
+	"github.com/polymorfa/libsignal-protocol-go/signalerror"
 	"google.golang.org/protobuf/proto"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
@@ -536,8 +537,59 @@ func (cli *Client) clearDelayedMessageRequests() {
 	}
 }
 
+// retryReason is the error attribute of <retry>. The values come from
+// WAWebSendRetryReceiptJob.RetryReason.
+type retryReason int
+
+const (
+	retryReasonNone           retryReason = -1
+	retryReasonNoSession      retryReason = 1
+	retryReasonInvalidKey     retryReason = 2
+	retryReasonInvalidMessage retryReason = 4
+	retryReasonFutureMessage  retryReason = 6
+	retryReasonBadMAC         retryReason = 7
+)
+
+// retryReasonFromError mirrors WAWebSendRetryReceiptJob.getRetryReasonFromError,
+// omitting the error attribute (retryReasonNone) for unmapped errors.
+func retryReasonFromError(err error) retryReason {
+	if err == nil {
+		return retryReasonNone
+	}
+	switch {
+	case errors.Is(err, signalerror.ErrNoSessionForUser),
+		errors.Is(err, signalerror.ErrNoSenderKeyForUser),
+		errors.Is(err, signalerror.ErrNoSenderKeyStatesInRecord),
+		errors.Is(err, signalerror.ErrNoSenderKeyStateForID),
+		errors.Is(err, signalerror.ErrNoValidSessions),
+		errors.Is(err, signalerror.ErrUninitializedSession):
+		return retryReasonNoSession
+	case errors.Is(err, signalerror.ErrBaseKeyNotCanonical),
+		errors.Is(err, signalerror.ErrSenderKeyStateVerificationFailed):
+		return retryReasonInvalidKey
+	case errors.Is(err, signalerror.ErrIncompleteMessage),
+		errors.Is(err, signalerror.ErrOldMessageVersion),
+		errors.Is(err, signalerror.ErrUnknownMessageVersion),
+		errors.Is(err, signalerror.ErrWrongMessageVersion):
+		return retryReasonInvalidMessage
+	case errors.Is(err, signalerror.ErrTooFarIntoFuture):
+		return retryReasonFutureMessage
+	case errors.Is(err, signalerror.ErrBadMAC):
+		return retryReasonBadMAC
+	}
+	var remoteErr *RemoteDecryptError
+	if errors.As(err, &remoteErr) && remoteErr.Failure == RemoteDecryptNoSenderKey {
+		return retryReasonNoSession
+	}
+	return retryReasonNone
+}
+
 // sendRetryReceipt sends a retry receipt for an incoming message.
 func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, info *types.MessageInfo, forceIncludeIdentity bool) {
+	cli.sendRetryReceiptWithReason(ctx, node, info, forceIncludeIdentity, retryReasonNone)
+}
+
+func (cli *Client) sendRetryReceiptWithReason(ctx context.Context, node *waBinary.Node, info *types.MessageInfo, forceIncludeIdentity bool, reason retryReason) {
 	id, _ := node.Attrs["id"].(string)
 	children := node.GetChildren()
 	var retryCountInMsg int
@@ -584,16 +636,20 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 	if info.Type == "peer_msg" && info.IsFromMe {
 		attrs["category"] = "peer"
 	}
+	retryAttrs := waBinary.Attrs{
+		"count": retryCount,
+		"id":    id,
+		"t":     node.Attrs["t"],
+		"v":     1,
+	}
+	if reason >= 0 {
+		retryAttrs["error"] = int(reason)
+	}
 	payload := waBinary.Node{
 		Tag:   "receipt",
 		Attrs: attrs,
 		Content: []waBinary.Node{
-			{Tag: "retry", Attrs: waBinary.Attrs{
-				"count": retryCount,
-				"id":    id,
-				"t":     node.Attrs["t"],
-				"v":     1,
-			}},
+			{Tag: "retry", Attrs: retryAttrs},
 			{Tag: "registration", Content: registrationIDBytes[:]},
 		},
 	}
