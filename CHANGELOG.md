@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add `Client.GetNewsletterFollowers`, `Client.PinNewsletterMessages`, `Client.UnpinNewsletterMessages`, and `Client.GetNewsletterInsights` using generated MEX bindings.
 - Add newsletter admin, invite, ownership, and moderation MEX methods: `Client.GetNewsletterAdminInfo`, `Client.GetNewsletterAdminCapabilities`, `Client.GetNewsletterPendingAdminInvites`, `Client.GetNewsletterAdminProfiles`, `Client.UpdateNewsletterAdminProfile`, `Client.SetNewsletterAdminProfilesEnabled`, `Client.DemoteNewsletterAdmin`, `Client.CreateNewsletterAdminInvite`, `Client.AcceptNewsletterAdminInvite`, `Client.RevokeNewsletterAdminInvite`, `Client.ChangeNewsletterOwner`, and `Client.BlockNewsletterUser`.
 - Add `Client.UpdateNewsletter` and `Client.UpdateNewsletterUserSetting` using generated MEX bindings, and decode `NewsletterViewerMetadata.Settings`, `NewsletterThreadMetadata.PinnedMessages`, and uppercase `NewsletterReactionsMode` values while keeping `NewsletterViewerMetadata.Mute` populated from `MUTE_ADMIN_ACTIVITY`.
 

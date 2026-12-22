@@ -32,15 +32,19 @@ const (
 	GetNewsletterAdminCapabilities      OperationName = "GetNewsletterAdminCapabilities"
 	GetNewsletterAdminInfo              OperationName = "GetNewsletterAdminInfo"
 	GetNewsletterAdminProfiles          OperationName = "GetNewsletterAdminProfiles"
+	GetNewsletterFollowers              OperationName = "GetNewsletterFollowers"
+	GetNewsletterInsights               OperationName = "GetNewsletterInsights"
 	GetNewsletterPendingAdminInvites    OperationName = "GetNewsletterPendingAdminInvites"
 	JoinNewsletter                      OperationName = "JoinNewsletter"
 	LeaveNewsletter                     OperationName = "LeaveNewsletter"
+	PinNewsletterMessages               OperationName = "PinNewsletterMessages"
 	QueryCatalog                        OperationName = "QueryCatalog"
 	QueryCatalogProduct                 OperationName = "QueryCatalogProduct"
 	QueryProductCollections             OperationName = "QueryProductCollections"
 	QueryProductListCatalog             OperationName = "QueryProductListCatalog"
 	QueryProductSingleCollection        OperationName = "QueryProductSingleCollection"
 	RevokeNewsletterAdminInvite         OperationName = "RevokeNewsletterAdminInvite"
+	UnpinNewsletterMessages             OperationName = "UnpinNewsletterMessages"
 	UpdateNewsletter                    OperationName = "UpdateNewsletter"
 	UpdateNewsletterAdminProfile        OperationName = "UpdateNewsletterAdminProfile"
 	UpdateNewsletterAdminProfileSetting OperationName = "UpdateNewsletterAdminProfileSetting"
@@ -67,15 +71,19 @@ var operations = map[OperationName]Operation{
 	GetNewsletterAdminCapabilities:      {Name: GetNewsletterAdminCapabilities, DocumentID: "9801384413216421", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin"},
 	GetNewsletterAdminInfo:              {Name: GetNewsletterAdminInfo, DocumentID: "26278439461859188", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin"},
 	GetNewsletterAdminProfiles:          {Name: GetNewsletterAdminProfiles, DocumentID: "29890172817338492", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin_profiles"},
+	GetNewsletterFollowers:              {Name: GetNewsletterFollowers, DocumentID: "27472091235714801", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_followers"},
+	GetNewsletterInsights:               {Name: GetNewsletterInsights, DocumentID: "9853618868050977", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin_insights"},
 	GetNewsletterPendingAdminInvites:    {Name: GetNewsletterPendingAdminInvites, DocumentID: "28049623068067370", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletter_admin"},
 	JoinNewsletter:                      {Name: JoinNewsletter, DocumentID: "24404358912487870", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_join_v2"},
 	LeaveNewsletter:                     {Name: LeaveNewsletter, DocumentID: "9767147403369991", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_leave_v2"},
+	PinNewsletterMessages:               {Name: PinNewsletterMessages, DocumentID: "27165709459706559", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_pin_messages"},
 	QueryCatalog:                        {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
 	QueryCatalogProduct:                 {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},
 	QueryProductCollections:             {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
 	QueryProductListCatalog:             {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
 	QueryProductSingleCollection:        {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
 	RevokeNewsletterAdminInvite:         {Name: RevokeNewsletterAdminInvite, DocumentID: "9656078347839416", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_admin_invite_revoke"},
+	UnpinNewsletterMessages:             {Name: UnpinNewsletterMessages, DocumentID: "28007176042216937", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_unpin_messages"},
 	UpdateNewsletter:                    {Name: UpdateNewsletter, DocumentID: "24250201037901610", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update"},
 	UpdateNewsletterAdminProfile:        {Name: UpdateNewsletterAdminProfile, DocumentID: "27871895895845117", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_admin_profile_update"},
 	UpdateNewsletterAdminProfileSetting: {Name: UpdateNewsletterAdminProfileSetting, DocumentID: "28226671310350649", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update"},

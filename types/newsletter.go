@@ -208,6 +208,76 @@ const (
 	NewsletterCapabilityQuestionsChannelStatus     NewsletterCapability = "QUESTIONS_CHANNEL_STATUS"
 )
 
+type NewsletterFollower struct {
+	ID           JID
+	PhoneNumber  JID
+	DisplayName  string
+	Username     string
+	Role         NewsletterRole
+	FollowTime   time.Time
+	AdminProfile *NewsletterAdminProfile
+}
+
+type NewsletterInsightMetricType string
+
+const (
+	NewsletterInsightMetricUniqueVisitors    NewsletterInsightMetricType = "UNIQUE_VISITORS"
+	NewsletterInsightMetricNewUniqueVisitors NewsletterInsightMetricType = "NEW_UNIQUE_VISITORS"
+	NewsletterInsightMetricFollower          NewsletterInsightMetricType = "FOLLOWER"
+	NewsletterInsightMetricNetFollows        NewsletterInsightMetricType = "NET_FOLLOWS"
+	NewsletterInsightMetricFollows           NewsletterInsightMetricType = "FOLLOWS"
+	NewsletterInsightMetricUnfollows         NewsletterInsightMetricType = "UNFOLLOWS"
+)
+
+type NewsletterInsightSurface string
+
+const (
+	NewsletterInsightSurfaceChannel       NewsletterInsightSurface = ""
+	NewsletterInsightSurfaceAll           NewsletterInsightSurface = "ALL"
+	NewsletterInsightSurfaceChannelStatus NewsletterInsightSurface = "CHANNEL_STATUS"
+)
+
+type NewsletterInsightGroupBy struct {
+	NumberOfDays int  `json:"number_of_days,omitempty"`
+	Country      bool `json:"country,omitempty"`
+	Role         bool `json:"role,omitempty"`
+}
+
+type NewsletterInsightMetricRequest struct {
+	ID      int                         `json:"id"`
+	Type    NewsletterInsightMetricType `json:"type"`
+	GroupBy *NewsletterInsightGroupBy   `json:"group_by,omitempty"`
+	Limit   int                         `json:"limit,omitempty"`
+	Surface NewsletterInsightSurface    `json:"surface,omitempty"`
+}
+
+type NewsletterInsightDataStatus string
+
+const (
+	NewsletterInsightStatusOK      NewsletterInsightDataStatus = "OK"
+	NewsletterInsightStatusMissing NewsletterInsightDataStatus = "MISSING"
+)
+
+type NewsletterInsightValue struct {
+	Value     int64
+	Country   string
+	Role      NewsletterRole
+	Timestamp time.Time
+}
+
+type NewsletterInsightMetricResult struct {
+	ID     int
+	Values []NewsletterInsightValue
+}
+
+type NewsletterInsights struct {
+	NewsletterID   JID
+	State          NewsletterState
+	LastUpdateTime time.Time
+	Status         NewsletterInsightDataStatus
+	Metrics        []NewsletterInsightMetricResult
+}
+
 func (npm *NewsletterPinnedMessage) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		MessageID json.RawMessage `json:"message_id"`

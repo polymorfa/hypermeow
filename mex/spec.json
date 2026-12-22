@@ -52,6 +52,16 @@
       "kind": "query",
       "responseDiscriminator": "xwa2_newsletter_admin_profiles"
     },
+    "GetNewsletterFollowers": {
+      "documentId": "27472091235714801",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_followers"
+    },
+    "GetNewsletterInsights": {
+      "documentId": "9853618868050977",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_newsletter_admin_insights"
+    },
     "GetNewsletterPendingAdminInvites": {
       "documentId": "28049623068067370",
       "kind": "query",
@@ -67,10 +77,20 @@
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_leave_v2"
     },
+    "PinNewsletterMessages": {
+      "documentId": "27165709459706559",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_pin_messages"
+    },
     "RevokeNewsletterAdminInvite": {
       "documentId": "9656078347839416",
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_admin_invite_revoke"
+    },
+    "UnpinNewsletterMessages": {
+      "documentId": "28007176042216937",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_unpin_messages"
     },
     "UpdateNewsletter": {
       "documentId": "24250201037901610",
