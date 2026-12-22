@@ -68,6 +68,10 @@ func (cli *Client) SendFBMessage(
 	} else if len(extra) == 1 {
 		req = extra[0]
 	}
+	if !req.ScheduledAt.IsZero() {
+		err = fmt.Errorf("%w: Messenger messages cannot be scheduled", ErrScheduledMessageUnsupported)
+		return
+	}
 	var subproto waMsgApplication.MessageApplication_SubProtocolPayload
 	subproto.FutureProof = waCommon.FutureProofBehavior_PLACEHOLDER.Enum()
 	switch typedMsg := message.(type) {

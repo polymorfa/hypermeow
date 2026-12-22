@@ -134,6 +134,11 @@ type SendResponse struct {
 
 	// The chat JID the message was actually sent to.
 	Chat types.JID
+
+	// RevealKeyID identifies the reveal key for a scheduled message.
+	// It is set only when SendRequestExtra.ScheduledAt was provided, and is
+	// required by UnscheduleMessage to cancel the scheduled message.
+	RevealKeyID string
 }
 
 func setParticipantHashMismatch(resp *SendResponse, sent, acknowledged string) bool {
@@ -175,6 +180,11 @@ type SendRequestExtra struct {
 	AdditionalNodes *[]waBinary.Node
 
 	CheckPermissions bool
+
+	// ScheduledAt schedules the message to be revealed at the given future time.
+	// Only text, image and video messages (not view-once) in individual chats and
+	// non-announcement groups can be scheduled.
+	ScheduledAt time.Time
 }
 
 // SendMessage sends the given message.
@@ -219,8 +229,14 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	} else if len(extra) == 1 {
 		req = extra[0]
 	}
+	return cli.sendMessage(ctx, to, message, req, nil)
+}
+
+func (cli *Client) sendMessage(ctx context.Context, to types.JID, message *waE2E.Message, req SendRequestExtra, unschedule *unscheduleSendParams) (resp SendResponse, err error) {
+	isScheduled := !req.ScheduledAt.IsZero()
 	if req.GuardedSend != nil {
 		if req.ID == "" || req.Timeout < 0 || req.GuardedSend.Admit == nil || req.GuardedSend.Entered == nil || req.Peer || !req.InlineBotJID.IsEmpty() ||
+			isScheduled || unschedule != nil ||
 			(to.Server != types.DefaultUserServer && to.Server != types.HiddenUserServer) || to.IsBot() ||
 			!validGuardedText(message) || req.Meta != nil || req.AdditionalNodes != nil || req.MediaHandle != "" {
 			err = ErrGuardedSendUnsupported
@@ -236,9 +252,25 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 		err = ErrRecipientADJID
 		return
 	}
-	if unwrapBusinessMessage(message).GetButtonsMessage() != nil {
+	if unschedule == nil && unwrapBusinessMessage(message).GetButtonsMessage() != nil {
 		err = ErrButtonsMessageUnsupported
 		return
+	}
+	if isScheduled {
+		if req.ScheduledAt.Unix() <= time.Now().Unix() {
+			err = ErrScheduledTimeNotInFuture
+			return
+		}
+		if req.Peer || !req.InlineBotJID.IsEmpty() || req.MediaHandle != "" {
+			err = fmt.Errorf("%w: incompatible send options for scheduling", ErrScheduledMessageUnsupported)
+			return
+		}
+		if err = validateScheduledChat(to); err != nil {
+			return
+		}
+		if err = validateSchedulableMessage(message); err != nil {
+			return
+		}
 	}
 	ownID := cli.getOwnID()
 	if ownID.IsEmpty() {
@@ -273,7 +305,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	}
 
 	isBotMode := isInlineBotMode || to.IsBot()
-	needsMessageSecret := isBotMode || cli.shouldIncludeReportingToken(message)
+	needsMessageSecret := !isScheduled && unschedule == nil && (isBotMode || cli.shouldIncludeReportingToken(message))
 	var extraParams nodeExtraParams
 	extraParams.guardedSend = req.GuardedSend
 
@@ -349,6 +381,10 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 				err = fmt.Errorf("failed to get group members: %w", err)
 				return
 			}
+			if isScheduled && cachedData.CommunityAnnouncementGroup {
+				err = fmt.Errorf("%w: announcement groups cannot schedule messages", ErrScheduledMessageUnsupported)
+				return
+			}
 			groupParticipants = cachedData.Members
 			// TODO this is fairly hacky, is there a proper way to determine which identity the message is sent with?
 			if cachedData.AddressingMode == types.AddressingModeLID {
@@ -388,6 +424,10 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 			err = fmt.Errorf("%w: resolved recipient %s", ErrGuardedSendUnsupported, toLID.Server)
 			return
 		}
+		if (isScheduled || unschedule != nil) && (toLID.Server != types.HiddenUserServer || toLID.IsBot()) {
+			err = fmt.Errorf("%w: resolved recipient %s", ErrScheduledMessageUnsupported, toLID.Server)
+			return
+		}
 		cli.Log.Debugf("Replacing SendMessage destination with LID %s -> %s", to, toLID)
 		extraParams.peerRecipientPN = to
 		to = toLID
@@ -405,6 +445,24 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 			extraParams.metaNode.Attrs["thread_msg_id"] = req.Meta.ThreadMessageID
 			extraParams.metaNode.Attrs["thread_msg_sender_jid"] = req.Meta.ThreadMessageSenderJID
 		}
+	}
+
+	if unschedule != nil {
+		message = buildUnscheduleMessage(to, ownID, unschedule.targetID)
+		extraParams.metaNode = mergeScheduledMetaNode(extraParams.metaNode, unschedule.revealKeyID, time.Time{}, nil)
+	} else if isScheduled {
+		var prepared *preparedScheduledMessage
+		prepared, err = prepareScheduledMessage(message)
+		if err != nil {
+			return
+		}
+		defer clear(prepared.revealKey)
+		message = prepared.wrapped
+		extraParams.stanzaType = prepared.stanzaType
+		extraParams.mediaType = prepared.mediaType
+		extraParams.reportingPlaintext = prepared.innerPlaintext
+		extraParams.metaNode = mergeScheduledMetaNode(extraParams.metaNode, prepared.revealKeyID, req.ScheduledAt, prepared.revealKey)
+		resp.RevealKeyID = prepared.revealKeyID
 	}
 
 	if req.AdditionalNodes != nil {
@@ -514,6 +572,9 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	resp.Timestamp = ag.UnixTime("t")
 	if errorCode := ag.Int("error"); errorCode != 0 {
 		err = fmt.Errorf("%w %d", ErrServerReturnedError, errorCode)
+		if isScheduled && errorCode == scheduledMsgLimitNackCode {
+			err = fmt.Errorf("%w: %w", ErrScheduledMessageLimitReached, err)
+		}
 		if req.GuardedSend != nil {
 			err = fmt.Errorf("%w: %w", ErrGuardedSendUncertain, err)
 		}
@@ -799,12 +860,15 @@ func (cli *Client) sendNewsletter(
 }
 
 type nodeExtraParams struct {
-	guardedSend     *GuardedSendHooks
-	botNode         *waBinary.Node
-	metaNode        *waBinary.Node
-	additionalNodes *[]waBinary.Node
-	addressingMode  types.AddressingMode
-	peerRecipientPN types.JID
+	guardedSend        *GuardedSendHooks
+	botNode            *waBinary.Node
+	metaNode           *waBinary.Node
+	additionalNodes    *[]waBinary.Node
+	addressingMode     types.AddressingMode
+	peerRecipientPN    types.JID
+	stanzaType         string
+	mediaType          string
+	reportingPlaintext []byte
 }
 
 func (cli *Client) sendGroup(
@@ -868,12 +932,23 @@ func (cli *Client) sendGroup(
 		Content: ciphertext,
 		Attrs:   waBinary.Attrs{"v": "2", "type": "skmsg"},
 	}
-	if mediaType := getMediaTypeFromMessage(message); mediaType != "" {
+	mediaType := extraParams.mediaType
+	if mediaType == "" {
+		mediaType = getMediaTypeFromMessage(message)
+	}
+	if mediaType != "" {
 		skMsg.Attrs["mediatype"] = mediaType
+	}
+	if message.GetConditionalRevealMessage() != nil || message.GetProtocolMessage().GetType() == waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE {
+		skMsg.Attrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
 	node.Content = append(node.GetChildren(), skMsg)
 	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
-		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(plaintext, message, ownID, to, id))
+		reportingPlaintext := plaintext
+		if len(extraParams.reportingPlaintext) > 0 {
+			reportingPlaintext = extraParams.reportingPlaintext
+		}
+		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(reportingPlaintext, message, ownID, to, id))
 	}
 
 	start = time.Now()
@@ -938,7 +1013,11 @@ func (cli *Client) sendDM(
 	phash := participantListHashV2(allDevices)
 
 	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
-		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(messagePlaintext, message, ownID, to, id))
+		reportingPlaintext := messagePlaintext
+		if len(extraParams.reportingPlaintext) > 0 {
+			reportingPlaintext = extraParams.reportingPlaintext
+		}
+		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(reportingPlaintext, message, ownID, to, id))
 	}
 
 	tcTokenBytes, tcErr := cli.ensureTCToken(ctx, to)
@@ -1172,6 +1251,8 @@ func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
 			if msg.ProtocolMessage.EditedMessage != nil {
 				return types.EditAttributeMessageEdit
 			}
+		case waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE:
+			return types.EditAttributeSenderRevoke
 		}
 	case msg.ReactionMessage != nil && msg.ReactionMessage.GetText() == RemoveReactionText:
 		return types.EditAttributeSenderRevoke
@@ -1318,10 +1399,17 @@ func (cli *Client) prepareMessageNode(
 		})
 	}
 
-	msgType := getTypeFromMessage(message)
+	msgType := extraParams.stanzaType
+	if msgType == "" {
+		msgType = getTypeFromMessage(message)
+	}
 	encAttrs := waBinary.Attrs{}
 	// Only include encMediaType for 1:1 messages (groups don't have a device-sent message plaintext)
-	if encMediaType := getMediaTypeFromMessage(message); dsmPlaintext != nil && encMediaType != "" {
+	encMediaType := extraParams.mediaType
+	if encMediaType == "" {
+		encMediaType = getMediaTypeFromMessage(message)
+	}
+	if dsmPlaintext != nil && encMediaType != "" {
 		encAttrs["mediatype"] = encMediaType
 	}
 	attrs := waBinary.Attrs{
@@ -1340,7 +1428,7 @@ func (cli *Client) prepareMessageNode(
 		attrs["edit"] = string(editAttr)
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
-	if msgType == "reaction" || message.GetPollUpdateMessage() != nil {
+	if msgType == "reaction" || message.GetPollUpdateMessage() != nil || message.GetConditionalRevealMessage() != nil {
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
 

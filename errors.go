@@ -117,11 +117,14 @@ var (
 	// one sent with native flow business metadata and the phone apps don't render one from a
 	// non-hosted sender. Send an interactiveMessage with native flow buttons instead, for example
 	// with BuildBusinessNativeFlowButtonsMessage.
-	ErrButtonsMessageUnsupported = errors.New("buttonsMessage is not supported: send an interactiveMessage with native flow buttons")
-	ErrServerReturnedError       = errors.New("server returned error")
-	ErrInvalidInlineBotID        = errors.New("invalid inline bot ID")
-	ErrNoPermissionInGroup       = errors.New("no permission to send that message in the group")
-	ErrRecipientNotOnWhatsApp    = errors.New("recipient is not on WhatsApp")
+	ErrButtonsMessageUnsupported    = errors.New("buttonsMessage is not supported: send an interactiveMessage with native flow buttons")
+	ErrServerReturnedError          = errors.New("server returned error")
+	ErrInvalidInlineBotID           = errors.New("invalid inline bot ID")
+	ErrNoPermissionInGroup          = errors.New("no permission to send that message in the group")
+	ErrRecipientNotOnWhatsApp       = errors.New("recipient is not on WhatsApp")
+	ErrScheduledMessageUnsupported  = errors.New("message or chat cannot be scheduled")
+	ErrScheduledTimeNotInFuture     = errors.New("scheduled time must be in the future")
+	ErrScheduledMessageLimitReached = errors.New("chat has reached the scheduled message limit")
 )
 
 type DownloadHTTPError struct {
