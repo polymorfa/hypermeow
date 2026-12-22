@@ -1116,9 +1116,43 @@ func (cli *Client) handlePlaceholderResendResponse(msg *waE2E.PeerDataOperationR
 		} else {
 			msgEvt.UnavailableRequestID = reqID
 			ok = !cli.dispatchEvent(msgEvt) && ok
+			if tagEvt := parseGroupMemberTagEvent(&msgEvt.Info, msgEvt.Message, reqID); tagEvt != nil {
+				ok = !cli.dispatchEvent(tagEvt) && ok
+			}
 		}
 	}
 	return
+}
+
+func parseGroupMemberTagEvent(info *types.MessageInfo, msg *waE2E.Message, unavailableReqID types.MessageID) *events.GroupMemberTag {
+	if info == nil || info.Chat.Server != types.GroupServer || info.Sender.IsEmpty() {
+		return nil
+	}
+	if dsm := msg.GetDeviceSentMessage().GetMessage(); dsm != nil {
+		msg = dsm
+	}
+	protoMsg := msg.GetProtocolMessage()
+	if protoMsg == nil || protoMsg.GetType() != waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE {
+		return nil
+	}
+	memberLabel := protoMsg.GetMemberLabel()
+	if memberLabel == nil || memberLabel.LabelTimestamp == nil {
+		return nil
+	}
+	label := memberLabel.GetLabel()
+	if !isValidGroupMemberTag(label) {
+		return nil
+	}
+	return &events.GroupMemberTag{
+		Chat:                 info.Chat,
+		Sender:               info.Sender.ToNonAD(),
+		SenderAlt:            info.SenderAlt.ToNonAD(),
+		Label:                label,
+		Timestamp:            time.Unix(memberLabel.GetLabelTimestamp(), 0),
+		MessageID:            info.ID,
+		IsFromMe:             info.IsFromMe,
+		UnavailableRequestID: unavailableReqID,
+	}
 }
 
 func (cli *Client) handleProtocolMessage(ctx context.Context, info *types.MessageInfo, msg *waE2E.Message) (ok bool) {
@@ -1131,6 +1165,11 @@ func (cli *Client) handleProtocolMessage(ctx context.Context, info *types.Messag
 func handleProtocolMessageResult(cli *Client, ctx context.Context, info *types.MessageInfo, msg *waE2E.Message) (ok, handlerFailed bool) {
 	ok = true
 	protoMsg := msg.GetProtocolMessage()
+
+	if tagEvt := parseGroupMemberTagEvent(info, msg, ""); tagEvt != nil {
+		handlerFailed = cli.dispatchEvent(tagEvt)
+		return
+	}
 
 	if !info.IsFromMe {
 		return
