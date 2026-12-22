@@ -453,6 +453,23 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Action:       act,
 			FromFullSync: fullSync,
 		}
+	case appstate.IndexThreadPin:
+		if len(mutation.Index) != 3 || strings.TrimSpace(mutation.Index[2]) == "" {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(mutation.Index[1])
+		act := mutation.Action.GetThreadPinAction()
+		if !ok || act == nil || act.Pinned == nil {
+			return
+		}
+		eventToDispatch = &events.ThreadPin{
+			ChatJID:      chatJID,
+			ThreadID:     mutation.Index[2],
+			Pinned:       act.GetPinned(),
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
 	case appstate.IndexContact:
 		act := mutation.Action.GetContactAction()
 		if isContactRemove {

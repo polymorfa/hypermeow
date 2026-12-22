@@ -332,3 +332,38 @@ func TestBuildNoteEditAndDelete(t *testing.T) {
 		t.Fatal("empty note ID accepted on delete")
 	}
 }
+
+func TestBuildThreadPin(t *testing.T) {
+	botChat := types.NewMetaAIJID
+	patch, err := BuildThreadPin(botChat, "thread-123", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.Type != WAPatchRegularLow || len(patch.Mutations) != 1 {
+		t.Fatalf("patch = %#v", patch)
+	}
+	decoded := roundTripPatches(t, patch)
+	m := decoded[0]
+	if m.Version != 7 || !reflect.DeepEqual(m.Index, []string{IndexThreadPin, botChat.String(), "thread-123"}) {
+		t.Fatalf("decoded mutation = %#v", m)
+	}
+	if m.Action.GetThreadPinAction().Pinned == nil || !m.Action.GetThreadPinAction().GetPinned() {
+		t.Fatalf("thread pin action = %#v", m.Action.GetThreadPinAction())
+	}
+
+	unpinPatch, err := BuildThreadPin(botChat, "thread-123", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedUnpin := roundTripPatches(t, unpinPatch)
+	if decodedUnpin[0].Action.GetThreadPinAction().Pinned == nil || decodedUnpin[0].Action.GetThreadPinAction().GetPinned() {
+		t.Fatalf("thread unpin action = %#v", decodedUnpin[0].Action.GetThreadPinAction())
+	}
+
+	if _, err := BuildThreadPin(types.EmptyJID, "thread-123", true); err == nil {
+		t.Fatal("empty JID accepted")
+	}
+	if _, err := BuildThreadPin(botChat, "   ", true); err == nil {
+		t.Fatal("whitespace thread ID accepted")
+	}
+}

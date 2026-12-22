@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -185,6 +186,27 @@ func BuildNoteDelete(noteID string) (PatchInfo, error) {
 			Value: &waSyncAction.SyncActionValue{
 				NoteEditAction: &waSyncAction.NoteEditAction{
 					Deleted: proto.Bool(true),
+				},
+			},
+		}},
+	}, nil
+}
+
+// BuildThreadPin builds a regular_low v7 mutation for pinning or unpinning an AI chat thread.
+// WhatsApp Web ignores it unless chat is a bot.
+// Evidence: WAWebAiThreadPinSync, whatsapp-1057172481, lines 27-38, 162-173.
+func BuildThreadPin(chat types.JID, threadID string, pinned bool) (PatchInfo, error) {
+	if !isValidChatJID(chat) || strings.TrimSpace(threadID) == "" {
+		return PatchInfo{}, fmt.Errorf("thread pin requires a valid chat JID and thread ID")
+	}
+	return PatchInfo{
+		Type: WAPatchRegularLow,
+		Mutations: []MutationInfo{{
+			Index:   []string{IndexThreadPin, chat.String(), threadID},
+			Version: 7,
+			Value: &waSyncAction.SyncActionValue{
+				ThreadPinAction: &waSyncAction.ThreadPinAction{
+					Pinned: proto.Bool(pinned),
 				},
 			},
 		}},

@@ -339,3 +339,58 @@ func TestNoteEditAppStateEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestThreadPinAppStateEvents(t *testing.T) {
+	cli := &Client{}
+	botChat := types.NewMetaAIJID
+	ts := int64(1700000004000)
+
+	got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexThreadPin, botChat.String(), "thread-42"},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp:       proto.Int64(ts),
+			ThreadPinAction: &waSyncAction.ThreadPinAction{Pinned: proto.Bool(true)},
+		},
+	}, false)
+	evt, ok := got.(*events.ThreadPin)
+	if !ok {
+		t.Fatalf("event = %T, want *events.ThreadPin", got)
+	}
+	if evt.ChatJID != botChat || evt.ThreadID != "thread-42" || !evt.Pinned || evt.Timestamp != time.UnixMilli(ts) || evt.FromFullSync {
+		t.Fatalf("event = %#v", evt)
+	}
+
+	malformed := []appstate.Mutation{
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexThreadPin, botChat.String(), "   "},
+			Action:    &waSyncAction.SyncActionValue{ThreadPinAction: &waSyncAction.ThreadPinAction{Pinned: proto.Bool(true)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexThreadPin, "not-a-jid", "thread-42"},
+			Action:    &waSyncAction.SyncActionValue{ThreadPinAction: &waSyncAction.ThreadPinAction{Pinned: proto.Bool(true)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexThreadPin, botChat.String(), "thread-42"},
+			Action:    &waSyncAction.SyncActionValue{ThreadPinAction: &waSyncAction.ThreadPinAction{}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexThreadPin, botChat.String()},
+			Action:    &waSyncAction.SyncActionValue{ThreadPinAction: &waSyncAction.ThreadPinAction{Pinned: proto.Bool(true)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_REMOVE,
+			Index:     []string{appstate.IndexThreadPin, botChat.String(), "thread-42"},
+			Action:    &waSyncAction.SyncActionValue{ThreadPinAction: &waSyncAction.ThreadPinAction{Pinned: proto.Bool(true)}},
+		},
+	}
+	for i, m := range malformed {
+		if got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, m, false); got != nil {
+			t.Fatalf("malformed case %d emitted %#v", i, got)
+		}
+	}
+}

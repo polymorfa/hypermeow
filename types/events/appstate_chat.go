@@ -50,3 +50,13 @@ type NoteEdit struct {
 	Action       *waSyncAction.NoteEditAction
 	FromFullSync bool
 }
+
+// ThreadPin is emitted when an AI chat thread is pinned or unpinned from another device.
+type ThreadPin struct {
+	ChatJID      types.JID
+	ThreadID     string
+	Pinned       bool
+	Timestamp    time.Time
+	Action       *waSyncAction.ThreadPinAction
+	FromFullSync bool
+}
