@@ -828,6 +828,65 @@ func (cli *Client) JoinGroupWithInvite(ctx context.Context, jid, inviter types.J
 	return err
 }
 
+// RevokeGroupRequestCode revokes pending group invite v4 add-request codes for the given participants.
+func (cli *Client) RevokeGroupRequestCode(ctx context.Context, jid types.JID, participants []types.JID) ([]types.GroupParticipant, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	jid, err := validateGroupJID(jid)
+	if err != nil {
+		return nil, err
+	}
+	if len(participants) == 0 || len(participants) > 1000 {
+		return nil, fmt.Errorf("revoke request code requires between 1 and 1000 participants, got %d", len(participants))
+	}
+	content := make([]waBinary.Node, len(participants))
+	for i, participantJID := range participants {
+		participantJID, err = validateUserJID(participantJID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid participant JID at index %d: %w", i, err)
+		}
+		content[i] = waBinary.Node{
+			Tag:   "participant",
+			Attrs: waBinary.Attrs{"jid": participantJID},
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{
+		Tag:     "revoke",
+		Content: content,
+	})
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := parseStrictParticipantResponse(resp, "revoke", "response to revoke group request code")
+	if err != nil {
+		return nil, err
+	}
+	cli.storeContactUsernamesBestEffort(ctx, groupParticipantUsernames(parsed))
+	return parsed, nil
+}
+
+func parseStrictParticipantResponse(resp *waBinary.Node, tag, contextDesc string) ([]types.GroupParticipant, error) {
+	wrapper, ok := resp.GetOptionalChildByTag(tag)
+	if !ok {
+		return nil, &ElementMissingError{Tag: tag, In: contextDesc}
+	}
+	nodes := wrapper.GetChildrenByTag("participant")
+	if len(nodes) == 0 {
+		return nil, &ElementMissingError{Tag: "participant", In: contextDesc}
+	}
+	participants := make([]types.GroupParticipant, len(nodes))
+	for i := range nodes {
+		ag := nodes[i].AttrGetter()
+		p := parseParticipant(ag, &nodes[i])
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed participant in %s: %w", contextDesc, ag.Error())
+		}
+		participants[i] = p
+	}
+	return participants, nil
+}
+
 // GetGroupInfoFromLink resolves the given invite link and asks the WhatsApp servers for info about the group.
 // This will not cause the user to join the group.
 func (cli *Client) GetGroupInfoFromLink(ctx context.Context, code string) (*types.GroupInfo, error) {
