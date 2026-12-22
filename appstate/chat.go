@@ -274,3 +274,48 @@ func BuildLabelSublistRemove(predefinedID int32, target types.JID) (PatchInfo, e
 		}},
 	}, nil
 }
+
+// BuildCallLog builds a regular v1 SET mutation for a call log record.
+// The fourth index element is "1" when IsIncoming is true and "0" when outgoing (fromMe).
+// Evidence: WAWebCallLogSync, whatsapp-1057172481, lines 27-34, 65-100.
+func BuildCallLog(record *waSyncAction.CallLogRecord) (PatchInfo, error) {
+	if record == nil {
+		return PatchInfo{}, fmt.Errorf("call log record is required")
+	}
+	rawCreator := record.GetCallCreatorJID()
+	if strings.Count(rawCreator, "@") != 1 {
+		return PatchInfo{}, fmt.Errorf("call log requires a valid call creator JID")
+	}
+	creatorJID, err := types.ParseJID(rawCreator)
+	if err != nil || !isValidChatJID(creatorJID) {
+		return PatchInfo{}, fmt.Errorf("call log requires a valid call creator JID")
+	}
+	if record.GetCallID() == "" {
+		return PatchInfo{}, fmt.Errorf("call log requires a call ID")
+	}
+	if record.IsIncoming == nil {
+		return PatchInfo{}, fmt.Errorf("call log requires an explicit incoming direction")
+	}
+	if record.CallResult == nil {
+		return PatchInfo{}, fmt.Errorf("call log requires a call result")
+	}
+	if record.StartTime == nil {
+		return PatchInfo{}, fmt.Errorf("call log requires a start time")
+	}
+	isIncomingFlag := "0"
+	if record.GetIsIncoming() {
+		isIncomingFlag = "1"
+	}
+	return PatchInfo{
+		Type: WAPatchRegular,
+		Mutations: []MutationInfo{{
+			Index:   []string{IndexCallLog, creatorJID.String(), record.GetCallID(), isIncomingFlag},
+			Version: 1,
+			Value: &waSyncAction.SyncActionValue{
+				CallLogAction: &waSyncAction.CallLogAction{
+					CallLogRecord: proto.Clone(record).(*waSyncAction.CallLogRecord),
+				},
+			},
+		}},
+	}, nil
+}

@@ -80,3 +80,16 @@ type LabelSublist struct {
 	Action       *waSyncAction.LabelSublistAction
 	FromFullSync bool
 }
+
+// CallLog is emitted when a call log entry is synced or removed from another device.
+// IsIncoming reflects the call_log index direction flag ("1" for incoming, "0" for outgoing).
+// When Removed is true, Action is nil.
+type CallLog struct {
+	CallCreatorJID types.JID
+	CallID         string
+	IsIncoming     bool
+	Removed        bool
+	Timestamp      time.Time
+	Action         *waSyncAction.CallLogAction
+	FromFullSync   bool
+}

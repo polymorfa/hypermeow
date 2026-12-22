@@ -496,3 +496,81 @@ func TestLabelReorderingAndSublistAppStateEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestCallLogAppStateEvents(t *testing.T) {
+	cli := &Client{}
+	creator := types.NewJID("15551234567", types.DefaultUserServer)
+	ts := int64(1700000006000)
+
+	// Incoming SET ("1" in index[3]).
+	got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegular, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexCallLog, creator.String(), "CALL-1", "1"},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp: proto.Int64(ts),
+			CallLogAction: &waSyncAction.CallLogAction{
+				CallLogRecord: &waSyncAction.CallLogRecord{
+					CallCreatorJID: proto.String(creator.String()),
+					CallID:         proto.String("CALL-1"),
+					IsIncoming:     proto.Bool(true),
+					CallResult:     waSyncAction.CallLogRecord_MISSED.Enum(),
+					StartTime:      proto.Int64(1700000000),
+				},
+			},
+		},
+	}, false)
+	evt, ok := got.(*events.CallLog)
+	if !ok {
+		t.Fatalf("event = %T, want *events.CallLog", got)
+	}
+	if evt.CallCreatorJID != creator || evt.CallID != "CALL-1" || !evt.IsIncoming || evt.Removed || evt.Action.GetCallLogRecord().GetCallResult() != waSyncAction.CallLogRecord_MISSED || evt.Timestamp != time.UnixMilli(ts) {
+		t.Fatalf("set event = %#v", evt)
+	}
+
+	// Outgoing REMOVE ("0" in index[3]).
+	got = cli.dispatchAppState(context.Background(), appstate.WAPatchRegular, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_REMOVE,
+		Index:     []string{appstate.IndexCallLog, creator.String(), "CALL-2", "0"},
+		Action:    &waSyncAction.SyncActionValue{Timestamp: proto.Int64(ts)},
+	}, true)
+	evt, ok = got.(*events.CallLog)
+	if !ok {
+		t.Fatalf("remove event = %T, want *events.CallLog", got)
+	}
+	if evt.CallCreatorJID != creator || evt.CallID != "CALL-2" || evt.IsIncoming || !evt.Removed || evt.Action != nil || !evt.FromFullSync {
+		t.Fatalf("remove event = %#v", evt)
+	}
+
+	malformed := []appstate.Mutation{
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexCallLog, creator.String(), "CALL-1", "1"},
+			Action:    &waSyncAction.SyncActionValue{CallLogAction: &waSyncAction.CallLogAction{}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexCallLog, "bad-jid", "CALL-1", "1"},
+			Action:    &waSyncAction.SyncActionValue{CallLogAction: &waSyncAction.CallLogAction{CallLogRecord: &waSyncAction.CallLogRecord{}}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexCallLog, creator.String(), "", "1"},
+			Action:    &waSyncAction.SyncActionValue{CallLogAction: &waSyncAction.CallLogAction{CallLogRecord: &waSyncAction.CallLogRecord{}}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexCallLog, creator.String(), "CALL-1", "2"},
+			Action:    &waSyncAction.SyncActionValue{CallLogAction: &waSyncAction.CallLogAction{CallLogRecord: &waSyncAction.CallLogRecord{}}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexCallLog, creator.String(), "CALL-1"},
+			Action:    &waSyncAction.SyncActionValue{CallLogAction: &waSyncAction.CallLogAction{CallLogRecord: &waSyncAction.CallLogRecord{}}},
+		},
+	}
+	for i, m := range malformed {
+		if got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegular, m, false); got != nil {
+			t.Fatalf("malformed case %d emitted %#v", i, got)
+		}
+	}
+}

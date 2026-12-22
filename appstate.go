@@ -313,7 +313,8 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 
 	isContactRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexContact
 	isLabelSublistRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexLabelSublist
-	if mutation.Operation != waServerSync.SyncdMutation_SET && !isContactRemove && !isLabelSublistRemove {
+	isCallLogRemove := mutation.Operation == waServerSync.SyncdMutation_REMOVE && mutation.Index[0] == appstate.IndexCallLog
+	if mutation.Operation != waServerSync.SyncdMutation_SET && !isContactRemove && !isLabelSublistRemove && !isCallLogRemove {
 		return
 	}
 
@@ -671,6 +672,47 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Timestamp:    ts,
 			Action:       act,
 			FromFullSync: fullSync,
+		}
+	case appstate.IndexCallLog:
+		if len(mutation.Index) != 4 || mutation.Index[2] == "" {
+			return
+		}
+		creatorJID, ok := parseAppStateChatJID(mutation.Index[1])
+		if !ok {
+			return
+		}
+		var isIncoming bool
+		switch mutation.Index[3] {
+		case "0":
+			isIncoming = false
+		case "1":
+			isIncoming = true
+		default:
+			return
+		}
+		if isCallLogRemove {
+			eventToDispatch = &events.CallLog{
+				CallCreatorJID: creatorJID,
+				CallID:         mutation.Index[2],
+				IsIncoming:     isIncoming,
+				Removed:        true,
+				Timestamp:      ts,
+				FromFullSync:   fullSync,
+			}
+			break
+		}
+		act := mutation.Action.GetCallLogAction()
+		if act == nil || act.GetCallLogRecord() == nil {
+			return
+		}
+		eventToDispatch = &events.CallLog{
+			CallCreatorJID: creatorJID,
+			CallID:         mutation.Index[2],
+			IsIncoming:     isIncoming,
+			Removed:        false,
+			Timestamp:      ts,
+			Action:         act,
+			FromFullSync:   fullSync,
 		}
 	case appstate.IndexQuickReply:
 		if len(mutation.Index) < 2 {

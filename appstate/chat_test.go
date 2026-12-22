@@ -444,3 +444,65 @@ func TestEncodePatchRefusesRemovalWithoutSet(t *testing.T) {
 		t.Fatalf("err = %v, want ErrMissingPreviousSetValueOperation", err)
 	}
 }
+
+func TestBuildCallLog(t *testing.T) {
+	creator := types.NewJID("15551234567", types.DefaultUserServer)
+	outgoing := &waSyncAction.CallLogRecord{
+		CallCreatorJID: proto.String(creator.String()),
+		CallID:         proto.String("CALL-OUT-1"),
+		IsIncoming:     proto.Bool(false),
+		CallResult:     waSyncAction.CallLogRecord_CONNECTED.Enum(),
+		StartTime:      proto.Int64(1700000000),
+		Duration:       proto.Int64(42),
+		IsVideo:        proto.Bool(true),
+		CallType:       waSyncAction.CallLogRecord_REGULAR.Enum(),
+	}
+	patch, err := BuildCallLog(outgoing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutate caller copy to verify cloning.
+	outgoing.Duration = proto.Int64(999)
+	if patch.Type != WAPatchRegular || len(patch.Mutations) != 1 {
+		t.Fatalf("patch = %#v", patch)
+	}
+	decoded := roundTripPatches(t, patch)
+	m := decoded[0]
+	if m.Version != 1 || !reflect.DeepEqual(m.Index, []string{IndexCallLog, creator.String(), "CALL-OUT-1", "0"}) {
+		t.Fatalf("outgoing mutation = %#v", m)
+	}
+	gotRec := m.Action.GetCallLogAction().GetCallLogRecord()
+	if gotRec.GetDuration() != 42 || gotRec.GetIsIncoming() || !gotRec.GetIsVideo() || gotRec.GetCallResult() != waSyncAction.CallLogRecord_CONNECTED {
+		t.Fatalf("outgoing record = %#v", gotRec)
+	}
+
+	incoming := &waSyncAction.CallLogRecord{
+		CallCreatorJID: proto.String(creator.String()),
+		CallID:         proto.String("CALL-IN-1"),
+		IsIncoming:     proto.Bool(true),
+		CallResult:     waSyncAction.CallLogRecord_MISSED.Enum(),
+		StartTime:      proto.Int64(1700000100),
+	}
+	inPatch, err := BuildCallLog(incoming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedIn := roundTripPatches(t, inPatch)
+	if !reflect.DeepEqual(decodedIn[0].Index, []string{IndexCallLog, creator.String(), "CALL-IN-1", "1"}) {
+		t.Fatalf("incoming index = %#v", decodedIn[0].Index)
+	}
+
+	invalid := []*waSyncAction.CallLogRecord{
+		nil,
+		{CallCreatorJID: proto.String("bad-jid"), CallID: proto.String("c1"), IsIncoming: proto.Bool(false), CallResult: waSyncAction.CallLogRecord_CONNECTED.Enum(), StartTime: proto.Int64(1)},
+		{CallCreatorJID: proto.String(creator.String()), CallID: proto.String(""), IsIncoming: proto.Bool(false), CallResult: waSyncAction.CallLogRecord_CONNECTED.Enum(), StartTime: proto.Int64(1)},
+		{CallCreatorJID: proto.String(creator.String()), CallID: proto.String("c1"), CallResult: waSyncAction.CallLogRecord_CONNECTED.Enum(), StartTime: proto.Int64(1)},
+		{CallCreatorJID: proto.String(creator.String()), CallID: proto.String("c1"), IsIncoming: proto.Bool(false), StartTime: proto.Int64(1)},
+		{CallCreatorJID: proto.String(creator.String()), CallID: proto.String("c1"), IsIncoming: proto.Bool(false), CallResult: waSyncAction.CallLogRecord_CONNECTED.Enum()},
+	}
+	for i, rec := range invalid {
+		if _, err := BuildCallLog(rec); err == nil {
+			t.Fatalf("invalid record %d accepted", i)
+		}
+	}
+}
