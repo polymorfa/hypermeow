@@ -198,6 +198,31 @@ func (cli *Client) LeaveGroup(ctx context.Context, jid types.JID) error {
 	return err
 }
 
+func validateGroupJID(jid types.JID) (types.JID, error) {
+	if jid.IsEmpty() || jid.User == "" || jid.Server != types.GroupServer || jid.RawAgent != 0 || jid.Device != 0 || jid.Integrator != 0 {
+		return types.EmptyJID, fmt.Errorf("group JID must use the group server without device parts")
+	}
+	return jid, nil
+}
+
+// DeleteCommunity deactivates a parent community group.
+func (cli *Client) DeleteCommunity(ctx context.Context, community types.JID) error {
+	if cli == nil {
+		return ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return err
+	}
+	_, err = cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag: "delete_parent",
+	})
+	if errors.Is(err, ErrIQNotFound) {
+		return wrapIQError(ErrGroupNotFound, err)
+	}
+	return err
+}
+
 type ParticipantChange string
 
 const (
