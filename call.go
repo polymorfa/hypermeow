@@ -86,6 +86,15 @@ func (cli *Client) handleCallEvent(ctx context.Context, node *waBinary.Node) {
 			},
 			Data: &child,
 		})
+	case "transfer":
+		cli.dispatchEvent(&events.CallTransfer{
+			BasicCallMeta: basicMeta,
+			CallRemoteMeta: types.CallRemoteMeta{
+				RemotePlatform: ag.OptionalString("platform"),
+				RemoteVersion:  ag.OptionalString("version"),
+			},
+			Data: &child,
+		})
 	case "terminate":
 		cli.dispatchEvent(&events.CallTerminate{
 			BasicCallMeta: basicMeta,
