@@ -230,3 +230,13 @@ type RemoveRecentSticker struct {
 	Action       *waSyncAction.RemoveRecentStickerAction
 	FromFullSync bool
 }
+
+// GroupHistoryToggle is emitted when the default group history sharing toggle for a group is changed from another device.
+type GroupHistoryToggle struct {
+	JID       types.JID // The group chat whose history toggle changed.
+	Timestamp time.Time // The time when the toggle happened.
+	Enabled   bool      // Whether group history sharing defaults to on.
+
+	Action       *waSyncAction.GroupHistoryToggleAction // The raw sync action value.
+	FromFullSync bool                                   // Whether the action is emitted because of a fullSync.
+}
