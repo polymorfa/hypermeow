@@ -83,3 +83,312 @@ func TestDeleteCommunity(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateSubGroupSuggestion(t *testing.T) {
+	ctx := context.Background()
+	community := types.NewJID("120363000000000001", types.GroupServer)
+	suggested := types.NewJID("120363000000000099", types.GroupServer)
+	creatorLID := types.NewJID("100000000000010", types.HiddenUserServer)
+	creatorPN := types.NewJID("15550000010", types.DefaultUserServer)
+
+	t.Run("sends exact stanza and parses response", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		approvalOn := true
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "sub_group_suggestion",
+				Attrs: waBinary.Attrs{
+					"jid":              suggested,
+					"creator":          creatorLID,
+					"creator_pn":       creatorPN,
+					"creator_username": "alice",
+					"creation":         "1700000100",
+				},
+			})
+		})
+
+		got, err := cli.CreateSubGroupSuggestion(ctx, community, ReqCreateSubGroupSuggestion{
+			Name:                 "Book Club",
+			Description:          "Weekly reads",
+			IsLocked:             true,
+			IsAnnounce:           true,
+			IsHidden:             true,
+			JoinApprovalRequired: &approvalOn,
+			MemberAddMode:        types.GroupMemberAddModeAdmin,
+		})
+		if err != nil {
+			t.Fatalf("CreateSubGroupSuggestion failed: %v", err)
+		}
+		iqs := sent.iqs()
+		if len(iqs) != 1 {
+			t.Fatalf("sent %d IQs, want 1", len(iqs))
+		}
+		ag := iqs[0].AttrGetter()
+		if ag.String("xmlns") != "w:g2" || ag.String("type") != "set" || ag.JID("to") != community {
+			t.Fatalf("unexpected IQ attrs: %v", iqs[0].Attrs)
+		}
+		sub, ok := iqs[0].GetOptionalChildByTag("sub_group_suggestion")
+		if !ok {
+			t.Fatalf("missing sub_group_suggestion child: %s", iqs[0])
+		}
+		if subj, ok := sub.GetOptionalChildByTag("subject"); !ok || string(subj.Content.([]byte)) != "Book Club" {
+			t.Fatalf("unexpected subject child: %#v", subj)
+		}
+		desc, ok := sub.GetOptionalChildByTag("description")
+		if !ok {
+			t.Fatal("missing description child")
+		}
+		if body, ok := desc.GetOptionalChildByTag("body"); !ok || string(body.Content.([]byte)) != "Weekly reads" {
+			t.Fatalf("unexpected description body: %#v", body)
+		}
+		for _, tag := range []string{"locked", "announcement", "hidden_group"} {
+			if _, ok := sub.GetOptionalChildByTag(tag); !ok {
+				t.Fatalf("missing expected child <%s>", tag)
+			}
+		}
+		approval, ok := sub.GetOptionalChildByTag("membership_approval_mode")
+		if !ok {
+			t.Fatal("missing membership_approval_mode")
+		}
+		groupJoin := approval.GetChildByTag("group_join")
+		if groupJoin.AttrGetter().String("state") != "on" {
+			t.Fatalf("unexpected membership_approval_mode: %#v", approval)
+		}
+		if mode, ok := sub.GetOptionalChildByTag("member_add_mode"); !ok || string(mode.Content.([]byte)) != "admin_add" {
+			t.Fatalf("unexpected member_add_mode: %#v", mode)
+		}
+		if got.JID != suggested || got.ParentJID != community || got.Creator != creatorLID || got.CreatorPN != creatorPN ||
+			got.CreatorUsername != "alice" || got.CreatedAt.Unix() != 1700000100 || got.Subject != "Book Club" || got.Description != "Weekly reads" || got.DescriptionError != 0 {
+			t.Fatalf("unexpected parsed suggestion: %+v", got)
+		}
+	})
+
+	t.Run("parses description 406 error", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "sub_group_suggestion",
+				Attrs: waBinary.Attrs{
+					"jid":      suggested,
+					"creator":  creatorLID,
+					"creation": "1700000200",
+				},
+				Content: []waBinary.Node{{
+					Tag:   "description",
+					Attrs: waBinary.Attrs{"error": "406"},
+				}},
+			})
+		})
+		got, err := cli.CreateSubGroupSuggestion(ctx, community, ReqCreateSubGroupSuggestion{
+			Name:        "Events",
+			Description: "Rejected",
+		})
+		if err != nil {
+			t.Fatalf("CreateSubGroupSuggestion failed: %v", err)
+		}
+		if got.DescriptionError != 406 || got.Description != "" {
+			t.Fatalf("got Description=%q DescriptionError=%d, want empty / 406", got.Description, got.DescriptionError)
+		}
+	})
+
+	t.Run("rejects invalid request and malformed response", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		if _, err := cli.CreateSubGroupSuggestion(ctx, community, ReqCreateSubGroupSuggestion{}); err == nil {
+			t.Fatal("expected error for empty subject")
+		}
+		if _, err := cli.CreateSubGroupSuggestion(ctx, community, ReqCreateSubGroupSuggestion{Name: "X", MemberAddMode: "bogus"}); err == nil {
+			t.Fatal("expected error for invalid member add mode")
+		}
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node)
+		})
+		if _, err := cli.CreateSubGroupSuggestion(ctx, community, ReqCreateSubGroupSuggestion{Name: "X"}); err == nil {
+			t.Fatal("expected error for missing sub_group_suggestion element")
+		}
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag:   "sub_group_suggestion",
+				Attrs: waBinary.Attrs{"jid": creatorLID, "creator": creatorLID, "creation": "1700000200"},
+			})
+		})
+		if _, err := cli.CreateSubGroupSuggestion(ctx, community, ReqCreateSubGroupSuggestion{Name: "X"}); err == nil {
+			t.Fatal("expected error for non-group suggestion jid")
+		}
+	})
+}
+
+func TestSuggestExistingSubGroups(t *testing.T) {
+	ctx := context.Background()
+	community := types.NewJID("120363000000000001", types.GroupServer)
+	g1 := types.NewJID("120363000000000011", types.GroupServer)
+	g2 := types.NewJID("120363000000000012", types.GroupServer)
+
+	cli := newGroupTestClient(t)
+	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		return iqResult(node, waBinary.Node{
+			Tag: "sub_group_suggestion",
+			Content: []waBinary.Node{
+				{Tag: "group", Attrs: waBinary.Attrs{"jid": g1}},
+				{Tag: "group", Attrs: waBinary.Attrs{"jid": g2, "error": "409"}},
+			},
+		})
+	})
+
+	results, err := cli.SuggestExistingSubGroups(ctx, community, []types.JID{g1, g2})
+	if err != nil {
+		t.Fatalf("SuggestExistingSubGroups failed: %v", err)
+	}
+	iqs := sent.iqs()
+	if len(iqs) != 1 {
+		t.Fatalf("sent %d IQs, want 1", len(iqs))
+	}
+	sub, ok := iqs[0].GetOptionalChildByTag("sub_group_suggestion")
+	if !ok {
+		t.Fatal("missing sub_group_suggestion node")
+	}
+	children := sub.GetChildrenByTag("group")
+	if len(children) != 2 || children[0].AttrGetter().JID("jid") != g1 || children[1].AttrGetter().JID("jid") != g2 {
+		t.Fatalf("unexpected group children: %#v", children)
+	}
+	if len(results) != 2 || results[0].JID != g1 || results[0].Error != 0 || results[1].JID != g2 || results[1].Error != 409 {
+		t.Fatalf("unexpected results: %+v", results)
+	}
+
+	if _, err := cli.SuggestExistingSubGroups(ctx, community, nil); err == nil {
+		t.Fatal("expected error for empty group slice")
+	}
+	installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		return iqResult(node, waBinary.Node{Tag: "sub_group_suggestion"})
+	})
+	if _, err := cli.SuggestExistingSubGroups(ctx, community, []types.JID{g1}); err == nil {
+		t.Fatal("expected error when response has no <group> children")
+	}
+}
+
+func TestUpdateSubGroupSuggestions(t *testing.T) {
+	ctx := context.Background()
+	community := types.NewJID("120363000000000001", types.GroupServer)
+	g1 := types.NewJID("120363000000000021", types.GroupServer)
+	g2 := types.NewJID("120363000000000022", types.GroupServer)
+	creatorLID := types.NewJID("100000000000020", types.HiddenUserServer)
+	creatorPN := types.NewJID("15550000020", types.DefaultUserServer)
+
+	t.Run("approve sends creator and optional creator_pn", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "sub_group_suggestions_action",
+				Content: []waBinary.Node{{
+					Tag: "approve",
+					Content: []waBinary.Node{
+						{Tag: "sub_group_suggestion", Attrs: waBinary.Attrs{"jid": g1, "creator": creatorLID, "creator_pn": creatorPN, "creator_username": "bob"}},
+						{Tag: "sub_group_suggestion", Attrs: waBinary.Attrs{"jid": g2, "creator": creatorLID, "error": "404"}},
+					},
+				}},
+			})
+		})
+
+		results, err := cli.UpdateSubGroupSuggestions(ctx, community, []types.SubGroupSuggestionTarget{
+			{JID: g1, Creator: creatorLID, CreatorPN: creatorPN},
+			{JID: g2, Creator: creatorLID},
+		}, SubGroupSuggestionActionApprove)
+		if err != nil {
+			t.Fatalf("UpdateSubGroupSuggestions approve failed: %v", err)
+		}
+		iqs := sent.iqs()
+		wrapper := iqs[0].GetChildByTag("sub_group_suggestions_action")
+		actionNode := wrapper.GetChildByTag("approve")
+		items := actionNode.GetChildrenByTag("sub_group_suggestion")
+		if len(items) != 2 {
+			t.Fatalf("got %d items, want 2", len(items))
+		}
+		if items[0].AttrGetter().JID("jid") != g1 || items[0].AttrGetter().JID("creator") != creatorLID || items[0].AttrGetter().JID("creator_pn") != creatorPN {
+			t.Fatalf("unexpected item[0] attrs: %v", items[0].Attrs)
+		}
+		if _, hasPN := items[1].Attrs["creator_pn"]; hasPN {
+			t.Fatalf("unexpected creator_pn on item[1]: %v", items[1].Attrs)
+		}
+		if len(results) != 2 || results[0].JID != g1 || results[0].Creator != creatorLID || results[0].CreatorUsername != "bob" || results[0].Error != 0 || results[1].Error != 404 {
+			t.Fatalf("unexpected results: %+v", results)
+		}
+	})
+
+	t.Run("reject sends reject action", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "sub_group_suggestions_action",
+				Content: []waBinary.Node{{
+					Tag:     "reject",
+					Content: []waBinary.Node{{Tag: "sub_group_suggestion", Attrs: waBinary.Attrs{"jid": g1, "creator": creatorLID}}},
+				}},
+			})
+		})
+		results, err := cli.UpdateSubGroupSuggestions(ctx, community, []types.SubGroupSuggestionTarget{
+			{JID: g1, Creator: creatorLID},
+		}, SubGroupSuggestionActionReject)
+		if err != nil {
+			t.Fatalf("UpdateSubGroupSuggestions reject failed: %v", err)
+		}
+		wrapper := sent.iqs()[0].GetChildByTag("sub_group_suggestions_action")
+		if _, ok := wrapper.GetOptionalChildByTag("reject"); !ok {
+			t.Fatal("missing reject child")
+		}
+		if len(results) != 1 || results[0].JID != g1 || results[0].Creator != creatorLID {
+			t.Fatalf("unexpected results: %+v", results)
+		}
+	})
+
+	t.Run("cancel omits creator attribute", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "sub_group_suggestions_action",
+				Content: []waBinary.Node{{
+					Tag:     "cancel",
+					Content: []waBinary.Node{{Tag: "sub_group_suggestion", Attrs: waBinary.Attrs{"jid": g1}}},
+				}},
+			})
+		})
+		results, err := cli.UpdateSubGroupSuggestions(ctx, community, []types.SubGroupSuggestionTarget{
+			{JID: g1},
+		}, SubGroupSuggestionActionCancel)
+		if err != nil {
+			t.Fatalf("UpdateSubGroupSuggestions cancel failed: %v", err)
+		}
+		wrapper := sent.iqs()[0].GetChildByTag("sub_group_suggestions_action")
+		cancelNode := wrapper.GetChildByTag("cancel")
+		items := cancelNode.GetChildrenByTag("sub_group_suggestion")
+		if len(items) != 1 || items[0].AttrGetter().JID("jid") != g1 {
+			t.Fatalf("unexpected cancel item: %#v", items)
+		}
+		if _, hasCreator := items[0].Attrs["creator"]; hasCreator {
+			t.Fatalf("cancel must not include creator attr: %v", items[0].Attrs)
+		}
+		if len(results) != 1 || results[0].JID != g1 || results[0].Error != 0 {
+			t.Fatalf("unexpected cancel results: %+v", results)
+		}
+	})
+
+	t.Run("validates arguments and malformed response", func(t *testing.T) {
+		cli := newGroupTestClient(t)
+		if _, err := cli.UpdateSubGroupSuggestions(ctx, community, []types.SubGroupSuggestionTarget{{JID: g1}}, SubGroupSuggestionActionApprove); err == nil {
+			t.Fatal("expected error for approve without creator")
+		}
+		if _, err := cli.UpdateSubGroupSuggestions(ctx, community, []types.SubGroupSuggestionTarget{{JID: g1, Creator: creatorLID}}, "invalid"); err == nil {
+			t.Fatal("expected error for invalid action")
+		}
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+			return iqResult(node, waBinary.Node{
+				Tag: "sub_group_suggestions_action",
+				Content: []waBinary.Node{{
+					Tag:     "approve",
+					Content: []waBinary.Node{{Tag: "sub_group_suggestion", Attrs: waBinary.Attrs{"jid": g1}}},
+				}},
+			})
+		})
+		if _, err := cli.UpdateSubGroupSuggestions(ctx, community, []types.SubGroupSuggestionTarget{{JID: g1, Creator: creatorLID}}, SubGroupSuggestionActionApprove); err == nil {
+			t.Fatal("expected error when approve response omits creator")
+		}
+	})
+}

@@ -167,3 +167,32 @@ type GroupParticipantRequest struct {
 	JID         JID
 	RequestedAt time.Time
 }
+
+// SubGroupSuggestion represents a newly created community subgroup suggestion.
+type SubGroupSuggestion struct {
+	JID              JID
+	ParentJID        JID
+	Creator          JID
+	CreatorPN        JID
+	CreatorUsername  string
+	CreatedAt        time.Time
+	Subject          string
+	Description      string
+	DescriptionError int
+}
+
+// SubGroupSuggestionTarget identifies a pending subgroup suggestion for approve, reject, or cancel actions.
+type SubGroupSuggestionTarget struct {
+	JID       JID
+	Creator   JID
+	CreatorPN JID
+}
+
+// SubGroupSuggestionResult contains the per-suggestion outcome from suggesting existing groups or acting on suggestions.
+type SubGroupSuggestionResult struct {
+	JID             JID
+	Creator         JID
+	CreatorPN       JID
+	CreatorUsername string
+	Error           int
+}

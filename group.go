@@ -205,6 +205,13 @@ func validateGroupJID(jid types.JID) (types.JID, error) {
 	return jid, nil
 }
 
+func validateUserJID(jid types.JID) (types.JID, error) {
+	if jid.IsEmpty() || jid.User == "" || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) || jid.RawAgent != 0 || jid.Device != 0 || jid.Integrator != 0 {
+		return types.EmptyJID, fmt.Errorf("user JID must use s.whatsapp.net or lid without device parts")
+	}
+	return jid, nil
+}
+
 // DeleteCommunity deactivates a parent community group.
 func (cli *Client) DeleteCommunity(ctx context.Context, community types.JID) error {
 	if cli == nil {
@@ -221,6 +228,305 @@ func (cli *Client) DeleteCommunity(ctx context.Context, community types.JID) err
 		return wrapIQError(ErrGroupNotFound, err)
 	}
 	return err
+}
+
+// ReqCreateSubGroupSuggestion contains the parameters for suggesting a new subgroup in a community.
+type ReqCreateSubGroupSuggestion struct {
+	Name                 string
+	Description          string
+	IsLocked             bool
+	IsAnnounce           bool
+	IsHidden             bool
+	JoinApprovalRequired *bool
+	MemberAddMode        types.GroupMemberAddMode
+}
+
+// CreateSubGroupSuggestion suggests a new subgroup to be created in a community.
+func (cli *Client) CreateSubGroupSuggestion(ctx context.Context, community types.JID, req ReqCreateSubGroupSuggestion) (*types.SubGroupSuggestion, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return nil, err
+	}
+	if req.Name == "" {
+		return nil, errors.New("subgroup suggestion subject must not be empty")
+	}
+	children := []waBinary.Node{{
+		Tag:     "subject",
+		Content: req.Name,
+	}}
+	if req.Description != "" {
+		children = append(children, waBinary.Node{
+			Tag: "description",
+			Content: []waBinary.Node{{
+				Tag:     "body",
+				Content: req.Description,
+			}},
+		})
+	}
+	if req.IsLocked {
+		children = append(children, waBinary.Node{Tag: "locked"})
+	}
+	if req.IsAnnounce {
+		children = append(children, waBinary.Node{Tag: "announcement"})
+	}
+	if req.IsHidden {
+		children = append(children, waBinary.Node{Tag: "hidden_group"})
+	}
+	if req.JoinApprovalRequired != nil {
+		state := "off"
+		if *req.JoinApprovalRequired {
+			state = "on"
+		}
+		children = append(children, waBinary.Node{
+			Tag: "membership_approval_mode",
+			Content: []waBinary.Node{{
+				Tag:   "group_join",
+				Attrs: waBinary.Attrs{"state": state},
+			}},
+		})
+	}
+	if req.MemberAddMode != "" {
+		if req.MemberAddMode != types.GroupMemberAddModeAdmin && req.MemberAddMode != types.GroupMemberAddModeAllMember {
+			return nil, errors.New("invalid member add mode, must be 'admin_add' or 'all_member_add'")
+		}
+		children = append(children, waBinary.Node{
+			Tag:     "member_add_mode",
+			Content: string(req.MemberAddMode),
+		})
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag:     "sub_group_suggestion",
+		Content: children,
+	})
+	if err != nil {
+		return nil, err
+	}
+	suggestion, err := parseCreateSubGroupSuggestionResponse(resp, community, req.Name, req.Description)
+	if err != nil {
+		return nil, err
+	}
+	if suggestion.CreatorUsername != "" && suggestion.Creator.Server == types.HiddenUserServer {
+		cli.storeContactUsernamesBestEffort(ctx, []store.ContactUsernameEntry{{
+			JID:      suggestion.Creator,
+			Username: suggestion.CreatorUsername,
+		}})
+	}
+	return suggestion, nil
+}
+
+func parseCreateSubGroupSuggestionResponse(resp *waBinary.Node, community types.JID, subject, description string) (*types.SubGroupSuggestion, error) {
+	node, ok := resp.GetOptionalChildByTag("sub_group_suggestion")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "sub_group_suggestion", In: "response to create subgroup suggestion"}
+	}
+	ag := node.AttrGetter()
+	suggestion := &types.SubGroupSuggestion{
+		JID:             ag.JID("jid"),
+		ParentJID:       community,
+		Creator:         ag.JID("creator"),
+		CreatorPN:       ag.OptionalJIDOrEmpty("creator_pn"),
+		CreatorUsername: ag.OptionalString("creator_username"),
+		CreatedAt:       ag.UnixTime("creation"),
+		Subject:         subject,
+		Description:     description,
+	}
+	if !ag.OK() {
+		return nil, fmt.Errorf("malformed subgroup suggestion response: %w", ag.Error())
+	}
+	if suggestion.JID.Server != types.GroupServer {
+		return nil, fmt.Errorf("subgroup suggestion jid %s is not a group JID", suggestion.JID)
+	}
+	if descNode, hasDesc := node.GetOptionalChildByTag("description"); hasDesc {
+		descAG := descNode.AttrGetter()
+		suggestion.DescriptionError = descAG.OptionalInt("error")
+		if !descAG.OK() {
+			return nil, fmt.Errorf("malformed description element in subgroup suggestion response: %w", descAG.Error())
+		}
+		if suggestion.DescriptionError != 0 {
+			suggestion.Description = ""
+		}
+	}
+	return suggestion, nil
+}
+
+// SuggestExistingSubGroups suggests one or more existing groups to link into a community.
+func (cli *Client) SuggestExistingSubGroups(ctx context.Context, community types.JID, groups []types.JID) ([]types.SubGroupSuggestionResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) == 0 || len(groups) > 1000 {
+		return nil, fmt.Errorf("existing subgroup suggestion requires between 1 and 1000 groups, got %d", len(groups))
+	}
+	children := make([]waBinary.Node, len(groups))
+	for i, groupJID := range groups {
+		groupJID, err = validateGroupJID(groupJID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid subgroup JID at index %d: %w", i, err)
+		}
+		children[i] = waBinary.Node{
+			Tag:   "group",
+			Attrs: waBinary.Attrs{"jid": groupJID},
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag:     "sub_group_suggestion",
+		Content: children,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseExistingSubGroupSuggestionsResponse(resp)
+}
+
+func parseExistingSubGroupSuggestionsResponse(resp *waBinary.Node) ([]types.SubGroupSuggestionResult, error) {
+	node, ok := resp.GetOptionalChildByTag("sub_group_suggestion")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "sub_group_suggestion", In: "response to existing subgroup suggestions"}
+	}
+	groupNodes := node.GetChildrenByTag("group")
+	if len(groupNodes) == 0 {
+		return nil, &ElementMissingError{Tag: "group", In: "response to existing subgroup suggestions"}
+	}
+	results := make([]types.SubGroupSuggestionResult, len(groupNodes))
+	for i := range groupNodes {
+		ag := groupNodes[i].AttrGetter()
+		jid := ag.JID("jid")
+		errCode := ag.OptionalInt("error")
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed group element in subgroup suggestion response: %w", ag.Error())
+		}
+		if jid.Server != types.GroupServer {
+			return nil, fmt.Errorf("subgroup suggestion group jid %s is not a group JID", jid)
+		}
+		results[i] = types.SubGroupSuggestionResult{
+			JID:   jid,
+			Error: errCode,
+		}
+	}
+	return results, nil
+}
+
+// SubGroupSuggestionAction specifies the moderation action for pending community subgroup suggestions.
+type SubGroupSuggestionAction string
+
+const (
+	SubGroupSuggestionActionApprove SubGroupSuggestionAction = "approve"
+	SubGroupSuggestionActionReject  SubGroupSuggestionAction = "reject"
+	SubGroupSuggestionActionCancel  SubGroupSuggestionAction = "cancel"
+)
+
+// UpdateSubGroupSuggestions approves, rejects, or cancels pending community subgroup suggestions.
+//
+// Approve and reject require each target to specify both JID and Creator (with optional CreatorPN).
+// Cancel requires only JID on each target.
+func (cli *Client) UpdateSubGroupSuggestions(ctx context.Context, community types.JID, suggestions []types.SubGroupSuggestionTarget, action SubGroupSuggestionAction) ([]types.SubGroupSuggestionResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case SubGroupSuggestionActionApprove, SubGroupSuggestionActionReject, SubGroupSuggestionActionCancel:
+	default:
+		return nil, fmt.Errorf("invalid subgroup suggestion action %q", action)
+	}
+	if len(suggestions) == 0 || len(suggestions) > 1000 {
+		return nil, fmt.Errorf("subgroup suggestion action requires between 1 and 1000 suggestions, got %d", len(suggestions))
+	}
+	nodes := make([]waBinary.Node, len(suggestions))
+	for i, target := range suggestions {
+		groupJID, err := validateGroupJID(target.JID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid suggestion group JID at index %d: %w", i, err)
+		}
+		attrs := waBinary.Attrs{"jid": groupJID}
+		if action != SubGroupSuggestionActionCancel {
+			creator, err := validateUserJID(target.Creator)
+			if err != nil {
+				return nil, fmt.Errorf("invalid suggestion creator JID at index %d: %w", i, err)
+			}
+			attrs["creator"] = creator
+			if !target.CreatorPN.IsEmpty() {
+				creatorPN, err := validateUserJID(target.CreatorPN)
+				if err != nil {
+					return nil, fmt.Errorf("invalid suggestion creator PN at index %d: %w", i, err)
+				}
+				attrs["creator_pn"] = creatorPN
+			}
+		}
+		nodes[i] = waBinary.Node{
+			Tag:   "sub_group_suggestion",
+			Attrs: attrs,
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag: "sub_group_suggestions_action",
+		Content: []waBinary.Node{{
+			Tag:     string(action),
+			Content: nodes,
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	results, usernames, err := parseSubGroupSuggestionsActionResponse(resp, action)
+	if err != nil {
+		return nil, err
+	}
+	cli.storeContactUsernamesBestEffort(ctx, usernames)
+	return results, nil
+}
+
+func parseSubGroupSuggestionsActionResponse(resp *waBinary.Node, action SubGroupSuggestionAction) ([]types.SubGroupSuggestionResult, []store.ContactUsernameEntry, error) {
+	wrapper, ok := resp.GetOptionalChildByTag("sub_group_suggestions_action")
+	if !ok {
+		return nil, nil, &ElementMissingError{Tag: "sub_group_suggestions_action", In: "response to subgroup suggestions action"}
+	}
+	actionNode, ok := wrapper.GetOptionalChildByTag(string(action))
+	if !ok {
+		return nil, nil, &ElementMissingError{Tag: string(action), In: "response to subgroup suggestions action"}
+	}
+	items := actionNode.GetChildrenByTag("sub_group_suggestion")
+	if len(items) == 0 {
+		return nil, nil, &ElementMissingError{Tag: "sub_group_suggestion", In: "response to subgroup suggestions action"}
+	}
+	results := make([]types.SubGroupSuggestionResult, len(items))
+	var usernames []store.ContactUsernameEntry
+	for i := range items {
+		ag := items[i].AttrGetter()
+		res := types.SubGroupSuggestionResult{
+			JID:   ag.JID("jid"),
+			Error: ag.OptionalInt("error"),
+		}
+		if action != SubGroupSuggestionActionCancel {
+			res.Creator = ag.JID("creator")
+			res.CreatorPN = ag.OptionalJIDOrEmpty("creator_pn")
+			res.CreatorUsername = ag.OptionalString("creator_username")
+		}
+		if !ag.OK() {
+			return nil, nil, fmt.Errorf("malformed subgroup suggestion result: %w", ag.Error())
+		}
+		if res.JID.Server != types.GroupServer {
+			return nil, nil, fmt.Errorf("subgroup suggestion result jid %s is not a group JID", res.JID)
+		}
+		if res.CreatorUsername != "" && res.Creator.Server == types.HiddenUserServer {
+			usernames = append(usernames, store.ContactUsernameEntry{
+				JID:      res.Creator,
+				Username: res.CreatorUsername,
+			})
+		}
+		results[i] = res
+	}
+	return results, usernames, nil
 }
 
 type ParticipantChange string
