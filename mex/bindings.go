@@ -24,13 +24,17 @@ const (
 	BizQueryOrder                         OperationName = "BizQueryOrder"
 	DeleteNewsletter                      OperationName = "DeleteNewsletter"
 	NewsletterAddPaidPartnershipLabel     OperationName = "NewsletterAddPaidPartnershipLabel"
+	NewsletterCreateEnforcementAppeal     OperationName = "NewsletterCreateEnforcementAppeal"
+	NewsletterCreateReportAppeal          OperationName = "NewsletterCreateReportAppeal"
 	NewsletterDirectoryCategoriesPreview  OperationName = "NewsletterDirectoryCategoriesPreview"
 	NewsletterDirectoryList               OperationName = "NewsletterDirectoryList"
 	NewsletterDirectorySearch             OperationName = "NewsletterDirectorySearch"
+	NewsletterEnforcements                OperationName = "NewsletterEnforcements"
 	NewsletterLabelAIContent              OperationName = "NewsletterLabelAIContent"
 	NewsletterPollVoters                  OperationName = "NewsletterPollVoters"
 	NewsletterQuestionResponseStateUpdate OperationName = "NewsletterQuestionResponseStateUpdate"
 	NewsletterReactionSenders             OperationName = "NewsletterReactionSenders"
+	NewsletterReports                     OperationName = "NewsletterReports"
 	NewsletterSimilar                     OperationName = "NewsletterSimilar"
 	QueryCatalog                          OperationName = "QueryCatalog"
 	QueryCatalogProduct                   OperationName = "QueryCatalogProduct"
@@ -51,13 +55,17 @@ var operations = map[OperationName]Operation{
 	BizQueryOrder:                         {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
 	DeleteNewsletter:                      {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
 	NewsletterAddPaidPartnershipLabel:     {Name: NewsletterAddPaidPartnershipLabel, DocumentID: "26102375079404865", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_label_paid_partnership"},
+	NewsletterCreateEnforcementAppeal:     {Name: NewsletterCreateEnforcementAppeal, DocumentID: "9848815108513025", Kind: KindMutation, ResponseDiscriminator: "xwa2_create_enforcement_appeal"},
+	NewsletterCreateReportAppeal:          {Name: NewsletterCreateReportAppeal, DocumentID: "27103316329328467", Kind: KindMutation, ResponseDiscriminator: "xwa2_create_channel_report_appeal_v2"},
 	NewsletterDirectoryCategoriesPreview:  {Name: NewsletterDirectoryCategoriesPreview, DocumentID: "35266481849605779", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_directory_category_preview"},
 	NewsletterDirectoryList:               {Name: NewsletterDirectoryList, DocumentID: "26125047313831973", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_directory_list"},
 	NewsletterDirectorySearch:             {Name: NewsletterDirectorySearch, DocumentID: "26301059626252132", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_directory_search"},
+	NewsletterEnforcements:                {Name: NewsletterEnforcements, DocumentID: "27835373536068060", Kind: KindQuery, ResponseDiscriminator: "xwa2_channel_enforcements"},
 	NewsletterLabelAIContent:              {Name: NewsletterLabelAIContent, DocumentID: "27909718265289596", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_label_ai_content"},
 	NewsletterPollVoters:                  {Name: NewsletterPollVoters, DocumentID: "9407762219322536", Kind: KindQuery, ResponseDiscriminator: "voter_list"},
 	NewsletterQuestionResponseStateUpdate: {Name: NewsletterQuestionResponseStateUpdate, DocumentID: "24636260219323456", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_question_response_state_update"},
 	NewsletterReactionSenders:             {Name: NewsletterReactionSenders, DocumentID: "29575462448733991", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_reaction_sender_list"},
+	NewsletterReports:                     {Name: NewsletterReports, DocumentID: "35936238352686172", Kind: KindQuery, ResponseDiscriminator: "xwa2_channels_reports"},
 	NewsletterSimilar:                     {Name: NewsletterSimilar, DocumentID: "26217043484590756", Kind: KindQuery, ResponseDiscriminator: "xwa2_newsletters_similar"},
 	QueryCatalog:                          {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
 	QueryCatalogProduct:                   {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},

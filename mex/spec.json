@@ -12,6 +12,16 @@
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_label_paid_partnership"
     },
+    "NewsletterCreateEnforcementAppeal": {
+      "documentId": "9848815108513025",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_create_enforcement_appeal"
+    },
+    "NewsletterCreateReportAppeal": {
+      "documentId": "27103316329328467",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_create_channel_report_appeal_v2"
+    },
     "NewsletterDirectoryCategoriesPreview": {
       "documentId": "35266481849605779",
       "kind": "query",
@@ -26,6 +36,11 @@
       "documentId": "26301059626252132",
       "kind": "query",
       "responseDiscriminator": "xwa2_newsletters_directory_search"
+    },
+    "NewsletterEnforcements": {
+      "documentId": "27835373536068060",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_channel_enforcements"
     },
     "NewsletterLabelAIContent": {
       "documentId": "27909718265289596",
@@ -46,6 +61,11 @@
       "documentId": "29575462448733991",
       "kind": "query",
       "responseDiscriminator": "xwa2_newsletters_reaction_sender_list"
+    },
+    "NewsletterReports": {
+      "documentId": "35936238352686172",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_channels_reports"
     },
     "NewsletterSimilar": {
       "documentId": "26217043484590756",

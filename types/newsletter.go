@@ -305,6 +305,158 @@ const (
 	NewsletterLabelMessageTypeStatus  NewsletterLabelMessageType = "STATUS"
 )
 
+type NewsletterEnforcementType string
+
+const (
+	NewsletterEnforcementTypeSuspend                NewsletterEnforcementType = "SUSPEND"
+	NewsletterEnforcementTypeSuspendInform          NewsletterEnforcementType = "SUSPEND_INFORM"
+	NewsletterEnforcementTypeGeosuspend             NewsletterEnforcementType = "GEOSUSPEND"
+	NewsletterEnforcementTypeGeosuspendInform       NewsletterEnforcementType = "GEOSUSPEND_INFORM"
+	NewsletterEnforcementTypeViolatingMessage       NewsletterEnforcementType = "VIOLATING_MSG"
+	NewsletterEnforcementTypeProfilePictureDeletion NewsletterEnforcementType = "PROFILE_PICTURE_DELETION"
+	NewsletterEnforcementTypeAdminProfile           NewsletterEnforcementType = "ADMIN_PROFILE"
+)
+
+type NewsletterAppealState string
+
+const (
+	NewsletterAppealStateNotAppealed        NewsletterAppealState = "NOT_APPEALED"
+	NewsletterAppealStateNonAppealable      NewsletterAppealState = "NON_APPEALABLE"
+	NewsletterAppealStatePending            NewsletterAppealState = "PENDING"
+	NewsletterAppealStateSuccess            NewsletterAppealState = "SUCCESS"
+	NewsletterAppealStateReject             NewsletterAppealState = "REJECT"
+	NewsletterAppealStateContentUnavailable NewsletterAppealState = "CONTENT_UNAVAILABLE"
+)
+
+type NewsletterReportStatus string
+
+const (
+	NewsletterReportStatusPending            NewsletterReportStatus = "PENDING"
+	NewsletterReportStatusSuccess            NewsletterReportStatus = "SUCCESS"
+	NewsletterReportStatusFail               NewsletterReportStatus = "FAIL"
+	NewsletterReportStatusContentUnavailable NewsletterReportStatus = "CONTENT_UNAVAILABLE"
+)
+
+type NewsletterViolatingContentType string
+
+const (
+	NewsletterViolatingContentTypeMessage NewsletterViolatingContentType = "MESSAGE"
+	NewsletterViolatingContentTypeStatus  NewsletterViolatingContentType = "STATUS"
+)
+
+type NewsletterReportContentType string
+
+const (
+	NewsletterReportContentTypeChannel  NewsletterReportContentType = "channel"
+	NewsletterReportContentTypeMessage  NewsletterReportContentType = "message"
+	NewsletterReportContentTypeStatus   NewsletterReportContentType = "status"
+	NewsletterReportContentTypeResponse NewsletterReportContentType = "response"
+)
+
+type NewsletterAppealReasonOption struct {
+	Reason string `json:"reason"`
+	// Label is localized display text for the option, not authoritative state.
+	Label string `json:"label"`
+}
+
+// NewsletterEnforcementPolicyInfo holds localized display copy returned for the
+// requested locale. Do not infer enforcement state or appealability from it;
+// use the structured state fields on NewsletterEnforcement instead.
+type NewsletterEnforcementPolicyInfo struct {
+	Overview        string `json:"overview,omitempty"`
+	Headline        string `json:"headline,omitempty"`
+	Subtitle        string `json:"subtitle,omitempty"`
+	Explanation     string `json:"explanation,omitempty"`
+	AdminDisclaimer string `json:"admin_disclaimer,omitempty"`
+}
+
+type NewsletterEnforcementTargetContent struct {
+	ContentType NewsletterViolatingContentType
+	ServerID    MessageServerID
+}
+
+type NewsletterEnforcementAdminProfile struct {
+	ID                string
+	Name              string
+	PictureID         string
+	PictureDirectPath string
+}
+
+type NewsletterIPViolationReportData struct {
+	ReportFBID    string
+	AppealFormURL string
+	ReporterEmail string
+	ReporterName  string
+}
+
+type NewsletterEnforcementExtraData struct {
+	IPViolationReportData *NewsletterIPViolationReportData
+	TargetContent         *NewsletterEnforcementTargetContent
+	AdminProfile          *NewsletterEnforcementAdminProfile
+	AppealFormURL         string
+	EnforcingEntityName   string
+	OriginWorkflow        string
+	OriginLegalBasis      string
+}
+
+type NewsletterEnforcement struct {
+	EnforcementID     string
+	EnforcementType   NewsletterEnforcementType
+	CreationTime      time.Time
+	AppealCreation    time.Time
+	AppealState       NewsletterAppealState
+	ViolationCategory string
+	EnforcementSource string
+	AppealReasons     []NewsletterAppealReasonOption
+	ExtraData         *NewsletterEnforcementExtraData
+	ViolatingContent  *NewsletterEnforcementTargetContent
+	CountryCodes      []string
+	// PolicyInformation is localized display text only, not state.
+	PolicyInformation *NewsletterEnforcementPolicyInfo
+}
+
+type NewsletterEnforcements struct {
+	Suspensions             []*NewsletterEnforcement
+	GeoSuspensions          []*NewsletterEnforcement
+	ViolatingMessages       []*NewsletterEnforcement
+	ProfilePictureDeletions []*NewsletterEnforcement
+	AdminProfiles           []*NewsletterEnforcement
+}
+
+type NewsletterEnforcementAppealResult struct {
+	CreationTime time.Time
+	State        NewsletterAppealState
+}
+
+type NewsletterReportContentData struct {
+	ContentType      NewsletterReportContentType
+	MessageServerID  MessageServerID
+	StatusServerID   string
+	ResponseServerID MessageServerID
+	QuestionServerID MessageServerID
+	NotifyName       string
+}
+
+type NewsletterReportAppeal struct {
+	State        NewsletterAppealState
+	Reason       string
+	CreationTime time.Time
+	ReportID     string
+	AppealID     string
+}
+
+type NewsletterReport struct {
+	ReportID            string
+	Status              NewsletterReportStatus
+	CreationTime        time.Time
+	LastUpdateTime      time.Time
+	ChannelName         string
+	ChannelJID          JID
+	AppealReasonOptions []NewsletterAppealReasonOption
+	ContentData         NewsletterReportContentData
+	Appeal              *NewsletterReportAppeal
+}
+
 type GraphQLErrorExtensions struct {
 	ErrorCode   int    `json:"error_code"`
 	IsRetryable bool   `json:"is_retryable"`
