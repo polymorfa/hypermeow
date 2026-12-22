@@ -298,7 +298,8 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 
 	var fbSKDM *waMsgTransport.MessageTransport_Protocol_Ancillary_SenderKeyDistributionMessage
 	var fbDSM *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage
-	if receipt.IsGroup {
+	isStatusReactionRetry := isStatusReaction(receipt.Chat, msg.wa)
+	if receipt.IsGroup && !isStatusReactionRetry {
 		builder := groups.NewGroupSessionBuilder(cli.Store, pbSerializer)
 		senderKeyName := protocol.NewSenderKeyName(receipt.Chat.String(), cli.getOwnLID().SignalAddress())
 		signalSKDMessage, err := builder.Create(ctx, senderKeyName)
@@ -453,8 +454,12 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	var content []waBinary.Node
 	if msg.wa != nil {
+		var extraParams nodeExtraParams
+		if isStatusReactionRetry {
+			extraParams.metaNode = statusReactionMetaNode(nil)
+		}
 		content = cli.getMessageContent(
-			*encrypted, msg.wa, attrs, includeDeviceIdentity, nodeExtraParams{},
+			*encrypted, msg.wa, attrs, includeDeviceIdentity, extraParams,
 		)
 	} else {
 		content = []waBinary.Node{
