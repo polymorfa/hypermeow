@@ -295,8 +295,9 @@ const (
 type UnavailableType string
 
 const (
-	UnavailableTypeUnknown  UnavailableType = ""
-	UnavailableTypeViewOnce UnavailableType = "view_once"
+	UnavailableTypeUnknown    UnavailableType = ""
+	UnavailableTypeViewOnce   UnavailableType = "view_once"
+	UnavailableTypeSenderDrop UnavailableType = "sender_drop"
 )
 
 // RemoteMessage is emitted by a client whose Signal keys are remote (see

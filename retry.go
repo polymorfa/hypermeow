@@ -519,6 +519,46 @@ func (cli *Client) delayedRequestMessageFromPhone(info *types.MessageInfo) {
 	cli.immediateRequestMessageFromPhone(ctx, info)
 }
 
+// Matches WAWebABPropsConfigs placeholder_message_resend_maximum_days_limit (14 days).
+const placeholderMessageResendMaxAge = 14 * 24 * time.Hour
+
+func (cli *Client) isPlaceholderMessageTooOld(ts time.Time) bool {
+	if ts.IsZero() {
+		return false
+	}
+	now := time.Now().Add(time.Duration(cli.serverTimeOffset.Load()))
+	return now.Sub(ts) > placeholderMessageResendMaxAge
+}
+
+func (cli *Client) shouldRequestUnavailablePlaceholder(node *waBinary.Node, info *types.MessageInfo, uType events.UnavailableType, isHosted bool) bool {
+	if info.Category == "peer" {
+		return false
+	}
+	if _, hasBot := node.GetOptionalChildByTag("bot"); hasBot {
+		return false
+	}
+	if isHosted || uType == events.UnavailableTypeViewOnce || uType == events.UnavailableTypeSenderDrop {
+		return false
+	}
+	return !cli.isPlaceholderMessageTooOld(info.Timestamp)
+}
+
+func hasHideDecryptFail(node *waBinary.Node) bool {
+	for _, child := range node.GetChildren() {
+		if (child.Tag == "enc" || child.Tag == "meta") && child.AttrGetter().OptionalString("decrypt-fail") == string(events.DecryptFailHide) {
+			return true
+		}
+	}
+	return false
+}
+
+func (cli *Client) shouldRequestRetryPlaceholder(node *waBinary.Node, info *types.MessageInfo) bool {
+	if info.Category == "peer" || hasHideDecryptFail(node) {
+		return false
+	}
+	return !cli.isPlaceholderMessageTooOld(info.Timestamp)
+}
+
 func (cli *Client) immediateRequestMessageFromPhone(ctx context.Context, info *types.MessageInfo) {
 	_, err := cli.SendPeerMessage(ctx, cli.BuildUnavailableMessageRequest(info.Chat, info.Sender, info.ID))
 	if err != nil {
@@ -569,7 +609,7 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 		return
 	}
 	cli.validatePreKeyDigestForRetry(ctx, retryCount)
-	if retryCount == 1 {
+	if retryCount == 1 && cli.shouldRequestRetryPlaceholder(node, info) {
 		if cli.SynchronousAck {
 			cli.immediateRequestMessageFromPhone(ctx, info)
 		} else {
