@@ -1238,6 +1238,12 @@ func (cli *Client) preparePeerMessageNode(
 	}, nil
 }
 
+// getNativeFlowResponseName returns the native_flow_name of <enc> for a response
+// to a native flow button (WAWebSendMsgCreateFanoutStanza).
+func getNativeFlowResponseName(msg *waE2E.Message) string {
+	return unwrapBusinessMessage(msg).GetInteractiveResponseMessage().GetNativeFlowResponseMessage().GetName()
+}
+
 // getMessageContent retains the supplied encrypted node and appends optional
 // device, poll, caller-supplied and business-format metadata for the relay.
 func (cli *Client) getMessageContent(
@@ -1320,9 +1326,12 @@ func (cli *Client) prepareMessageNode(
 
 	msgType := getTypeFromMessage(message)
 	encAttrs := waBinary.Attrs{}
-	// Only include encMediaType for 1:1 messages (groups don't have a device-sent message plaintext)
+	// Only include encMediaType and native_flow_name for 1:1 messages (groups don't have a device-sent message plaintext)
 	if encMediaType := getMediaTypeFromMessage(message); dsmPlaintext != nil && encMediaType != "" {
 		encAttrs["mediatype"] = encMediaType
+	}
+	if name := getNativeFlowResponseName(message); dsmPlaintext != nil && name != "" {
+		encAttrs["native_flow_name"] = name
 	}
 	attrs := waBinary.Attrs{
 		"id":   id,
