@@ -401,53 +401,6 @@ func (cli *Client) BuildPollVote(ctx context.Context, pollInfo *types.MessageInf
 	return &waE2E.Message{PollUpdateMessage: pollUpdate}, err
 }
 
-// BuildEventResponse builds an encrypted RSVP for an event, including any extra guests.
-func (cli *Client) BuildEventResponse(ctx context.Context, eventInfo *types.MessageInfo, response waE2E.EventResponseMessage_EventResponseType, extraGuestCount int32) (*waE2E.Message, error) {
-	encrypted, err := cli.EncryptEventResponse(ctx, eventInfo, &waE2E.EventResponseMessage{
-		Response: response.Enum(), TimestampMS: new(time.Now().UnixMilli()), ExtraGuestCount: new(extraGuestCount),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &waE2E.Message{EncEventResponseMessage: encrypted}, nil
-}
-
-// EncryptEventResponse encrypts an RSVP with the original event's message secret.
-func (cli *Client) EncryptEventResponse(ctx context.Context, eventInfo *types.MessageInfo, resp *waE2E.EventResponseMessage) (*waE2E.EncEventResponseMessage, error) {
-	plaintext, err := proto.Marshal(resp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal event response: %w", err)
-	}
-	ownID := cli.getOwnLID()
-	if eventInfo.Sender.Server == types.DefaultUserServer {
-		ownID = cli.getOwnID()
-	}
-	ciphertext, iv, err := cli.encryptMsgSecret(ctx, ownID, eventInfo.Chat, eventInfo.Sender, eventInfo.ID, EncSecretEventResponse, plaintext)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encrypt event response: %w", err)
-	}
-	return &waE2E.EncEventResponseMessage{
-		EventCreationMessageKey: getKeyFromInfo(eventInfo), EncPayload: ciphertext, EncIV: iv,
-	}, nil
-}
-
-// DecryptEventResponse decrypts an RSVP received for an event.
-func (cli *Client) DecryptEventResponse(ctx context.Context, evt *events.Message) (*waE2E.EventResponseMessage, error) {
-	response := evt.Message.GetEncEventResponseMessage()
-	if response == nil {
-		return nil, ErrNotEventResponseMessage
-	}
-	plaintext, err := cli.decryptMsgSecret(ctx, evt, EncSecretEventResponse, response, response.GetEventCreationMessageKey())
-	if err != nil {
-		return nil, fmt.Errorf("failed to decrypt event response: %w", err)
-	}
-	var result waE2E.EventResponseMessage
-	if err = proto.Unmarshal(plaintext, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode event response: %w", err)
-	}
-	return &result, nil
-}
-
 // BuildPollCreation builds a poll creation message with the given poll name, options and maximum number of selections.
 // The built message can be sent normally using Client.SendMessage.
 //

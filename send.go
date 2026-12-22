@@ -1029,8 +1029,6 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return getTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ReactionMessage != nil, msg.EncReactionMessage != nil:
 		return "reaction"
-	case eventType(msg) != "":
-		return "event"
 	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil:
 		return "poll"
 	case getMediaTypeFromMessage(msg) != "":
@@ -1162,21 +1160,8 @@ func getButtonAttributes(msg *waE2E.Message) waBinary.Attrs {
 	return waBinary.Attrs{}
 }
 
-func eventType(msg *waE2E.Message) string {
-	switch {
-	case msg.GetEventMessage() != nil:
-		return "creation"
-	case msg.GetEncEventResponseMessage() != nil:
-		return "response"
-	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_EVENT_EDIT:
-		return "edit"
-	default:
-		return ""
-	}
-}
-
 func hideDecryptFailure(msg *waE2E.Message) bool {
-	return msg.GetPollUpdateMessage() != nil || msg.GetEncEventResponseMessage() != nil || msg.GetKeepInChatMessage() != nil
+	return msg.GetPollUpdateMessage() != nil || msg.GetKeepInChatMessage() != nil
 }
 
 const RemoveReactionText = ""
@@ -1287,10 +1272,6 @@ func (cli *Client) getMessageContent(
 				"polltype": pollType,
 			},
 		})
-	}
-
-	if kind := eventType(message); kind != "" {
-		content = append(content, waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{"event_type": kind}})
 	}
 
 	if extraParams.botNode != nil {

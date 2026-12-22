@@ -157,7 +157,6 @@ var (
 	ErrNotEncryptedReactionMessage   = errors.New("given message isn't an encrypted reaction message")
 	ErrNotEncryptedCommentMessage    = errors.New("given message isn't an encrypted comment message")
 	ErrNotSecretEncryptedMessage     = errors.New("given message isn't a secret encrypted message")
-	ErrNotEventResponseMessage       = errors.New("given message is not an encrypted event response")
 	ErrNotPollUpdateMessage          = errors.New("given message isn't a poll update message")
 )
 
