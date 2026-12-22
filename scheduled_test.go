@@ -368,7 +368,7 @@ func TestPrepareScheduledMessageCryptoAndSecret(t *testing.T) {
 		orig := &waE2E.Message{Conversation: proto.String("see you at 9")}
 		snapshot := proto.Clone(orig).(*waE2E.Message)
 
-		prepared, err := prepareScheduledMessage(orig)
+		prepared, err := prepareScheduledMessage(orig, "")
 		if err != nil {
 			t.Fatalf("prepareScheduledMessage: %v", err)
 		}
@@ -441,7 +441,7 @@ func TestPrepareScheduledMessageCryptoAndSecret(t *testing.T) {
 				MessageSecret: existingSecret,
 			},
 		}
-		prepared, err := prepareScheduledMessage(orig)
+		prepared, err := prepareScheduledMessage(orig, "")
 		if err != nil {
 			t.Fatalf("prepareScheduledMessage: %v", err)
 		}
@@ -789,6 +789,8 @@ func TestSendScheduledMessageValidationErrors(t *testing.T) {
 		{"inline bot", h.peerLID, text, SendRequestExtra{InlineBotJID: types.MetaAIJID, ScheduledAt: future}, ErrScheduledMessageUnsupported},
 		{"media handle", h.peerLID, text, SendRequestExtra{MediaHandle: "h", ScheduledAt: future}, ErrScheduledMessageUnsupported},
 		{"poll message", h.peerLID, &waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: proto.String("q")}}, SendRequestExtra{ScheduledAt: future}, ErrScheduledMessageUnsupported},
+		{"blank reveal key ID", h.peerLID, text, SendRequestExtra{ScheduledAt: future, RevealKeyID: " "}, ErrScheduledMessageUnsupported},
+		{"reveal key ID without time", h.peerLID, text, SendRequestExtra{RevealKeyID: "id"}, ErrScheduledMessageUnsupported},
 		{"guarded send", h.peerLID, text, SendRequestExtra{
 			ID:          "G1",
 			ScheduledAt: future,
@@ -1001,6 +1003,7 @@ func TestUnscheduleMessageValidationErrors(t *testing.T) {
 		{"status", types.StatusBroadcastJID, "ID", rkid, nil, ErrScheduledMessageUnsupported},
 		{"device jid", types.JID{User: "123", Device: 1, Server: types.DefaultUserServer}, "ID", rkid, nil, ErrRecipientADJID},
 		{"with ScheduledAt", h.peerLID, "ID", rkid, []SendRequestExtra{{ScheduledAt: future}}, ErrScheduledMessageUnsupported},
+		{"with RevealKeyID", h.peerLID, "ID", rkid, []SendRequestExtra{{RevealKeyID: rkid}}, ErrScheduledMessageUnsupported},
 		{"with Peer", h.peerLID, "ID", rkid, []SendRequestExtra{{Peer: true}}, ErrScheduledMessageUnsupported},
 		{"with InlineBotJID", h.peerLID, "ID", rkid, []SendRequestExtra{{InlineBotJID: types.MetaAIJID}}, ErrScheduledMessageUnsupported},
 		{"with MediaHandle", h.peerLID, "ID", rkid, []SendRequestExtra{{MediaHandle: "h"}}, ErrScheduledMessageUnsupported},
@@ -1021,6 +1024,7 @@ func TestUnscheduleMessageValidationErrors(t *testing.T) {
 }
 
 func TestSendScheduledMessageTextAndMetaMerge(t *testing.T) {
+	const rkid = "550e8400-e29b-41d4-a716-446655440000"
 	h := newScheduledTestHarness(t)
 	future := time.Now().Add(time.Hour).Truncate(time.Second)
 
@@ -1029,6 +1033,7 @@ func TestSendScheduledMessageTextAndMetaMerge(t *testing.T) {
 	}, SendRequestExtra{
 		ID:          "3EB0SCHEDTXT",
 		ScheduledAt: future,
+		RevealKeyID: rkid,
 		Meta: &types.MsgMetaInfo{
 			ThreadMessageID:        "THREAD1",
 			ThreadMessageSenderJID: h.peerLID,
@@ -1061,7 +1066,7 @@ func TestSendScheduledMessageTextAndMetaMerge(t *testing.T) {
 		t.Fatalf("unexpected merged <meta>: %s", meta)
 	}
 	keyNode, ok := meta.GetOptionalChildByTag("key")
-	if !ok || keyNode.AttrGetter().String("rkid") != resp.RevealKeyID {
+	if !ok || keyNode.AttrGetter().String("rkid") != rkid || resp.RevealKeyID != rkid {
 		t.Fatalf("unexpected <key>: %s", keyNode)
 	}
 }

@@ -127,7 +127,7 @@ func validateSchedulableMessage(msg *waE2E.Message) error {
 	}
 }
 
-func prepareScheduledMessage(original *waE2E.Message) (*preparedScheduledMessage, error) {
+func prepareScheduledMessage(original *waE2E.Message, revealKeyID string) (*preparedScheduledMessage, error) {
 	stanzaType := getTypeFromMessage(original)
 	mediaType := getMediaTypeFromMessage(original)
 
@@ -167,7 +167,9 @@ func prepareScheduledMessage(original *waE2E.Message) (*preparedScheduledMessage
 		return nil, fmt.Errorf("failed to encrypt scheduled message: %w", err)
 	}
 
-	revealKeyID := uuid.NewString()
+	if revealKeyID == "" {
+		revealKeyID = uuid.NewString()
+	}
 	wrapped := &waE2E.Message{
 		ConditionalRevealMessage: &waE2E.ConditionalRevealMessage{
 			EncPayload:                   encPayload,
@@ -264,7 +266,7 @@ func (cli *Client) UnscheduleMessage(
 	if err := validateScheduledChat(chat); err != nil {
 		return SendResponse{}, err
 	}
-	if !req.ScheduledAt.IsZero() || req.Peer || !req.InlineBotJID.IsEmpty() || req.GuardedSend != nil || req.MediaHandle != "" {
+	if !req.ScheduledAt.IsZero() || req.RevealKeyID != "" || req.Peer || !req.InlineBotJID.IsEmpty() || req.GuardedSend != nil || req.MediaHandle != "" {
 		return SendResponse{}, fmt.Errorf("%w: incompatible send options for unscheduling", ErrScheduledMessageUnsupported)
 	}
 	if req.ID == messageID {

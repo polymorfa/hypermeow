@@ -185,6 +185,12 @@ type SendRequestExtra struct {
 	// Only text, image and video messages (not view-once) in individual chats and
 	// non-announcement groups can be scheduled.
 	ScheduledAt time.Time
+
+	// RevealKeyID sets the ID of the reveal key of a scheduled message, so that
+	// it can be stored before sending. Use a new ID, such as a random UUID, for
+	// each message. When empty, one is generated and returned in
+	// SendResponse.RevealKeyID. It requires ScheduledAt.
+	RevealKeyID string
 }
 
 // SendMessage sends the given message.
@@ -254,6 +260,10 @@ func (cli *Client) sendMessage(ctx context.Context, to types.JID, message *waE2E
 	}
 	if unschedule == nil && unwrapBusinessMessage(message).GetButtonsMessage() != nil {
 		err = ErrButtonsMessageUnsupported
+		return
+	}
+	if req.RevealKeyID != "" && (!isScheduled || strings.TrimSpace(req.RevealKeyID) != req.RevealKeyID) {
+		err = fmt.Errorf("%w: invalid reveal key ID", ErrScheduledMessageUnsupported)
 		return
 	}
 	if isScheduled {
@@ -452,7 +462,7 @@ func (cli *Client) sendMessage(ctx context.Context, to types.JID, message *waE2E
 		extraParams.metaNode = mergeScheduledMetaNode(extraParams.metaNode, unschedule.revealKeyID, time.Time{}, nil)
 	} else if isScheduled {
 		var prepared *preparedScheduledMessage
-		prepared, err = prepareScheduledMessage(message)
+		prepared, err = prepareScheduledMessage(message, req.RevealKeyID)
 		if err != nil {
 			return
 		}
