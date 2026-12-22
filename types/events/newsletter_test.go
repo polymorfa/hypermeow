@@ -72,3 +72,45 @@ func TestNewsletterMilestoneWithoutMessageHasNoPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestNewsletterAdminMetadataUpdateUnmarshalJSON(t *testing.T) {
+	var evt NewsletterAdminMetadataUpdate
+	raw := `{"id":"123@newsletter","thread_metadata":{"geo_states":[{"country_code":"US","state":{"type":"ACTIVE"}}]},"messages":{"edges":[{"node":{"server_id":7,"message_delivery_update":{"issue":{"code":"NONE"}}}}]},"admin_profile":{"id":"p1","name":"Desk"}}`
+	if err := json.Unmarshal([]byte(raw), &evt); err != nil {
+		t.Fatal(err)
+	}
+	if !evt.AdminProfilePresent || evt.AdminProfile == nil || evt.AdminProfile.Name != "Desk" {
+		t.Fatalf("unexpected admin profile: %+v", evt)
+	}
+	if len(evt.MessageUpdates) != 1 || evt.MessageUpdates[0].ServerID != 7 || evt.MessageUpdates[0].Issue.Code != "NONE" {
+		t.Fatalf("unexpected message updates: %+v", evt.MessageUpdates)
+	}
+	if len(evt.GeoStates) != 1 || evt.GeoStates[0].CountryCode != "US" {
+		t.Fatalf("unexpected geo states: %+v", evt.GeoStates)
+	}
+
+	var bad NewsletterAdminMetadataUpdate
+	if err := json.Unmarshal([]byte(`{"id":"123@newsletter","messages":{"edges":[{"node":{"server_id":"1"}}]}}`), &bad); err == nil {
+		t.Fatal("expected error for incomplete message delivery update")
+	}
+}
+
+func TestNewsletterBlockUserUnmarshalJSON(t *testing.T) {
+	var evt NewsletterBlockUser
+	if err := json.Unmarshal([]byte(`{"newsletter_id":"123@newsletter","server_id":"10","response_server_id":20}`), &evt); err != nil {
+		t.Fatal(err)
+	}
+	if evt.ID.String() != "123@newsletter" || evt.ServerID != 10 || evt.ResponseServerID != 20 {
+		t.Fatalf("unexpected event: %+v", evt)
+	}
+	for _, bad := range []string{
+		`{"newsletter_id":"123@newsletter","server_id":"0","response_server_id":"20"}`,
+		`{"newsletter_id":"123@newsletter","server_id":"10","response_server_id":""}`,
+		`{"newsletter_id":"123@newsletter","server_id":"10"}`,
+	} {
+		var b NewsletterBlockUser
+		if err := json.Unmarshal([]byte(bad), &b); err == nil {
+			t.Fatalf("expected error for %s", bad)
+		}
+	}
+}
