@@ -605,6 +605,20 @@ type GroupInfo struct {
 	UnknownChanges []*waBinary.Node
 }
 
+// GroupMemberTag is emitted when a group member sets or clears their member tag,
+// either live or recovered via placeholder message resend. An empty Label means
+// the member cleared their tag.
+type GroupMemberTag struct {
+	Chat                 types.JID       // The group chat JID
+	Sender               types.JID       // The member who changed their tag
+	SenderAlt            types.JID       // Alternative address of the member, if known
+	Label                string          // The new tag, or empty if cleared
+	Timestamp            time.Time       // Label timestamp from MemberLabel
+	MessageID            types.MessageID // Message ID carrying the tag update
+	IsFromMe             bool            // Whether this update was sent by our own account
+	UnavailableRequestID types.MessageID // Non-empty when recovered via placeholder resend
+}
+
 // Picture is emitted when a user's profile picture or group's photo is changed.
 //
 // You can use Client.GetProfilePictureInfo to get the actual image URL after this event.
