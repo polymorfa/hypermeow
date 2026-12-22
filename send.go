@@ -273,7 +273,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	}
 
 	isBotMode := isInlineBotMode || to.IsBot()
-	needsMessageSecret := isBotMode || cli.shouldIncludeReportingToken(message)
+	needsMessageSecret := isBotMode || cli.shouldIncludeReportingToken(message) || getEventTypeFromMessage(message) == "creation"
 	var extraParams nodeExtraParams
 	extraParams.guardedSend = req.GuardedSend
 
@@ -993,6 +993,10 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return getTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ReactionMessage != nil, msg.EncReactionMessage != nil:
 		return "reaction"
+	case msg.EventMessage != nil,
+		msg.EncEventResponseMessage != nil,
+		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_EVENT_EDIT:
+		return "event"
 	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil:
 		return "poll"
 	case getMediaTypeFromMessage(msg) != "":
@@ -1156,10 +1160,55 @@ func getButtonAttributes(msg *waE2E.Message) waBinary.Attrs {
 
 const RemoveReactionText = ""
 
+func unwrapMessageForMeta(msg *waE2E.Message) *waE2E.Message {
+	for msg != nil {
+		switch {
+		case msg.ViewOnceMessage != nil:
+			msg = msg.ViewOnceMessage.Message
+		case msg.ViewOnceMessageV2 != nil:
+			msg = msg.ViewOnceMessageV2.Message
+		case msg.ViewOnceMessageV2Extension != nil:
+			msg = msg.ViewOnceMessageV2Extension.Message
+		case msg.LottieStickerMessage != nil:
+			msg = msg.LottieStickerMessage.Message
+		case msg.EphemeralMessage != nil:
+			msg = msg.EphemeralMessage.Message
+		case msg.DocumentWithCaptionMessage != nil:
+			msg = msg.DocumentWithCaptionMessage.Message
+		case msg.GetAssociatedChildMessage().GetMessage() != nil:
+			msg = msg.AssociatedChildMessage.Message
+		default:
+			return msg
+		}
+	}
+	return nil
+}
+
+// getEventTypeFromMessage returns the <meta event_type="..."/> attribute value
+// matching WAWebSendMsgMetaNode.
+func getEventTypeFromMessage(msg *waE2E.Message) string {
+	msg = unwrapMessageForMeta(msg)
+	if msg == nil {
+		return ""
+	}
+	switch {
+	case msg.EventMessage != nil:
+		return "creation"
+	case msg.EncEventResponseMessage != nil:
+		return "response"
+	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_EVENT_EDIT:
+		return "edit"
+	default:
+		return ""
+	}
+}
+
 func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
 	switch {
 	case msg.EditedMessage != nil && msg.EditedMessage.Message != nil:
 		return getEditAttribute(msg.EditedMessage.Message)
+	case msg.EphemeralMessage != nil && msg.EphemeralMessage.Message != nil:
+		return getEditAttribute(msg.EphemeralMessage.Message)
 	case msg.ProtocolMessage != nil && msg.ProtocolMessage.GetKey() != nil:
 		switch msg.ProtocolMessage.GetType() {
 		case waE2E.ProtocolMessage_REVOKE:
@@ -1173,6 +1222,8 @@ func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
 				return types.EditAttributeMessageEdit
 			}
 		}
+	case msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_EVENT_EDIT:
+		return types.EditAttributeMessageEdit
 	case msg.ReactionMessage != nil && msg.ReactionMessage.GetText() == RemoveReactionText:
 		return types.EditAttributeSenderRevoke
 	case msg.KeepInChatMessage != nil && msg.KeepInChatMessage.GetKey().GetFromMe() && msg.KeepInChatMessage.GetKeepType() == waE2E.KeepType_UNDO_KEEP_FOR_ALL:
@@ -1267,8 +1318,28 @@ func (cli *Client) getMessageContent(
 	if extraParams.botNode != nil {
 		content = append(content, *extraParams.botNode)
 	}
+	eventType := ""
+	if msgAttrs["type"] == "event" {
+		eventType = getEventTypeFromMessage(message)
+	}
 	if extraParams.metaNode != nil {
-		content = append(content, *extraParams.metaNode)
+		metaNode := *extraParams.metaNode
+		if eventType != "" {
+			clonedAttrs := make(waBinary.Attrs, len(metaNode.Attrs)+1)
+			for k, v := range metaNode.Attrs {
+				clonedAttrs[k] = v
+			}
+			clonedAttrs["event_type"] = eventType
+			metaNode.Attrs = clonedAttrs
+		}
+		content = append(content, metaNode)
+	} else if eventType != "" {
+		content = append(content, waBinary.Node{
+			Tag: "meta",
+			Attrs: waBinary.Attrs{
+				"event_type": eventType,
+			},
+		})
 	}
 	if extraParams.additionalNodes != nil {
 		content = append(content, *extraParams.additionalNodes...)

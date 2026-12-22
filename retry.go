@@ -450,6 +450,10 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	if edit, ok := node.Attrs["edit"]; ok {
 		attrs["edit"] = edit
+	} else if msg.wa != nil {
+		if editAttr := getEditAttribute(msg.wa); editAttr != "" {
+			attrs["edit"] = string(editAttr)
+		}
 	}
 	var content []waBinary.Node
 	if msg.wa != nil {
