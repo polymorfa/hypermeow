@@ -662,6 +662,44 @@ func (cli *Client) UpdateGroupRequestParticipants(ctx context.Context, jid types
 	return participants, nil
 }
 
+// CancelGroupMembershipRequests cancels pending join/membership requests for the given participants in a group.
+func (cli *Client) CancelGroupMembershipRequests(ctx context.Context, jid types.JID, participants []types.JID) ([]types.GroupParticipant, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	jid, err := validateGroupJID(jid)
+	if err != nil {
+		return nil, err
+	}
+	if len(participants) == 0 || len(participants) > 19999 {
+		return nil, fmt.Errorf("cancel membership requests requires between 1 and 19999 participants, got %d", len(participants))
+	}
+	content := make([]waBinary.Node, len(participants))
+	for i, participantJID := range participants {
+		participantJID, err = validateUserJID(participantJID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid participant JID at index %d: %w", i, err)
+		}
+		content[i] = waBinary.Node{
+			Tag:   "participant",
+			Attrs: waBinary.Attrs{"jid": participantJID},
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{
+		Tag:     "cancel_membership_requests",
+		Content: content,
+	})
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := parseStrictParticipantResponse(resp, "cancel_membership_requests", "response to cancel group membership requests")
+	if err != nil {
+		return nil, err
+	}
+	cli.storeContactUsernamesBestEffort(ctx, groupParticipantUsernames(parsed))
+	return parsed, nil
+}
+
 // SetGroupPhoto updates the group picture/icon of the given group on WhatsApp.
 // The avatar should be a JPEG photo, other formats may be rejected with ErrInvalidImageFormat.
 // The bytes can be nil to remove the photo. Returns the new picture ID.

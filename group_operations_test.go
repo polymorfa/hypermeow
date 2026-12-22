@@ -576,3 +576,57 @@ func TestRevokeGroupRequestCode(t *testing.T) {
 		t.Fatal("expected error for malformed participant missing jid")
 	}
 }
+
+func TestCancelGroupMembershipRequests(t *testing.T) {
+	ctx := context.Background()
+	group := types.NewJID("120363000000000301", types.GroupServer)
+	u1 := types.NewJID("100000000000051", types.HiddenUserServer)
+	u1PN := types.NewJID("15550000051", types.DefaultUserServer)
+	u2 := types.NewJID("100000000000052", types.HiddenUserServer)
+
+	cli := newGroupTestClient(t)
+	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		return iqResult(node, waBinary.Node{
+			Tag: "cancel_membership_requests",
+			Content: []waBinary.Node{
+				{Tag: "participant", Attrs: waBinary.Attrs{"jid": u1, "phone_number": u1PN, "username": "dave"}},
+				{Tag: "participant", Attrs: waBinary.Attrs{"jid": u2, "error": "401"}},
+			},
+		})
+	})
+
+	got, err := cli.CancelGroupMembershipRequests(ctx, group, []types.JID{u1, u2})
+	if err != nil {
+		t.Fatalf("CancelGroupMembershipRequests failed: %v", err)
+	}
+	iqs := sent.iqs()
+	if len(iqs) != 1 {
+		t.Fatalf("sent %d IQs, want 1", len(iqs))
+	}
+	ag := iqs[0].AttrGetter()
+	if ag.String("xmlns") != "w:g2" || ag.String("type") != "set" || ag.JID("to") != group {
+		t.Fatalf("unexpected IQ attrs: %v", iqs[0].Attrs)
+	}
+	cancelNode, ok := iqs[0].GetOptionalChildByTag("cancel_membership_requests")
+	if !ok {
+		t.Fatal("missing <cancel_membership_requests> node")
+	}
+	pNodes := cancelNode.GetChildrenByTag("participant")
+	if len(pNodes) != 2 || pNodes[0].AttrGetter().JID("jid") != u1 || pNodes[1].AttrGetter().JID("jid") != u2 {
+		t.Fatalf("unexpected participant children: %#v", pNodes)
+	}
+	if len(got) != 2 || got[0].JID != u1 || got[0].PhoneNumber != u1PN || got[0].Username != "dave" || got[0].Error != 0 ||
+		got[1].JID != u2 || got[1].Error != 401 {
+		t.Fatalf("unexpected parsed results: %+v", got)
+	}
+
+	if _, err := cli.CancelGroupMembershipRequests(ctx, group, nil); err == nil {
+		t.Fatal("expected error for empty participants")
+	}
+	installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		return iqResult(node)
+	})
+	if _, err := cli.CancelGroupMembershipRequests(ctx, group, []types.JID{u1}); err == nil {
+		t.Fatal("expected error for missing cancel_membership_requests element")
+	}
+}
