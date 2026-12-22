@@ -47,6 +47,9 @@ type GroupInfo struct {
 
 	// Suspended indicates whether the group is currently paused/suspended.
 	Suspended bool
+
+	// LimitSharingEnabled indicates whether advanced chat privacy (limit sharing) is enabled.
+	LimitSharingEnabled bool
 }
 
 type GroupMembershipApprovalMode struct {
