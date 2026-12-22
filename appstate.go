@@ -413,6 +413,46 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Action:       act,
 			FromFullSync: fullSync,
 		}
+	case appstate.IndexNoteEdit:
+		if len(mutation.Index) != 2 || mutation.Index[1] == "" {
+			return
+		}
+		act := mutation.Action.GetNoteEditAction()
+		if act == nil {
+			return
+		}
+		if act.GetDeleted() {
+			var chatJID types.JID
+			if rawChatJID := act.GetChatJID(); rawChatJID != "" {
+				if parsed, ok := parseAppStateChatJID(rawChatJID); ok {
+					chatJID = parsed
+				}
+			}
+			eventToDispatch = &events.NoteEdit{
+				NoteID:       mutation.Index[1],
+				ChatJID:      chatJID,
+				Deleted:      true,
+				Timestamp:    ts,
+				Action:       act,
+				FromFullSync: fullSync,
+			}
+			break
+		}
+		if act.Type == nil || act.ChatJID == nil {
+			return
+		}
+		chatJID, ok := parseAppStateChatJID(act.GetChatJID())
+		if !ok {
+			return
+		}
+		eventToDispatch = &events.NoteEdit{
+			NoteID:       mutation.Index[1],
+			ChatJID:      chatJID,
+			Deleted:      false,
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
 	case appstate.IndexContact:
 		act := mutation.Action.GetContactAction()
 		if isContactRemove {

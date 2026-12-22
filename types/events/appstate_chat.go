@@ -39,3 +39,14 @@ type Favorites struct {
 	Action       *waSyncAction.FavoritesAction
 	FromFullSync bool
 }
+
+// NoteEdit is emitted when a chat note is added, edited, or deleted from another device.
+// When Deleted is true, ChatJID may be empty if omitted in the tombstone mutation.
+type NoteEdit struct {
+	NoteID       string
+	ChatJID      types.JID
+	Deleted      bool
+	Timestamp    time.Time
+	Action       *waSyncAction.NoteEditAction
+	FromFullSync bool
+}

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/polymorfa/hypermeow/proto/waServerSync"
+	"github.com/polymorfa/hypermeow/proto/waSyncAction"
 	"github.com/polymorfa/hypermeow/proto/waUserPassword"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
@@ -280,5 +281,54 @@ func TestBuildFavorites(t *testing.T) {
 
 	if _, err := BuildFavorites([]types.JID{chat1, types.EmptyJID}); err == nil {
 		t.Fatal("empty JID in favorites accepted")
+	}
+}
+
+func TestBuildNoteEditAndDelete(t *testing.T) {
+	chat := types.NewJID("15551234567", types.DefaultUserServer)
+	createdAt := time.UnixMilli(1700000123000)
+	wantID := GenerateNoteID(chat)
+	if wantID == "" {
+		t.Fatal("GenerateNoteID returned empty string")
+	}
+	if GenerateNoteID(types.EmptyJID) != "" {
+		t.Fatal("GenerateNoteID accepted empty JID")
+	}
+
+	patch, err := BuildNoteEdit("", chat, waSyncAction.NoteEditAction_UNSTRUCTURED, "VIP customer", createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.Type != WAPatchRegularLow || len(patch.Mutations) != 1 {
+		t.Fatalf("patch = %#v", patch)
+	}
+	decoded := roundTripPatches(t, patch)
+	m := decoded[0]
+	if m.Version != 7 || !reflect.DeepEqual(m.Index, []string{IndexNoteEdit, wantID}) {
+		t.Fatalf("decoded mutation = %#v", m)
+	}
+	act := m.Action.GetNoteEditAction()
+	if act.GetType() != waSyncAction.NoteEditAction_UNSTRUCTURED || act.GetChatJID() != chat.String() || act.GetUnstructuredContent() != "VIP customer" || act.GetCreatedAt() != createdAt.UnixMilli() || act.GetDeleted() {
+		t.Fatalf("note action = %#v", act)
+	}
+
+	delPatch, err := BuildNoteDelete(wantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedDel := roundTripPatches(t, delPatch)
+	dm := decodedDel[0]
+	if dm.Version != 7 || !reflect.DeepEqual(dm.Index, []string{IndexNoteEdit, wantID}) || !dm.Action.GetNoteEditAction().GetDeleted() {
+		t.Fatalf("delete mutation = %#v", dm)
+	}
+
+	if _, err := BuildNoteEdit("", types.EmptyJID, waSyncAction.NoteEditAction_UNSTRUCTURED, "x", createdAt); err == nil {
+		t.Fatal("empty JID accepted")
+	}
+	if _, err := BuildNoteEdit("", chat, waSyncAction.NoteEditAction_NoteType(0), "x", createdAt); err == nil {
+		t.Fatal("invalid note type accepted")
+	}
+	if _, err := BuildNoteDelete(""); err == nil {
+		t.Fatal("empty note ID accepted on delete")
 	}
 }

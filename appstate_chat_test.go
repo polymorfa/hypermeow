@@ -257,3 +257,85 @@ func TestFavoritesAppStateEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestNoteEditAppStateEvents(t *testing.T) {
+	cli := &Client{}
+	chat := types.NewJID("15551234567", types.DefaultUserServer)
+	noteID := appstate.GenerateNoteID(chat)
+	ts := int64(1700000003000)
+
+	got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexNoteEdit, noteID},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp: proto.Int64(ts),
+			NoteEditAction: &waSyncAction.NoteEditAction{
+				Type:                waSyncAction.NoteEditAction_UNSTRUCTURED.Enum(),
+				ChatJID:             proto.String(chat.String()),
+				CreatedAt:           proto.Int64(ts - 1000),
+				UnstructuredContent: proto.String("Call back Tuesday"),
+			},
+		},
+	}, false)
+	evt, ok := got.(*events.NoteEdit)
+	if !ok {
+		t.Fatalf("event = %T, want *events.NoteEdit", got)
+	}
+	if evt.NoteID != noteID || evt.ChatJID != chat || evt.Deleted || evt.Action.GetUnstructuredContent() != "Call back Tuesday" || evt.Timestamp != time.UnixMilli(ts) {
+		t.Fatalf("event = %#v", evt)
+	}
+
+	// Deleted tombstone without ChatJID or Type is valid.
+	got = cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, appstate.Mutation{
+		Operation: waServerSync.SyncdMutation_SET,
+		Index:     []string{appstate.IndexNoteEdit, noteID},
+		Action: &waSyncAction.SyncActionValue{
+			Timestamp:      proto.Int64(ts),
+			NoteEditAction: &waSyncAction.NoteEditAction{Deleted: proto.Bool(true)},
+		},
+	}, true)
+	evt, ok = got.(*events.NoteEdit)
+	if !ok || !evt.Deleted || evt.NoteID != noteID || !evt.ChatJID.IsEmpty() || !evt.FromFullSync {
+		t.Fatalf("delete event = %#v", got)
+	}
+
+	malformed := []appstate.Mutation{
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexNoteEdit, ""},
+			Action:    &waSyncAction.SyncActionValue{NoteEditAction: &waSyncAction.NoteEditAction{Deleted: proto.Bool(true)}},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexNoteEdit, noteID},
+			Action:    &waSyncAction.SyncActionValue{},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexNoteEdit, noteID},
+			Action: &waSyncAction.SyncActionValue{
+				NoteEditAction: &waSyncAction.NoteEditAction{ChatJID: proto.String(chat.String())},
+			},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_SET,
+			Index:     []string{appstate.IndexNoteEdit, noteID},
+			Action: &waSyncAction.SyncActionValue{
+				NoteEditAction: &waSyncAction.NoteEditAction{
+					Type:    waSyncAction.NoteEditAction_UNSTRUCTURED.Enum(),
+					ChatJID: proto.String("bad-jid"),
+				},
+			},
+		},
+		{
+			Operation: waServerSync.SyncdMutation_REMOVE,
+			Index:     []string{appstate.IndexNoteEdit, noteID},
+			Action:    &waSyncAction.SyncActionValue{NoteEditAction: &waSyncAction.NoteEditAction{Deleted: proto.Bool(true)}},
+		},
+	}
+	for i, m := range malformed {
+		if got := cli.dispatchAppState(context.Background(), appstate.WAPatchRegularLow, m, false); got != nil {
+			t.Fatalf("malformed case %d emitted %#v", i, got)
+		}
+	}
+}

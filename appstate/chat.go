@@ -5,7 +5,10 @@
 package appstate
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -117,6 +120,71 @@ func BuildFavorites(chats []types.JID) (PatchInfo, error) {
 			Value: &waSyncAction.SyncActionValue{
 				FavoritesAction: &waSyncAction.FavoritesAction{
 					Favorites: favorites,
+				},
+			},
+		}},
+	}, nil
+}
+
+// GenerateNoteID computes WhatsApp Web's deterministic note ID for a chat JID:
+// standard base64 of SHA-256(chat.String()). Returns empty string for an invalid JID.
+// Evidence: WAWebNotesIdUtils, whatsapp-1057172481, line 7; WACryptoSha256, lines 6-15.
+func GenerateNoteID(chat types.JID) string {
+	if !isValidChatJID(chat) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(chat.String()))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// BuildNoteEdit builds a regular_low v7 mutation for adding or editing a chat note.
+// If noteID is empty, it is derived with GenerateNoteID(chat).
+// If createdAt is zero, the current time is used.
+// Evidence: WAWebNoteSync, whatsapp-1057172481, lines 24-31, 88-104.
+func BuildNoteEdit(noteID string, chat types.JID, noteType waSyncAction.NoteEditAction_NoteType, content string, createdAt time.Time) (PatchInfo, error) {
+	if !isValidChatJID(chat) {
+		return PatchInfo{}, fmt.Errorf("note edit requires a valid chat JID")
+	}
+	if noteType != waSyncAction.NoteEditAction_UNSTRUCTURED && noteType != waSyncAction.NoteEditAction_STRUCTURED {
+		return PatchInfo{}, fmt.Errorf("invalid note type %v", noteType)
+	}
+	if noteID == "" {
+		noteID = GenerateNoteID(chat)
+	}
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	return PatchInfo{
+		Type: WAPatchRegularLow,
+		Mutations: []MutationInfo{{
+			Index:   []string{IndexNoteEdit, noteID},
+			Version: 7,
+			Value: &waSyncAction.SyncActionValue{
+				NoteEditAction: &waSyncAction.NoteEditAction{
+					Type:                noteType.Enum(),
+					ChatJID:             proto.String(chat.String()),
+					CreatedAt:           proto.Int64(createdAt.UnixMilli()),
+					UnstructuredContent: proto.String(content),
+				},
+			},
+		}},
+	}, nil
+}
+
+// BuildNoteDelete builds a regular_low v7 tombstone mutation deleting a chat note by ID.
+// Evidence: WAWebNoteSync, whatsapp-1057172481, lines 24-31, 42.
+func BuildNoteDelete(noteID string) (PatchInfo, error) {
+	if noteID == "" {
+		return PatchInfo{}, fmt.Errorf("note delete requires a note ID")
+	}
+	return PatchInfo{
+		Type: WAPatchRegularLow,
+		Mutations: []MutationInfo{{
+			Index:   []string{IndexNoteEdit, noteID},
+			Version: 7,
+			Value: &waSyncAction.SyncActionValue{
+				NoteEditAction: &waSyncAction.NoteEditAction{
+					Deleted: proto.Bool(true),
 				},
 			},
 		}},
