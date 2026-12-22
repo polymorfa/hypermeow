@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Ask the server for batches of offline messages after connecting, as WhatsApp Web does in pull mode. Requests wait for room in the handler queue and stop when the server reports the end of the offline messages.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 
