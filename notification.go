@@ -454,11 +454,11 @@ func (cli *Client) handleNewsletterNotification(ctx context.Context, node *waBin
 	})
 }
 
-type newsLetterEventWrapper struct {
-	Data newsletterEvent `json:"data"`
+type mexNotificationWrapper struct {
+	Data mexNotificationData `json:"data"`
 }
 
-type newsletterEvent struct {
+type mexNotificationData struct {
 	Join       *events.NewsletterJoin       `json:"xwa2_notify_newsletter_on_join"`
 	Leave      *events.NewsletterLeave      `json:"xwa2_notify_newsletter_on_leave"`
 	MuteChange *events.NewsletterMuteChange `json:"xwa2_notify_newsletter_on_mute_change"`
@@ -467,6 +467,16 @@ type newsletterEvent struct {
 	// _on_metadata_update
 	// _on_state_change -> id, is_requestor, state
 	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
+	EventInvite                   *events.EventInvite                   `json:"xwa2_notify_event_on_invite"`
+	EventUpdate                   *events.EventUpdate                   `json:"xwa2_notify_event_on_update"`
+	EventRSVP                     *events.EventRSVP                     `json:"xwa2_notify_event_on_rsvp"`
+	EventDelete                   *events.EventDelete                   `json:"xwa2_notify_event_on_delete"`
+	EventReminder                 *events.EventReminder                 `json:"xwa2_notify_event_on_reminder"`
+	EventInviteRemove             *events.EventInviteRemove             `json:"xwa2_notify_event_on_invite_remove"`
+	EventGuestJoinedWA            *events.EventGuestJoinedWA            `json:"xwa2_notify_event_on_guest_joined_wa"`
+	EventHostPushNamePublish      *events.EventHostPushNamePublish      `json:"xwa2_notify_event_on_host_push_name_publish"`
+	ScheduledMessagePost          *events.ScheduledMessagePost          `json:"xwa2_notify_scheduled_message_post"`
+	ScheduledMessageReveal        *events.ScheduledMessageReveal        `json:"xwa2_notify_scheduled_message_reveal"`
 }
 
 func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Node) {
@@ -482,27 +492,58 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		if !ok {
 			continue
 		}
-		var wrapper newsLetterEventWrapper
+		var wrapper mexNotificationWrapper
 		err := json.Unmarshal(childData, &wrapper)
 		if err != nil {
 			cli.Log.Errorf("Failed to unmarshal JSON in mex event: %v", err)
 			continue
 		}
-		if wrapper.Data.Join != nil {
+		switch {
+		case wrapper.Data.Join != nil:
 			wrapper.Data.Join.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Join)
-		} else if wrapper.Data.Leave != nil {
+		case wrapper.Data.Leave != nil:
 			wrapper.Data.Leave.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Leave)
-		} else if wrapper.Data.MuteChange != nil {
+		case wrapper.Data.MuteChange != nil:
 			wrapper.Data.MuteChange.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.MuteChange)
-		} else if wrapper.Data.Milestone != nil {
+		case wrapper.Data.Milestone != nil:
 			wrapper.Data.Milestone.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Milestone)
-		} else if wrapper.Data.NotifyAccountReachoutTimelock != nil {
+		case wrapper.Data.NotifyAccountReachoutTimelock != nil:
 			wrapper.Data.NotifyAccountReachoutTimelock.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.NotifyAccountReachoutTimelock)
+		case wrapper.Data.EventInvite != nil:
+			wrapper.Data.EventInvite.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventInvite)
+		case wrapper.Data.EventUpdate != nil:
+			wrapper.Data.EventUpdate.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventUpdate)
+		case wrapper.Data.EventRSVP != nil:
+			wrapper.Data.EventRSVP.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventRSVP)
+		case wrapper.Data.EventDelete != nil:
+			wrapper.Data.EventDelete.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventDelete)
+		case wrapper.Data.EventReminder != nil:
+			wrapper.Data.EventReminder.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventReminder)
+		case wrapper.Data.EventInviteRemove != nil:
+			wrapper.Data.EventInviteRemove.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventInviteRemove)
+		case wrapper.Data.EventGuestJoinedWA != nil:
+			wrapper.Data.EventGuestJoinedWA.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventGuestJoinedWA)
+		case wrapper.Data.EventHostPushNamePublish != nil:
+			wrapper.Data.EventHostPushNamePublish.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.EventHostPushNamePublish)
+		case wrapper.Data.ScheduledMessagePost != nil:
+			wrapper.Data.ScheduledMessagePost.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.ScheduledMessagePost)
+		case wrapper.Data.ScheduledMessageReveal != nil:
+			wrapper.Data.ScheduledMessageReveal.Mex = mnd
+			cli.dispatchEvent(wrapper.Data.ScheduledMessageReveal)
 		}
 	}
 }
