@@ -7,6 +7,7 @@ package whatsmeow
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -96,6 +97,9 @@ func (cli *Client) UploadChatWallpaper(ctx context.Context, jpeg []byte) (*waE2E
 	resp, err := cli.Upload(ctx, jpeg, MediaChatWallpaperImage)
 	if err != nil {
 		return nil, err
+	}
+	if resp.DirectPath == "" {
+		return nil, errors.New("chat wallpaper upload returned no direct path")
 	}
 	return &waE2E.ChatCustomImageWallpaper{
 		DirectPath:    proto.String(resp.DirectPath),

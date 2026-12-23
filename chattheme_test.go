@@ -6,6 +6,7 @@ package whatsmeow
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -321,6 +322,8 @@ func TestReceiveChatTheme(t *testing.T) {
 
 type wallpaperServer struct {
 	path string
+	// response replaces the answer to an upload.
+	response string
 	body []byte
 }
 
@@ -329,7 +332,7 @@ func (s *wallpaperServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method == http.MethodPost {
 		s.path = req.URL.Path
 		s.body, _ = io.ReadAll(req.Body)
-		resp.Body = io.NopCloser(strings.NewReader(`{"url":"https://mmg.test/v/wall","direct_path":"/v/wall"}`))
+		resp.Body = io.NopCloser(strings.NewReader(cmp.Or(s.response, `{"url":"https://mmg.test/v/wall","direct_path":"/v/wall"}`)))
 	} else {
 		resp.Body = io.NopCloser(bytes.NewReader(s.body))
 		resp.ContentLength = int64(len(s.body))
@@ -366,6 +369,11 @@ func TestUploadChatWallpaper(t *testing.T) {
 	}
 	if !bytes.Equal(got, picture) {
 		t.Errorf("downloaded %q, want %q", got, picture)
+	}
+
+	server.response = `{"url":"https://mmg.test/v/wall"}`
+	if image, err = cli.UploadChatWallpaper(context.Background(), picture); err == nil {
+		t.Errorf("an upload without a direct path returned %v", image)
 	}
 }
 

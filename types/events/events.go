@@ -607,8 +607,9 @@ type GroupInfo struct {
 
 // ChatTheme is emitted when someone changes or removes the theme everyone in a group or private chat sees.
 //
-// Changes can arrive out of order, so keep the one with the newest Timestamp. In a group where only
-// admins can edit the info, phones ignore a theme from anyone else. That is not checked here.
+// Theme holds only the parts that changed. Changes can arrive out of order, so ignore one whose Timestamp
+// is older than that of the last change you applied, as phones do. In a group where only admins
+// can edit the info, phones ignore a theme from anyone else. That is not checked here.
 type ChatTheme struct {
 	Chat      types.JID       // The group or private chat
 	Sender    types.JID       // The person who changed the theme
