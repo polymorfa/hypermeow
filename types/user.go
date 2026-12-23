@@ -263,3 +263,23 @@ type UsernameResolution struct {
 	// KeyRequired is true if the user has a username key and the given key was empty or wrong.
 	KeyRequired bool
 }
+
+type UsernameState string
+
+const (
+	UsernameStateActive   UsernameState = "ACTIVE"
+	UsernameStateReserved UsernameState = "RESERVED"
+)
+
+// OwnUsernameInfo contains the username settings of the current user.
+type OwnUsernameInfo struct {
+	Username string        `json:"username"`
+	State    UsernameState `json:"state"`
+	Key      string        `json:"pin"` // The username key that others need to find the user by username.
+}
+
+// UsernameAvailability is the result of Client.CheckUsernameAvailability.
+type UsernameAvailability struct {
+	Available   bool
+	Suggestions []string
+}

@@ -854,3 +854,7 @@ func (int *DangerousInternalClient) Usync(ctx context.Context, jids []types.JID,
 func (int *DangerousInternalClient) ParseBlocklist(node *waBinary.Node) (*types.Blocklist, []store.LIDMapping) {
 	return int.c.parseBlocklist(node)
 }
+
+func (int *DangerousInternalClient) SendUsernameMexIQ(ctx context.Context, queryID string, variables map[string]any) (*respUsernameMex, error) {
+	return int.c.sendUsernameMexIQ(ctx, queryID, variables)
+}

@@ -111,6 +111,12 @@ var (
 	ErrUsernameKeyRequestorRateLimited = errors.New("too many username key attempts from this account")
 	// ErrUsernameKeyRequesteeRateLimited is returned by ResolveUsername if the user's username key was tried too many times.
 	ErrUsernameKeyRequesteeRateLimited = errors.New("too many username key attempts for that user")
+	// ErrUsernameNotAvailable is returned by SetUsername if the username is taken or not allowed.
+	ErrUsernameNotAvailable = errors.New("username is not available")
+	// ErrUsernameSetOverLimit is returned by SetUsername if the username was changed too many times.
+	ErrUsernameSetOverLimit = errors.New("username was changed too many times")
+	// ErrUsernameChangeBlocked is returned by SetUsername if the account isn't allowed to change its username.
+	ErrUsernameChangeBlocked = errors.New("username change is blocked")
 )
 
 // Some errors that Client.SendMessage can return
