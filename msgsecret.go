@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -417,6 +418,49 @@ func (cli *Client) BuildPollCreation(name string, optionNames []string, selectab
 		MessageContextInfo: &waE2E.MessageContextInfo{
 			MessageSecret: msgSecret,
 		},
+	}
+}
+
+// BuildQuizCreation builds a quiz: a poll where people pick one option and exactly one option is right.
+// WhatsApp only offers quizzes in channels. The built message can be sent normally using Client.SendMessage.
+//
+// correctAnswer must be one of optionNames, spelled the same way. Otherwise it returns ErrInvalidQuizAnswer.
+//
+//	quiz, err := cli.BuildQuizCreation("What is the capital of France?", []string{"Lyon", "Paris"}, "Paris")
+//	if err != nil {
+//		return err
+//	}
+//	resp, err := cli.SendMessage(context.Background(), channel, quiz)
+func (cli *Client) BuildQuizCreation(name string, optionNames []string, correctAnswer string) (*waE2E.Message, error) {
+	if correctAnswer == "" || !slices.Contains(optionNames, correctAnswer) {
+		return nil, ErrInvalidQuizAnswer
+	}
+	msg := cli.BuildPollCreation(name, optionNames, 1)
+	// WAWebPollsGeneratePollCreationMessageProto sends single-choice polls as V3.
+	msg.PollCreationMessageV3, msg.PollCreationMessage = msg.PollCreationMessage, nil
+	quiz := msg.PollCreationMessageV3
+	quiz.PollContentType = waE2E.PollContentType_TEXT.Enum()
+	quiz.PollType = waE2E.PollType_QUIZ.Enum()
+	quiz.CorrectAnswer = &waE2E.PollCreationMessage_Option{OptionName: new(correctAnswer)}
+	return msg, nil
+}
+
+// GetPollCreation returns the poll or quiz in a message, whichever version of the poll field carries it,
+// or nil if the message doesn't create a poll.
+//
+// For a quiz, GetPollType returns waE2E.PollType_QUIZ and GetCorrectAnswer returns the right option.
+func GetPollCreation(msg *waE2E.Message) *waE2E.PollCreationMessage {
+	switch {
+	case msg.GetPollCreationMessage() != nil:
+		return msg.PollCreationMessage
+	case msg.GetPollCreationMessageV2() != nil:
+		return msg.PollCreationMessageV2
+	case msg.GetPollCreationMessageV3() != nil:
+		return msg.PollCreationMessageV3
+	case msg.GetPollCreationMessageV5() != nil:
+		return msg.PollCreationMessageV5
+	default:
+		return msg.GetPollCreationMessageV6()
 	}
 }
 
