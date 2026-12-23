@@ -259,7 +259,7 @@ func (int *DangerousInternalClient) SendGroupIQ(ctx context.Context, iqType info
 	return int.c.sendGroupIQ(ctx, iqType, jid, content)
 }
 
-func (int *DangerousInternalClient) CacheGroupInfo(groupInfo *types.GroupInfo, lock bool) ([]store.LIDMapping, []store.RedactedPhoneEntry) {
+func (int *DangerousInternalClient) CacheGroupInfo(groupInfo *types.GroupInfo, lock bool) ([]store.LIDMapping, []store.RedactedPhoneEntry, []store.ContactUsernameEntry) {
 	return int.c.cacheGroupInfo(groupInfo, lock)
 }
 
@@ -275,11 +275,11 @@ func (int *DangerousInternalClient) ParseGroupNode(groupNode *waBinary.Node) (*t
 	return int.c.parseGroupNode(groupNode)
 }
 
-func (int *DangerousInternalClient) ParseGroupCreate(parentNode, node *waBinary.Node) (*events.JoinedGroup, []store.LIDMapping, []store.RedactedPhoneEntry, error) {
+func (int *DangerousInternalClient) ParseGroupCreate(parentNode, node *waBinary.Node) (*events.JoinedGroup, []store.LIDMapping, []store.RedactedPhoneEntry, []store.ContactUsernameEntry, error) {
 	return int.c.parseGroupCreate(parentNode, node)
 }
 
-func (int *DangerousInternalClient) ParseGroupChange(node *waBinary.Node) (*events.GroupInfo, []store.LIDMapping, error) {
+func (int *DangerousInternalClient) ParseGroupChange(node *waBinary.Node) (*events.GroupInfo, []store.LIDMapping, []store.ContactUsernameEntry, error) {
 	return int.c.parseGroupChange(node)
 }
 
@@ -287,7 +287,7 @@ func (int *DangerousInternalClient) UpdateGroupParticipantCache(evt *events.Grou
 	int.c.updateGroupParticipantCache(evt)
 }
 
-func (int *DangerousInternalClient) ParseGroupNotification(node *waBinary.Node) (any, []store.LIDMapping, []store.RedactedPhoneEntry, error) {
+func (int *DangerousInternalClient) ParseGroupNotification(node *waBinary.Node) (any, []store.LIDMapping, []store.RedactedPhoneEntry, []store.ContactUsernameEntry, error) {
 	return int.c.parseGroupNotification(node)
 }
 
@@ -599,8 +599,8 @@ func (int *DangerousInternalClient) HandleReceipt(ctx context.Context, node *waB
 	int.c.handleReceipt(ctx, node)
 }
 
-func (int *DangerousInternalClient) HandleGroupedReceipt(partialReceipt events.Receipt, participants *waBinary.Node) (cancelled bool) {
-	return int.c.handleGroupedReceipt(partialReceipt, participants)
+func (int *DangerousInternalClient) HandleGroupedReceipt(ctx context.Context, partialReceipt events.Receipt, participants *waBinary.Node) (cancelled bool) {
+	return int.c.handleGroupedReceipt(ctx, partialReceipt, participants)
 }
 
 func (int *DangerousInternalClient) ParseReceipt(node *waBinary.Node) (*events.Receipt, []waBinary.Node, error) {
@@ -837,6 +837,18 @@ func (int *DangerousInternalClient) UpdateBusinessName(ctx context.Context, user
 
 func (int *DangerousInternalClient) StoreUsername(ctx context.Context, user types.JID, username string) {
 	int.c.storeUsername(ctx, user, username)
+}
+
+func (int *DangerousInternalClient) PutUsername(ctx context.Context, user types.JID, username string) {
+	int.c.putUsername(ctx, user, username)
+}
+
+func (int *DangerousInternalClient) StoreSourceUsernames(ctx context.Context, source *types.MessageSource) {
+	int.c.storeSourceUsernames(ctx, source)
+}
+
+func (int *DangerousInternalClient) StoreBlocklistUsername(ctx context.Context, lid types.JID, username string) {
+	int.c.storeBlocklistUsername(ctx, lid, username)
 }
 
 func (int *DangerousInternalClient) GetFBIDDevicesInternal(ctx context.Context, jids []types.JID) (*waBinary.Node, error) {

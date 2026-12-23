@@ -750,12 +750,47 @@ func (cli *Client) updateBusinessName(ctx context.Context, user, userAlt types.J
 
 // storeUsername stores the username of a user. Usernames are only stored for LIDs.
 func (cli *Client) storeUsername(ctx context.Context, user types.JID, username string) {
-	if username == "" || user.Server != types.HiddenUserServer {
+	if username != "" {
+		cli.putUsername(ctx, user, username)
+	}
+}
+
+func (cli *Client) putUsername(ctx context.Context, user types.JID, username string) {
+	if user.Server != types.HiddenUserServer {
 		return
 	}
 	err := cli.Store.Contacts.PutContactUsername(ctx, user.ToNonAD(), username)
 	if err != nil {
 		cli.Log.Errorf("Failed to save username of %s in device store: %v", user, err)
+	}
+}
+
+func (cli *Client) storeSourceUsernames(ctx context.Context, source *types.MessageSource) {
+	cli.storeUsername(ctx, source.Sender, source.SenderUsername)
+	cli.storeUsername(ctx, source.SenderAlt, source.SenderUsername)
+	cli.storeUsername(ctx, source.Chat, source.RecipientUsername)
+	cli.storeUsername(ctx, source.RecipientAlt, source.RecipientUsername)
+	for _, recipient := range source.BroadcastRecipients {
+		cli.storeUsername(ctx, recipient.LID, recipient.Username)
+	}
+}
+
+// storeBlocklistUsername stores a username from the blocklist. Like WhatsApp Web, it ignores
+// users whose username or phone number is already known.
+func (cli *Client) storeBlocklistUsername(ctx context.Context, lid types.JID, username string) {
+	if username == "" || lid.Server != types.HiddenUserServer {
+		return
+	}
+	contact, err := cli.Store.Contacts.GetContact(ctx, lid)
+	if err != nil {
+		cli.Log.Warnf("Failed to get contact info of %s for storing blocklist username: %v", lid, err)
+		return
+	}
+	pn, err := cli.Store.LIDs.GetPNForLID(ctx, lid)
+	if err != nil {
+		cli.Log.Warnf("Failed to get phone number of %s for storing blocklist username: %v", lid, err)
+	} else if contact.Username == "" && pn.IsEmpty() {
+		cli.putUsername(ctx, lid, username)
 	}
 }
 
@@ -1067,6 +1102,9 @@ func (cli *Client) GetBlocklist(ctx context.Context, dhash string) (*types.Block
 			cli.Log.Errorf("Failed to store LID mappings from blocklist query: %v", err)
 		}
 	}
+	for _, item := range blocklist.Items {
+		cli.storeBlocklistUsername(ctx, item.LID, item.Username)
+	}
 	return blocklist, nil
 }
 
@@ -1135,5 +1173,8 @@ func (cli *Client) UpdateBlocklist(ctx context.Context, jid types.JID, action ev
 		return nil, nil
 	}
 	blocklist, _ := cli.parseBlocklist(&list)
+	for _, item := range blocklist.Items {
+		cli.storeBlocklistUsername(ctx, item.LID, item.Username)
+	}
 	return blocklist, err
 }

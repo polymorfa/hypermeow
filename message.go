@@ -54,6 +54,11 @@ func (cli *Client) handleEncryptedMessage(ctx context.Context, node *waBinary.No
 	} else if !info.RecipientAlt.IsEmpty() {
 		cli.StoreLIDPNMapping(ctx, info.RecipientAlt, info.Chat)
 	}
+	cli.storeSourceUsernames(ctx, &info.MessageSource)
+	if !info.IsGroup && info.Sender.Server == types.HiddenUserServer && !info.SenderAlt.IsEmpty() && info.SenderUsername == "" {
+		// A phone number without a username means that the user has removed their username
+		cli.putUsername(ctx, info.Sender, "")
+	}
 	if info.VerifiedName != nil && len(info.VerifiedName.Details.GetVerifiedName()) > 0 {
 		go cli.updateBusinessName(ctx, info.Sender, info.SenderAlt, info, info.VerifiedName.Details.GetVerifiedName())
 	}

@@ -26,9 +26,10 @@ const (
 
 // GroupInfo contains basic information about a group chat on WhatsApp.
 type GroupInfo struct {
-	JID      JID
-	OwnerJID JID
-	OwnerPN  JID
+	JID           JID
+	OwnerJID      JID
+	OwnerPN       JID
+	OwnerUsername string
 
 	GroupName
 	GroupTopic
@@ -75,20 +76,22 @@ type GroupIsDefaultSub struct {
 
 // GroupName contains the name of a group along with metadata of who set it and when.
 type GroupName struct {
-	Name        string
-	NameSetAt   time.Time
-	NameSetBy   JID
-	NameSetByPN JID
+	Name              string
+	NameSetAt         time.Time
+	NameSetBy         JID
+	NameSetByPN       JID
+	NameSetByUsername string
 }
 
 // GroupTopic contains the topic (description) of a group along with metadata of who set it and when.
 type GroupTopic struct {
-	Topic        string
-	TopicID      string
-	TopicSetAt   time.Time
-	TopicSetBy   JID
-	TopicSetByPN JID
-	TopicDeleted bool
+	Topic              string
+	TopicID            string
+	TopicSetAt         time.Time
+	TopicSetBy         JID
+	TopicSetByPN       JID
+	TopicSetByUsername string
+	TopicDeleted       bool
 }
 
 // GroupLocked specifies whether the group info can only be edited by admins.
@@ -113,6 +116,7 @@ type GroupParticipant struct {
 	JID         JID
 	PhoneNumber JID
 	LID         JID
+	Username    string
 
 	IsAdmin      bool
 	IsSuperAdmin bool

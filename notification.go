@@ -292,6 +292,7 @@ func (cli *Client) handleBlocklist(ctx context.Context, node *waBinary.Node) {
 			continue
 		}
 		evt.Changes = append(evt.Changes, change)
+		cli.storeBlocklistUsername(ctx, change.JID, change.Username)
 	}
 	cli.dispatchEvent(&evt)
 }
@@ -500,9 +501,11 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 			cancelled = cli.dispatchEvent(reveal) || cancelled
 		} else if usernameSet := wrapper.Data.UsernameSet; usernameSet != nil {
 			usernameSet.Mex = mnd
+			cli.storeUsername(ctx, usernameSet.LID, usernameSet.Username)
 			cancelled = cli.dispatchEvent(usernameSet) || cancelled
 		} else if usernameDelete := wrapper.Data.UsernameDelete; usernameDelete != nil {
 			usernameDelete.Mex = mnd
+			cli.putUsername(ctx, usernameDelete.LID, "")
 			cancelled = cli.dispatchEvent(usernameDelete) || cancelled
 		} else if ownUsername := wrapper.Data.OwnUsernameUpdate; ownUsername != nil {
 			if ownUsername.LID != cli.getOwnLID().ToNonAD() {
@@ -510,6 +513,9 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 				continue
 			}
 			ownUsername.Mex = mnd
+			if ownUsername.Info != nil {
+				cli.putUsername(ctx, ownUsername.LID, ownUsername.Info.Username)
+			}
 			cancelled = cli.dispatchEvent(ownUsername) || cancelled
 		}
 	}
@@ -561,7 +567,7 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 	case "fb:call":
 		cancelled = cli.handleFBCallNotification(ctx, node)
 	case "w:gp2":
-		evt, lidPairs, redactedPhones, err := cli.parseGroupNotification(node)
+		evt, lidPairs, redactedPhones, usernames, err := cli.parseGroupNotification(node)
 		if err != nil {
 			cli.Log.Errorf("Failed to parse group notification: %v", err)
 		} else {
@@ -572,6 +578,10 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 			err = cli.Store.Contacts.PutManyRedactedPhones(ctx, redactedPhones)
 			if err != nil {
 				cli.Log.Warnf("Failed to store redacted phones from group notification: %v", err)
+			}
+			err = cli.Store.Contacts.PutManyContactUsernames(ctx, usernames)
+			if err != nil {
+				cli.Log.Warnf("Failed to store usernames from group notification: %v", err)
 			}
 			cancelled = cli.dispatchEvent(evt)
 		}

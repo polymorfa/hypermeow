@@ -67,6 +67,7 @@ func (cli *Client) ResolveUsername(ctx context.Context, username, key string) (r
 	}
 	result.LID = lid.ToNonAD()
 	result.Username = cmp.Or(contactAG.OptionalString("username"), username)
+	cli.storeUsername(ctx, result.LID, result.Username)
 	return result, nil
 }
 
@@ -167,6 +168,7 @@ func (cli *Client) SetUsername(ctx context.Context, username, sessionID string) 
 	} else if resp.Set.Result != "SUCCESS" {
 		return fmt.Errorf("unexpected result %q when setting username", resp.Set.Result)
 	}
+	cli.putUsername(ctx, cli.getOwnLID(), username)
 	return nil
 }
 
