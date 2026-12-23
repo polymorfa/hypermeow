@@ -168,6 +168,7 @@ var (
 	ErrNotSecretEncryptedMessage        = errors.New("given message isn't a secret encrypted message")
 	ErrNotPollUpdateMessage             = errors.New("given message isn't a poll update message")
 	ErrNotPollAddOptionMessage          = errors.New("given message isn't a poll add-option message")
+	ErrInvalidQuizAnswer                = errors.New("quiz answer is not one of the options")
 )
 
 type wrappedIQError struct {

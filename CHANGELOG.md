@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add `Client.BuildQuizCreation` for channel quizzes and `GetPollCreation`, which reads a poll or quiz from any version of the poll field. Channel polls and quizzes are now sent with the `polltype` and `contenttype` metadata of WhatsApp's channel schema, and poll versions 2, 3, 5 and 6 are sent as polls instead of text.
 - Decrypt options that people add to a poll, which used the wrong key, and add `BuildPollAddOption` and `DecryptPollAddOption`.
 - Send the flow name with responses to native flow buttons in individual chats, as WhatsApp Web does.
 - Add typed app-state builders and events for chat lock (`appstate.BuildLockChat`, `appstate.BuildChatLockSettings`, `events.LockChat`, `events.ChatLockSettings`), requiring an explicit lock state and redacting chat-lock secret code hashes from trace logs.

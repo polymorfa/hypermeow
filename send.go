@@ -879,11 +879,18 @@ func (cli *Client) sendNewsletterWithAIContent(
 		}
 	}
 	content := []waBinary.Node{plaintextNode}
+<<<<<<< HEAD
 	if aiContent {
 		content = append(content, waBinary.Node{
 			Tag:     "meta",
 			Content: []waBinary.Node{{Tag: "ai_content"}},
 		})
+=======
+	if _, isEdit := attrs["edit"]; !isEdit {
+		if poll := GetPollCreation(message); poll != nil {
+			content = append(content, newsletterPollMeta(poll))
+		}
+>>>>>>> origin/feat/channel-quizzes
 	}
 	node := waBinary.Node{
 		Tag:     "message",
@@ -897,6 +904,20 @@ func (cli *Client) sendNewsletterWithAIContent(
 		return nil, fmt.Errorf("failed to send message node: %w", err)
 	}
 	return data, nil
+}
+
+// newsletterPollMeta describes a poll or quiz to the channel server, which can't
+// tell them apart otherwise (WASmaxMessagePublishNewsletterRPC). Quizzes have
+// their own polltype only in channels.
+func newsletterPollMeta(poll *waE2E.PollCreationMessage) waBinary.Node {
+	pollType, contentType := "creation", "text"
+	if poll.GetPollType() == waE2E.PollType_QUIZ {
+		pollType = "quiz_creation"
+	}
+	if poll.GetPollContentType() == waE2E.PollContentType_IMAGE {
+		contentType = "image"
+	}
+	return waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{"polltype": pollType, "contenttype": contentType}}
 }
 
 type nodeExtraParams struct {
@@ -1257,6 +1278,7 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return getTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ReactionMessage != nil, msg.EncReactionMessage != nil:
 		return "reaction"
+<<<<<<< HEAD
 	case msg.EventMessage != nil,
 		msg.EncEventResponseMessage != nil,
 		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_EVENT_EDIT:
@@ -1264,6 +1286,11 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil,
 		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_EDIT,
 		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_ADD_OPTION:
+=======
+	case msg.PollCreationMessage != nil, msg.PollCreationMessageV2 != nil, msg.PollCreationMessageV3 != nil,
+		msg.PollCreationMessageV5 != nil, msg.PollCreationMessageV6 != nil, msg.PollUpdateMessage != nil:
+		// WAWebE2EProtoUtils types every poll creation version as a poll stanza
+>>>>>>> origin/feat/channel-quizzes
 		return "poll"
 	case getMediaTypeFromMessage(msg) != "":
 		return "media"
