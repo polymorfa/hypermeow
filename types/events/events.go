@@ -564,6 +564,8 @@ type JoinedGroup struct {
 	SenderPN *types.JID
 	Notify   string
 
+	SenderUsername string // The username of Sender, if the server included it.
+
 	types.GroupInfo
 }
 
@@ -574,6 +576,8 @@ type GroupInfo struct {
 	Sender    *types.JID // The user who made the change. Doesn't seem to be present when notify=invite
 	SenderPN  *types.JID // The phone number of the user who made the change, if Sender is a LID.
 	Timestamp time.Time  // The time when the change occurred
+
+	SenderUsername string // The username of the user who made the change, if the server included it.
 
 	Name      *types.GroupName      // Group name change
 	Topic     *types.GroupTopic     // Group topic (description) change
@@ -765,6 +769,9 @@ type UsernameSet struct {
 }
 
 // UsernameDelete is emitted when another user removes their username.
+//
+// It's also emitted, with empty Mex and DisplayName fields, when a direct message shows that
+// the sender no longer has the username that was stored for them.
 type UsernameDelete struct {
 	Mex         MexNotificationData
 	LID         types.JID

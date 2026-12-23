@@ -447,6 +447,11 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	if recipient, ok := node.Attrs["recipient"]; ok {
 		attrs["recipient"] = recipient
+		if recipientJID, ok := recipient.(types.JID); ok && receipt.IsFromMe && !receipt.IsGroup {
+			if username := cli.peerRecipientUsername(ctx, recipientJID); username != "" {
+				attrs["peer_recipient_username"] = username
+			}
+		}
 	}
 	if edit, ok := node.Attrs["edit"]; ok {
 		attrs["edit"] = edit

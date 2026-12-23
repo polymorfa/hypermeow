@@ -582,7 +582,7 @@ func (cli *Client) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, err
 		allUsernames = append(allUsernames, groupContactUsernames(parsed)...)
 		infos = append(infos, parsed)
 	}
-	err = cli.Store.LIDs.PutManyLIDMappings(ctx, allLIDPairs)
+	err = cli.putManyLIDMappings(ctx, allLIDPairs)
 	if err != nil {
 		cli.Log.Warnf("Failed to store LID mappings from joined groups: %v", err)
 	}
@@ -631,7 +631,7 @@ func (cli *Client) GetLinkedGroupsParticipants(ctx context.Context, community ty
 	}
 	members, lidPairs, usernames := parseParticipantList(&participants)
 	if len(lidPairs) > 0 {
-		err = cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
+		err = cli.putManyLIDMappings(ctx, lidPairs)
 		if err != nil {
 			cli.Log.Warnf("Failed to store LID mappings for community participants: %v", err)
 		}
@@ -683,7 +683,10 @@ func (cli *Client) cacheGroupInfo(groupInfo *types.GroupInfo, lock bool) ([]stor
 }
 
 func groupContactUsernames(groupInfo *types.GroupInfo) []store.ContactUsernameEntry {
-	return groupParticipantUsernames(groupInfo.Participants)
+	entries := groupParticipantUsernames(groupInfo.Participants)
+	entries = usernameEntryForLID(entries, []types.JID{groupInfo.OwnerJID}, groupInfo.OwnerUsername)
+	entries = usernameEntryForLID(entries, []types.JID{groupInfo.NameSetBy}, groupInfo.NameSetByUsername)
+	return usernameEntryForLID(entries, []types.JID{groupInfo.TopicSetBy}, groupInfo.TopicSetByUsername)
 }
 
 func (cli *Client) parseGroupNodeAndStoreUsernames(ctx context.Context, groupNode *waBinary.Node) (*types.GroupInfo, error) {
@@ -734,7 +737,7 @@ func (cli *Client) getGroupInfo(ctx context.Context, jid types.JID, lockParticip
 		return groupInfo, err
 	}
 	lidPairs, redactedPhones := cli.cacheGroupInfo(groupInfo, lockParticipantCache)
-	err = cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
+	err = cli.putManyLIDMappings(ctx, lidPairs)
 	if err != nil {
 		cli.Log.Warnf("Failed to store LID mappings for members of %s: %v", jid, err)
 	}
@@ -810,11 +813,13 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 	group.JID = types.NewJID(ag.String("id"), types.GroupServer)
 	group.OwnerJID = ag.OptionalJIDOrEmpty("creator")
 	group.OwnerPN = ag.OptionalJIDOrEmpty("creator_pn")
+	group.OwnerUsername = ag.OptionalString("creator_username")
 
 	group.Name = ag.OptionalString("subject")
 	group.NameSetAt = ag.OptionalUnixTime("s_t")
 	group.NameSetBy = ag.OptionalJIDOrEmpty("s_o")
 	group.NameSetByPN = ag.OptionalJIDOrEmpty("s_o_pn")
+	group.NameSetByUsername = ag.OptionalString("s_o_username")
 
 	group.GroupCreated = ag.OptionalUnixTime("creation")
 	group.CreatorCountryCode = ag.OptionalString("creator_country_code")
@@ -836,7 +841,8 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 				group.Topic = string(topicBytes)
 				group.TopicID = childAG.String("id")
 				group.TopicSetBy = childAG.OptionalJIDOrEmpty("participant")
-				group.TopicSetByPN = childAG.OptionalJIDOrEmpty("participant_pn") // TODO confirm field name
+				group.TopicSetByPN = childAG.OptionalJIDOrEmpty("participant_pn")
+				group.TopicSetByUsername = childAG.OptionalString("participant_username")
 				group.TopicSetAt = childAG.UnixTime("t")
 			}
 		case "announcement":
@@ -937,6 +943,7 @@ func (cli *Client) parseGroupCreate(parentNode, node *waBinary.Node) (*events.Jo
 	evt.Type = ag.OptionalString("type")
 	evt.Sender = pag.OptionalJID("participant")
 	evt.SenderPN = pag.OptionalJID("participant_pn")
+	evt.SenderUsername = pag.OptionalString("participant_username")
 	evt.Notify = pag.OptionalString("notify")
 	info, err := cli.parseGroupNode(&groupNode)
 	if err != nil {
@@ -957,6 +964,7 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 	evt.Notify = ag.OptionalString("notify")
 	evt.Sender = ag.OptionalJID("participant")
 	evt.SenderPN = ag.OptionalJID("participant_pn")
+	evt.SenderUsername = ag.OptionalString("participant_username")
 	evt.Timestamp = ag.UnixTime("t")
 	if !ag.OK() {
 		return nil, nil, nil, fmt.Errorf("group change doesn't contain required attributes: %w", ag.Error())
@@ -964,6 +972,9 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 
 	var lidPairs []store.LIDMapping
 	var usernames []store.ContactUsernameEntry
+	if evt.Sender != nil {
+		usernames = usernameEntryForLID(usernames, []types.JID{*evt.Sender}, evt.SenderUsername)
+	}
 	for _, child := range node.GetChildren() {
 		cag := child.AttrGetter()
 		if child.Tag == "add" || child.Tag == "remove" || child.Tag == "promote" || child.Tag == "demote" {
@@ -1004,7 +1015,10 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 				NameSetAt:   cag.UnixTime("s_t"),
 				NameSetBy:   cag.OptionalJIDOrEmpty("s_o"),
 				NameSetByPN: cag.OptionalJIDOrEmpty("s_o_pn"),
+
+				NameSetByUsername: cag.OptionalString("s_o_username"),
 			}
+			usernames = usernameEntryForLID(usernames, []types.JID{evt.Name.NameSetBy}, evt.Name.NameSetByUsername)
 		case "description":
 			var topicStr string
 			_, isDelete := child.GetOptionalChildByTag("delete")
@@ -1026,6 +1040,8 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 				TopicSetAt:   evt.Timestamp,
 				TopicSetBy:   setBy,
 				TopicDeleted: isDelete,
+
+				TopicSetByUsername: evt.SenderUsername,
 			}
 		case "announcement":
 			evt.Announce = &types.GroupAnnounce{
@@ -1086,12 +1102,27 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			evt.Unsuspended = true
 		default:
 			evt.UnknownChanges = append(evt.UnknownChanges, &child)
+			usernames = append(usernames, unparsedChangeUsernames(&child)...)
 		}
 		if !cag.OK() {
 			return nil, nil, nil, fmt.Errorf("group change %s element doesn't contain required attributes: %w", child.Tag, cag.Error())
 		}
 	}
 	return &evt, lidPairs, usernames, nil
+}
+
+// unparsedChangeUsernames collects the usernames in a group change that isn't exposed as a typed field,
+// such as created_membership_requests or linked_group_promote.
+func unparsedChangeUsernames(change *waBinary.Node) []store.ContactUsernameEntry {
+	var usernames []store.ContactUsernameEntry
+	for _, child := range change.GetChildren() {
+		if child.Tag != "participant" && child.Tag != "requested_user" {
+			continue
+		}
+		ag := child.AttrGetter()
+		usernames = usernameEntryForLID(usernames, []types.JID{ag.OptionalJIDOrEmpty("jid")}, ag.OptionalString("username"))
+	}
+	return usernames
 }
 
 func (cli *Client) parseGroupChange(node *waBinary.Node) (*events.GroupInfo, []store.LIDMapping, error) {
@@ -1139,7 +1170,11 @@ func (cli *Client) parseGroupNotificationWithUsernames(node *waBinary.Node) (any
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		return event, lidPairs, redactedPhones, groupContactUsernames(&event.GroupInfo), nil
+		usernames := groupContactUsernames(&event.GroupInfo)
+		if event.Sender != nil {
+			usernames = usernameEntryForLID(usernames, []types.JID{*event.Sender}, event.SenderUsername)
+		}
+		return event, lidPairs, redactedPhones, usernames, nil
 	} else {
 		groupChange, lidPairs, usernames, err := cli.parseGroupChangeWithUsernames(node)
 		if err != nil {

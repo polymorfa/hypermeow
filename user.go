@@ -228,7 +228,7 @@ func (cli *Client) IsOnWhatsApp(ctx context.Context, phones []string) ([]types.I
 		output = append(output, info)
 	}
 	if len(lidEntries) > 0 {
-		err = cli.Store.LIDs.PutManyLIDMappings(ctx, lidEntries)
+		err = cli.putManyLIDMappings(ctx, lidEntries)
 		if err != nil {
 			return output, fmt.Errorf("failed to store LID mappings: %w", err)
 		}
@@ -332,7 +332,7 @@ func (cli *Client) GetUserInfo(ctx context.Context, jids []types.JID) (map[types
 		}
 	}
 
-	err = cli.Store.LIDs.PutManyLIDMappings(ctx, mappings)
+	err = cli.putManyLIDMappings(ctx, mappings)
 	if err != nil {
 		// not worth returning on the error, instead just post a log
 		cli.Log.Errorf("Failed to place LID mappings from USync call")
@@ -1298,7 +1298,7 @@ func (cli *Client) GetBlocklist(ctx context.Context, dhash string) (*types.Block
 	}
 	blocklist, mappings := cli.parseBlocklist(&list)
 	if len(mappings) > 0 {
-		err = cli.Store.LIDs.PutManyLIDMappings(ctx, mappings)
+		err = cli.putManyLIDMappings(ctx, mappings)
 		if err != nil {
 			cli.Log.Errorf("Failed to store LID mappings from blocklist query: %v", err)
 		}

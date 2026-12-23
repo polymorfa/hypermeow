@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
@@ -422,5 +424,44 @@ func TestBlocklistUsernames(t *testing.T) {
 	}
 	if len(contacts.entries) != 1 || contacts.entries[0] != (store.ContactUsernameEntry{JID: testUsernameLID, Username: "someone"}) {
 		t.Fatalf("stored usernames = %+v", contacts.entries)
+	}
+}
+
+func TestOwnMessageDoesNotRemoveUsername(t *testing.T) {
+	source := &types.MessageSource{Chat: testUsernameLID, Sender: testUsernameOwnLID, IsFromMe: true}
+	node := &waBinary.Node{Tag: "message", Attrs: waBinary.Attrs{"from": testUsernameOwnLID, "sender_pn": testUsernameOwnPN}}
+	if lid := messageUsernameRemoval(node, source); !lid.IsEmpty() {
+		t.Fatalf("own message removes the username of %s", lid)
+	}
+}
+
+func TestUsernameKeyIsNotPrinted(t *testing.T) {
+	info := types.OwnUsernameInfo{Username: "someone", State: types.UsernameStateActive, PIN: "9Z8Y7X"}
+	evt := events.OwnUsernameUpdate{Info: &info}
+	for _, value := range []any{info, &info, evt.Info, struct{ Info types.OwnUsernameInfo }{info}} {
+		for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+			if printed := fmt.Sprintf(format, value); strings.Contains(printed, info.PIN) {
+				t.Fatalf("%s prints the username key: %s", format, printed)
+			}
+		}
+	}
+	if printed := info.String(); !strings.Contains(printed, "someone") {
+		t.Fatalf("username isn't printed: %s", printed)
+	}
+}
+
+func TestSetUsernamePINErrorDoesNotRepeatKey(t *testing.T) {
+	cli, _, _ := newUsernameTestClient(t, func(node *waBinary.Node) *waBinary.Node {
+		return mexResult(node, `{"data":null,"errors":[{"message":"bad key 9Z8Y7X","extensions":{"error_code":400,"severity":"CRITICAL"}}]}`)
+	})
+	err := cli.SetUsernamePIN(context.Background(), "9Z8Y7X")
+	var gqlErr types.GraphQLError
+	if !errors.As(err, &gqlErr) || gqlErr.Extensions.ErrorCode != 400 {
+		t.Fatalf("error = %v, want the server error", err)
+	}
+	for _, printed := range []string{err.Error(), gqlErr.Error(), fmt.Sprintf("%+v", gqlErr)} {
+		if strings.Contains(printed, "9Z8Y7X") {
+			t.Fatalf("error repeats the username key: %s", printed)
+		}
 	}
 }

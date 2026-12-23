@@ -564,7 +564,7 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 		if err != nil {
 			cli.Log.Errorf("Failed to parse group notification: %v", err)
 		} else {
-			err = cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
+			err = cli.putManyLIDMappings(ctx, lidPairs)
 			if err != nil {
 				cli.Log.Errorf("Failed to store LID mappings from group notification: %v", err)
 			}

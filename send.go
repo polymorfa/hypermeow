@@ -373,6 +373,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 		if err != nil {
 			cli.Log.Warnf("Failed to get peer recipient PN for %s: %v", to, err)
 		}
+		extraParams.peerRecipientUsername = cli.peerRecipientUsername(ctx, to)
 	} else if to.Server == types.BotServer {
 		ownID = cli.getOwnLID()
 	} else if to.Server == types.DefaultUserServer && !req.Peer {
@@ -392,6 +393,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 		extraParams.peerRecipientPN = to
 		to = toLID
 		ownID = cli.getOwnLID()
+		extraParams.peerRecipientUsername = cli.peerRecipientUsername(ctx, to)
 	}
 	if req.Meta != nil {
 		extraParams.metaNode = &waBinary.Node{
@@ -805,6 +807,8 @@ type nodeExtraParams struct {
 	additionalNodes *[]waBinary.Node
 	addressingMode  types.AddressingMode
 	peerRecipientPN types.JID
+
+	peerRecipientUsername string
 }
 
 func (cli *Client) sendGroup(
@@ -1331,6 +1335,9 @@ func (cli *Client) prepareMessageNode(
 	}
 	if !extraParams.peerRecipientPN.IsEmpty() {
 		attrs["peer_recipient_pn"] = extraParams.peerRecipientPN
+	}
+	if extraParams.peerRecipientUsername != "" {
+		attrs["peer_recipient_username"] = extraParams.peerRecipientUsername
 	}
 	// TODO this is a very hacky hack for announcement group messages, why is it pn anyway?
 	if extraParams.addressingMode != "" {
