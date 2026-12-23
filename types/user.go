@@ -7,6 +7,7 @@
 package types
 
 import (
+	"fmt"
 	"time"
 
 	"go.mau.fi/util/exslices"
@@ -161,6 +162,9 @@ type ContactInfo struct {
 	PushName     string
 	BusinessName string
 	Username     string
+	// The username the user had before removing it. Only set for LIDs without a known phone number,
+	// until the phone number is learned. This is not a current username: the user can't be found with it.
+	DeletedUsername string
 	// Only for LID members encountered in groups, the phone number in the form "+1∙∙∙∙∙∙∙∙80"
 	RedactedPhone string
 }
@@ -207,6 +211,16 @@ type OwnUsernameInfo struct {
 	Username string        `json:"username"`
 	State    UsernameState `json:"state"`
 	PIN      string        `json:"pin"` // The username key that others need to find the user by username.
+}
+
+// String returns the username settings without the username key.
+func (info OwnUsernameInfo) String() string {
+	return fmt.Sprintf("{Username:%s State:%s HasPIN:%t}", info.Username, info.State, info.PIN != "")
+}
+
+// GoString is like String, for the %#v format.
+func (info OwnUsernameInfo) GoString() string {
+	return "types.OwnUsernameInfo" + info.String()
 }
 
 // UsernameAvailability is the result of checking whether the current user can claim a username.

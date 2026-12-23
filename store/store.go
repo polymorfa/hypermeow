@@ -132,6 +132,18 @@ type ContactUsernameBatchStore interface {
 	PutManyContactUsernames(ctx context.Context, entries []ContactUsernameEntry) error
 }
 
+// ContactUsernameRemovalStore is an optional interface for contact stores that can tell a removed username from a
+// current one. Stores without it just get an empty username when a user removes theirs.
+type ContactUsernameRemovalStore interface {
+	// RemoveContactUsername removes the username of the user and returns it, or an empty string if there was none.
+	// If keep is true, it stays available as [types.ContactInfo.DeletedUsername] until a new username is stored
+	// or ClearDeletedUsernames is called. If keep is false, a previously kept username is removed too.
+	RemoveContactUsername(ctx context.Context, user types.JID, keep bool) (removed string, err error)
+	// ClearDeletedUsernames removes the usernames that were kept by RemoveContactUsername. It's called with every
+	// LID whose phone number is received, so it should be cheap when there's nothing to remove.
+	ClearDeletedUsernames(ctx context.Context, users []types.JID) error
+}
+
 type ContactUsernameEntry struct {
 	JID      types.JID
 	Username string

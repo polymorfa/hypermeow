@@ -257,6 +257,12 @@ type Client struct {
 	// PQ messages still decrypt when a local Kyber key exists.
 	GetPQSignalGates func() PQSignalGates
 
+	// GetUsernameDisplayEnabled supplies the served username_contact_display AB
+	// prop. While it returns false, usernames aren't sent with outgoing messages
+	// and a message without a username doesn't clear the sender's stored one. A
+	// nil callback means true, which is WhatsApp Web's default.
+	GetUsernameDisplayEnabled func() bool
+
 	// RawNodeHandler, if non-nil, is called for every inbound node
 	// after decoding but before standard dispatch. See [RawNodeHandler].
 	RawNodeHandler RawNodeHandler
@@ -1438,7 +1444,9 @@ func (cli *Client) StoreLIDPNMapping(ctx context.Context, first, second types.JI
 	err := cli.Store.LIDs.PutLIDMapping(ctx, lid, pn)
 	if err != nil {
 		cli.Log.Errorf("Failed to store LID-PN mapping for %s -> %s: %v", lid, pn, err)
+		return
 	}
+	cli.clearDeletedUsernames(ctx, []types.JID{lid.ToNonAD()})
 }
 
 const unifiedOffset = 3 * 24 * time.Hour

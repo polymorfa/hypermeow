@@ -8,6 +8,7 @@
 package sqlstore
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -71,8 +72,11 @@ type SQLStore struct {
 
 	preKeyLock sync.Mutex
 
-	contactCache      map[types.JID]*types.ContactInfo
-	contactCacheLock  sync.Mutex
+	contactCache     map[types.JID]*types.ContactInfo
+	contactCacheLock sync.Mutex
+	// The contacts that may have a deleted username, loaded on first use. Protected by contactCacheLock.
+	deletedUsernames map[types.JID]struct{}
+
 	identityCache     map[string]identityCacheEntry
 	identityCacheLock sync.RWMutex
 	identityDeleteGen uint64
@@ -131,6 +135,8 @@ func NewSQLStore(c *Container, jid types.JID) *SQLStore {
 }
 
 var _ store.AllSessionSpecificStores = (*SQLStore)(nil)
+var _ store.ContactUsernameBatchStore = (*SQLStore)(nil)
+var _ store.ContactUsernameRemovalStore = (*SQLStore)(nil)
 
 const (
 	putIdentityQuery = `
@@ -991,7 +997,8 @@ const (
 	`
 	putContactNamesQuery = `
 		INSERT INTO whatsmeow_contacts (our_jid, their_jid, first_name, full_name, username) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (our_jid, their_jid) DO UPDATE SET first_name=excluded.first_name, full_name=excluded.full_name, username=excluded.username
+		ON CONFLICT (our_jid, their_jid) DO UPDATE SET first_name=excluded.first_name, full_name=excluded.full_name, username=excluded.username,
+			deleted_username=CASE WHEN excluded.username<>'' THEN NULL ELSE whatsmeow_contacts.deleted_username END
 	`
 	putContactNamesWithoutUsernameQuery = `
 		INSERT INTO whatsmeow_contacts (our_jid, their_jid, first_name, full_name) VALUES ($1, $2, $3, $4)
@@ -999,7 +1006,14 @@ const (
 	`
 	putContactUsernameQuery = `
 		INSERT INTO whatsmeow_contacts (our_jid, their_jid, username) VALUES ($1, $2, $3)
-		ON CONFLICT (our_jid, their_jid) DO UPDATE SET username=excluded.username
+		ON CONFLICT (our_jid, their_jid) DO UPDATE SET username=excluded.username,
+			deleted_username=CASE WHEN excluded.username<>'' THEN NULL ELSE whatsmeow_contacts.deleted_username END
+	`
+	removeContactUsernameQuery = `
+		UPDATE whatsmeow_contacts SET username=NULL, deleted_username=$3 WHERE our_jid=$1 AND their_jid=$2
+	`
+	getDeletedUsernamesQuery = `
+		SELECT their_jid FROM whatsmeow_contacts WHERE our_jid=$1 AND deleted_username IS NOT NULL
 	`
 	putRedactedPhoneQuery = `
 		INSERT INTO whatsmeow_contacts (our_jid, their_jid, redacted_phone)
@@ -1015,10 +1029,13 @@ const (
 		ON CONFLICT (our_jid, their_jid) DO UPDATE SET business_name=excluded.business_name
 	`
 	getContactQuery = `
-		SELECT first_name, full_name, push_name, business_name, redacted_phone, username FROM whatsmeow_contacts WHERE our_jid=$1 AND their_jid=$2
+		SELECT first_name, full_name, push_name, business_name, redacted_phone, username, deleted_username FROM whatsmeow_contacts WHERE our_jid=$1 AND their_jid=$2
+	`
+	getContactUsernamesQuery = `
+		SELECT their_jid, username FROM whatsmeow_contacts WHERE our_jid=$1 AND username IS NOT NULL AND their_jid IN (%s)
 	`
 	getAllContactsQuery = `
-		SELECT their_jid, first_name, full_name, push_name, business_name, redacted_phone, username FROM whatsmeow_contacts WHERE our_jid=$1
+		SELECT their_jid, first_name, full_name, push_name, business_name, redacted_phone, username, deleted_username FROM whatsmeow_contacts WHERE our_jid=$1
 	`
 )
 
@@ -1132,7 +1149,83 @@ func (s *SQLStore) PutContactUsername(ctx context.Context, user types.JID, usern
 			return err
 		}
 		cached.Username = username
+		if username != "" {
+			cached.DeletedUsername = ""
+		}
 		cached.Found = true
+	}
+	return nil
+}
+
+func (s *SQLStore) RemoveContactUsername(ctx context.Context, user types.JID, keep bool) (string, error) {
+	s.contactCacheLock.Lock()
+	defer s.contactCacheLock.Unlock()
+
+	cached, err := s.getContact(ctx, user)
+	if err != nil {
+		return "", err
+	}
+	var deletedUsername string
+	if keep {
+		deletedUsername = cmp.Or(cached.Username, cached.DeletedUsername)
+	}
+	if cached.Username == "" && cached.DeletedUsername == deletedUsername {
+		return "", nil
+	}
+	if deletedUsername != "" {
+		// Added before the write, because extra entries are harmless but missing ones aren't.
+		if err = s.loadDeletedUsernamesLocked(ctx); err != nil {
+			return "", err
+		}
+		s.deletedUsernames[user] = struct{}{}
+	}
+	_, err = s.db.Exec(ctx, removeContactUsernameQuery, s.JID, user, sql.NullString{String: deletedUsername, Valid: deletedUsername != ""})
+	if err != nil {
+		return "", err
+	}
+	removed := cached.Username
+	cached.Username = ""
+	cached.DeletedUsername = deletedUsername
+	return removed, nil
+}
+
+func (s *SQLStore) loadDeletedUsernamesLocked(ctx context.Context) error {
+	if s.deletedUsernames != nil {
+		return nil
+	}
+	users, err := dbutil.ConvertRowFn[types.JID](dbutil.ScanSingleColumn[types.JID]).
+		NewRowIter(s.db.Query(ctx, getDeletedUsernamesQuery, s.JID)).AsList()
+	if err != nil {
+		return err
+	}
+	s.deletedUsernames = make(map[types.JID]struct{}, len(users))
+	for _, user := range users {
+		s.deletedUsernames[user] = struct{}{}
+	}
+	return nil
+}
+
+func (s *SQLStore) ClearDeletedUsernames(ctx context.Context, users []types.JID) error {
+	s.contactCacheLock.Lock()
+	defer s.contactCacheLock.Unlock()
+	if err := s.loadDeletedUsernamesLocked(ctx); err != nil {
+		return err
+	}
+	for _, user := range users {
+		if _, ok := s.deletedUsernames[user]; !ok {
+			continue
+		}
+		cached, err := s.getContact(ctx, user)
+		if err != nil {
+			return err
+		}
+		if cached.DeletedUsername != "" {
+			if _, err = s.db.Exec(ctx, removeContactUsernameQuery, s.JID, user, nil); err != nil {
+				return err
+			}
+			cached.DeletedUsername = ""
+		}
+		delete(s.deletedUsernames, user)
 	}
 	return nil
 }
@@ -1144,6 +1237,12 @@ func (s *SQLStore) PutManyContactUsernames(ctx context.Context, entries []store.
 	entries = deduplicateContactUsernamesLastWriteWins(entries)
 	s.contactCacheLock.Lock()
 	defer s.contactCacheLock.Unlock()
+	entries, err := s.filterUnchangedUsernamesLocked(ctx, entries)
+	if err != nil {
+		return err
+	} else if len(entries) == 0 {
+		return nil
+	}
 	if err := s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		for batch := range slices.Chunk(entries, contactBatchSize) {
 			query, vars := putContactUsernamesMassInsertBuilder.Build([1]any{s.JID}, batch)
@@ -1158,11 +1257,58 @@ func (s *SQLStore) PutManyContactUsernames(ctx context.Context, entries []store.
 	for _, entry := range entries {
 		if cached, ok := s.contactCache[entry.JID]; ok {
 			cached.Username = entry.Username
+			if entry.Username != "" {
+				cached.DeletedUsername = ""
+			}
 			cached.Found = true
 		}
 	}
 	return nil
 }
+
+// filterUnchangedUsernamesLocked drops the entries whose username is already stored.
+func (s *SQLStore) filterUnchangedUsernamesLocked(ctx context.Context, entries []store.ContactUsernameEntry) ([]store.ContactUsernameEntry, error) {
+	if len(entries) == 1 {
+		// Load the whole contact into the cache, as the same user will probably send more messages.
+		if _, err := s.getContact(ctx, entries[0].JID); err != nil {
+			return nil, err
+		}
+	}
+	stored := make(map[types.JID]string, len(entries))
+	missing := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if cached, ok := s.contactCache[entry.JID]; ok {
+			stored[entry.JID] = cached.Username
+		} else {
+			missing = append(missing, entry.JID.String())
+		}
+	}
+	for users := range slices.Chunk(missing, contactBatchSize) {
+		placeholders := make([]string, len(users))
+		args := make([]any, len(users)+1)
+		args[0] = s.JID
+		for i, user := range users {
+			placeholders[i] = fmt.Sprintf("$%d", i+2)
+			args[i+1] = user
+		}
+		err := convertUsernameRow.NewRowIter(s.db.Query(ctx, fmt.Sprintf(getContactUsernamesQuery, strings.Join(placeholders, ",")), args...)).
+			Iter(func(entry store.ContactUsernameEntry) (bool, error) {
+				stored[entry.JID] = entry.Username
+				return true, nil
+			})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return slices.DeleteFunc(entries, func(entry store.ContactUsernameEntry) bool {
+		return stored[entry.JID] == entry.Username
+	}), nil
+}
+
+var convertUsernameRow = dbutil.ConvertRowFn[store.ContactUsernameEntry](func(rows dbutil.Scannable) (entry store.ContactUsernameEntry, err error) {
+	err = rows.Scan(&entry.JID, &entry.Username)
+	return
+})
 
 func deduplicateContactUsernamesLastWriteWins(entries []store.ContactUsernameEntry) []store.ContactUsernameEntry {
 	positions := make(map[types.JID]int, len(entries))
@@ -1262,8 +1408,8 @@ func (s *SQLStore) getContact(ctx context.Context, user types.JID) (*types.Conta
 		return cached, nil
 	}
 
-	var first, full, push, business, redactedPhone, username sql.NullString
-	err := s.db.QueryRow(ctx, getContactQuery, s.JID, user).Scan(&first, &full, &push, &business, &redactedPhone, &username)
+	var first, full, push, business, redactedPhone, username, deletedUsername sql.NullString
+	err := s.db.QueryRow(ctx, getContactQuery, s.JID, user).Scan(&first, &full, &push, &business, &redactedPhone, &username, &deletedUsername)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -1275,6 +1421,9 @@ func (s *SQLStore) getContact(ctx context.Context, user types.JID) (*types.Conta
 		BusinessName:  business.String,
 		RedactedPhone: redactedPhone.String,
 		Username:      username.String,
+	}
+	if info.Username == "" {
+		info.DeletedUsername = deletedUsername.String
 	}
 	s.setCachedContactLocked(user, info)
 	return info, nil
@@ -1297,10 +1446,13 @@ type contactTuple struct {
 
 var convertContactRow = dbutil.ConvertRowFn[*contactTuple](func(rows dbutil.Scannable) (*contactTuple, error) {
 	var jid types.JID
-	var first, full, push, business, redactedPhone, username sql.NullString
-	err := rows.Scan(&jid, &first, &full, &push, &business, &redactedPhone, &username)
+	var first, full, push, business, redactedPhone, username, deletedUsername sql.NullString
+	err := rows.Scan(&jid, &first, &full, &push, &business, &redactedPhone, &username, &deletedUsername)
 	if err != nil {
 		return nil, fmt.Errorf("error scanning row: %w", err)
+	}
+	if username.String != "" {
+		deletedUsername.String = ""
 	}
 	return &contactTuple{
 		JID: jid,
@@ -1312,6 +1464,8 @@ var convertContactRow = dbutil.ConvertRowFn[*contactTuple](func(rows dbutil.Scan
 			BusinessName:  business.String,
 			RedactedPhone: redactedPhone.String,
 			Username:      username.String,
+
+			DeletedUsername: deletedUsername.String,
 		},
 	}, nil
 })

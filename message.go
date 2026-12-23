@@ -54,7 +54,7 @@ func (cli *Client) handleEncryptedMessage(ctx context.Context, node *waBinary.No
 	} else if !info.RecipientAlt.IsEmpty() {
 		cli.StoreLIDPNMapping(ctx, info.RecipientAlt, info.Chat)
 	}
-	cli.storeContactUsernamesBestEffort(ctx, messageSourceUsernames(&info.MessageSource))
+	cli.learnMessageUsernames(ctx, node, &info.MessageSource)
 	cli.updateMessageContactNames(ctx, info)
 	if info.Sender.Server == types.NewsletterServer {
 		var cancelled bool
@@ -149,6 +149,9 @@ func (cli *Client) parseMessageSource(node *waBinary.Node, requireParticipant bo
 			source.SenderAlt = ag.OptionalJIDOrEmpty("participant_lid")
 		}
 		source.SenderUsername = ag.OptionalString("participant_username")
+		if from == types.StatusBroadcastJID {
+			source.SenderUsername = cmp.Or(source.SenderUsername, ag.OptionalString("username"))
+		}
 		if source.Sender.User == clientID.User || source.Sender.User == clientLID.User {
 			source.IsFromMe = true
 		}
@@ -1051,7 +1054,7 @@ func historicalInlineContactEntries(contacts []*waHistorySync.InlineContact) ([]
 func (cli *Client) storeHistoricalInlineContacts(ctx context.Context, contacts []*waHistorySync.InlineContact) {
 	entries, mappings := historicalInlineContactEntries(contacts)
 	if len(mappings) > 0 {
-		if err := cli.Store.LIDs.PutManyLIDMappings(ctx, mappings); err != nil {
+		if err := cli.putManyLIDMappings(ctx, mappings); err != nil {
 			cli.Log.Warnf("Failed to store LID mappings from inline contacts: %v", err)
 		}
 	}
@@ -1367,7 +1370,7 @@ func (cli *Client) storeLIDSyncMessage(ctx context.Context, msg []byte) {
 			PN:  types.JID{User: strconv.FormatUint(mapping.GetPn(), 10), Server: types.DefaultUserServer},
 		}
 	}
-	err = cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
+	err = cli.putManyLIDMappings(ctx, lidPairs)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).
 			Int("pair_count", len(lidPairs)).
@@ -1454,7 +1457,7 @@ func (cli *Client) storeHistoricalPNLIDMappings(ctx context.Context, mappings []
 			PN:  pn,
 		})
 	}
-	err := cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
+	err := cli.putManyLIDMappings(ctx, lidPairs)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).
 			Int("pair_count", len(lidPairs)).

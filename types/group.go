@@ -23,6 +23,8 @@ type GroupInfo struct {
 	OwnerJID JID
 	OwnerPN  JID
 
+	OwnerUsername string // The username of the group creator, if the server included it.
+
 	GroupName
 	GroupTopic
 	GroupLocked
@@ -72,6 +74,8 @@ type GroupName struct {
 	NameSetAt   time.Time
 	NameSetBy   JID
 	NameSetByPN JID
+
+	NameSetByUsername string // The username of NameSetBy, if the server included it.
 }
 
 // GroupTopic contains the topic (description) of a group along with metadata of who set it and when.
@@ -82,6 +86,8 @@ type GroupTopic struct {
 	TopicSetBy   JID
 	TopicSetByPN JID
 	TopicDeleted bool
+
+	TopicSetByUsername string // The username of TopicSetBy, if the server included it.
 }
 
 // GroupLocked specifies whether the group info can only be edited by admins.
