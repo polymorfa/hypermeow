@@ -255,3 +255,11 @@ type BusinessProfile struct {
 	BusinessHoursTimeZone string
 	BusinessHours         []BusinessHoursConfig
 }
+
+// UsernameResolution is the result of Client.ResolveUsername.
+type UsernameResolution struct {
+	LID      JID
+	Username string
+	// KeyRequired is true if the user has a username key and the given key was empty or wrong.
+	KeyRequired bool
+}

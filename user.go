@@ -902,6 +902,10 @@ func (cli *Client) getFBIDDevices(ctx context.Context, jids []types.JID) ([]type
 type UsyncQueryExtras struct {
 	BotListInfo         []types.BotListInfo
 	IncludePrivacyToken bool
+
+	// Username and UsernameKey query a user by username in addition to any JIDs.
+	Username    string
+	UsernameKey string
 }
 
 func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context string, query []waBinary.Node, extra ...UsyncQueryExtras) (*waBinary.Node, error) {
@@ -959,6 +963,15 @@ func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context st
 			return nil, fmt.Errorf("unknown user server '%s'", jid.Server)
 		}
 	}
+	if extras.Username != "" {
+		userList = append(userList, waBinary.Node{
+			Tag: "user",
+			Content: []waBinary.Node{{
+				Tag:   "contact",
+				Attrs: waBinary.Attrs{"username": extras.Username, "pin": extras.UsernameKey},
+			}},
+		})
+	}
 	resp, err := cli.sendIQ(ctx, infoQuery{
 		Namespace: "usync",
 		Type:      "get",
@@ -980,6 +993,9 @@ func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context st
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to send usync query: %w", err)
+	} else if _, ok := resp.GetOptionalChildByTag("usync", "result", "contact", "error"); ok && extras.Username != "" {
+		contact := resp.GetChildByTag("usync", "result", "contact")
+		return nil, parseIQError(&contact)
 	} else if list, ok := resp.GetOptionalChildByTag("usync", "list"); !ok {
 		return nil, &ElementMissingError{Tag: "list", In: "response to usync query"}
 	} else {

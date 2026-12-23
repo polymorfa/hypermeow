@@ -103,6 +103,14 @@ var (
 	ErrUnknownMediaRetryError = errors.New("unknown media retry error")
 	// ErrInvalidDisappearingTimer is returned by SetDisappearingTimer if the given timer is not one of the allowed values.
 	ErrInvalidDisappearingTimer = errors.New("invalid disappearing timer provided")
+	// ErrUsernameNotFound is returned by ResolveUsername if no user has the given username.
+	ErrUsernameNotFound = errors.New("username not found")
+	// ErrInvalidUsernameKey is returned if the given username key isn't 4 digits or 6 uppercase letters and digits.
+	ErrInvalidUsernameKey = errors.New("invalid username key")
+	// ErrUsernameKeyRequestorRateLimited is returned by ResolveUsername if this account tried too many username keys.
+	ErrUsernameKeyRequestorRateLimited = errors.New("too many username key attempts from this account")
+	// ErrUsernameKeyRequesteeRateLimited is returned by ResolveUsername if the user's username key was tried too many times.
+	ErrUsernameKeyRequesteeRateLimited = errors.New("too many username key attempts for that user")
 )
 
 // Some errors that Client.SendMessage can return
