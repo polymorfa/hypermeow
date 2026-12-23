@@ -726,3 +726,30 @@ type ScheduledMessageReveal struct {
 	RevealKey          []byte              `json:"rk"`
 	ScheduledTimestamp jsontime.Unix       `json:"st"`
 }
+
+// UsernameSet is emitted when another user sets or changes their username.
+type UsernameSet struct {
+	Mex      MexNotificationData `json:"-"`
+	LID      types.JID           `json:"lid"`
+	Username string              `json:"username"`
+}
+
+// UsernameDelete is emitted when another user removes their username.
+type UsernameDelete struct {
+	Mex         MexNotificationData `json:"-"`
+	LID         types.JID           `json:"lid"`
+	DisplayName string              `json:"display_name"`
+}
+
+// OwnUsernameUpdate is emitted when the current user's username settings change, e.g. from another device.
+type OwnUsernameUpdate struct {
+	Mex MexNotificationData `json:"-"`
+	LID types.JID           `json:"lid_jid"`
+	// The new username settings. If nil, the server didn't include them.
+	Info *OwnUsernameUpdateInfo `json:"username_info"`
+}
+
+type OwnUsernameUpdateInfo struct {
+	types.OwnUsernameInfo
+	Context string `json:"context"` // REVOKED if WhatsApp revoked the username
+}

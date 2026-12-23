@@ -442,6 +442,9 @@ type newsletterEvent struct {
 	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
 	ScheduledMessagePost          *events.ScheduledMessagePost          `json:"xwa2_notify_scheduled_message_post"`
 	ScheduledMessageReveal        *events.ScheduledMessageReveal        `json:"xwa2_notify_scheduled_message_reveal"`
+	UsernameSet                   *events.UsernameSet                   `json:"xwa2_notify_username_on_change"`
+	UsernameDelete                *events.UsernameDelete                `json:"xwa2_notify_username_delete"`
+	OwnUsernameUpdate             *events.OwnUsernameUpdate             `json:"xwa2_notify_wa_user"`
 }
 
 func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Node) (cancelled bool) {
@@ -495,6 +498,19 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 			}
 			reveal.Mex = mnd
 			cancelled = cli.dispatchEvent(reveal) || cancelled
+		} else if usernameSet := wrapper.Data.UsernameSet; usernameSet != nil {
+			usernameSet.Mex = mnd
+			cancelled = cli.dispatchEvent(usernameSet) || cancelled
+		} else if usernameDelete := wrapper.Data.UsernameDelete; usernameDelete != nil {
+			usernameDelete.Mex = mnd
+			cancelled = cli.dispatchEvent(usernameDelete) || cancelled
+		} else if ownUsername := wrapper.Data.OwnUsernameUpdate; ownUsername != nil {
+			if ownUsername.LID != cli.getOwnLID().ToNonAD() {
+				cli.Log.Warnf("Ignoring own username notification for unexpected LID %s", ownUsername.LID)
+				continue
+			}
+			ownUsername.Mex = mnd
+			cancelled = cli.dispatchEvent(ownUsername) || cancelled
 		}
 	}
 	return
