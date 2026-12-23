@@ -379,6 +379,9 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	if recipient, ok := node.Attrs["recipient"]; ok {
 		attrs["recipient"] = recipient
+		if receipt.IsFromMe && !receipt.IsGroup {
+			attrs["peer_recipient_username"] = cli.getStoredUsername(ctx, receipt.Chat)
+		}
 	}
 	if edit, ok := node.Attrs["edit"]; ok {
 		attrs["edit"] = edit

@@ -794,6 +794,17 @@ func (cli *Client) storeBlocklistUsername(ctx context.Context, lid types.JID, us
 	}
 }
 
+func (cli *Client) getStoredUsername(ctx context.Context, user types.JID) string {
+	if user.Server != types.HiddenUserServer {
+		return ""
+	}
+	contact, err := cli.Store.Contacts.GetContact(ctx, user)
+	if err != nil {
+		cli.Log.Warnf("Failed to get stored username of %s: %v", user, err)
+	}
+	return contact.Username
+}
+
 func appendUsername(entries []store.ContactUsernameEntry, user types.JID, username string) []store.ContactUsernameEntry {
 	if username == "" || user.Server != types.HiddenUserServer {
 		return entries

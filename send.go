@@ -761,11 +761,12 @@ func (cli *Client) sendNewsletter(
 }
 
 type nodeExtraParams struct {
-	botNode         *waBinary.Node
-	metaNode        *waBinary.Node
-	additionalNodes *[]waBinary.Node
-	addressingMode  types.AddressingMode
-	peerRecipientPN types.JID
+	botNode               *waBinary.Node
+	metaNode              *waBinary.Node
+	additionalNodes       *[]waBinary.Node
+	addressingMode        types.AddressingMode
+	peerRecipientPN       types.JID
+	peerRecipientUsername string
 }
 
 func (cli *Client) sendGroup(
@@ -885,6 +886,7 @@ func (cli *Client) sendDM(
 			return "", nil, err
 		}
 	}
+	extraParams.peerRecipientUsername = cli.getStoredUsername(ctx, to)
 	node, allDevices, err := cli.prepareMessageNode(
 		ctx, to, id, message, []types.JID{to, ownID.ToNonAD()},
 		recipientPlaintext, deviceSentMessagePlaintext, timings, extraParams,
@@ -1198,6 +1200,9 @@ func (cli *Client) prepareMessageNode(
 	}
 	if !extraParams.peerRecipientPN.IsEmpty() {
 		attrs["peer_recipient_pn"] = extraParams.peerRecipientPN
+	}
+	if extraParams.peerRecipientUsername != "" {
+		attrs["peer_recipient_username"] = extraParams.peerRecipientUsername
 	}
 	// TODO this is a very hacky hack for announcement group messages, why is it pn anyway?
 	if extraParams.addressingMode != "" {

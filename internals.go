@@ -851,6 +851,10 @@ func (int *DangerousInternalClient) StoreBlocklistUsername(ctx context.Context, 
 	int.c.storeBlocklistUsername(ctx, lid, username)
 }
 
+func (int *DangerousInternalClient) GetStoredUsername(ctx context.Context, user types.JID) string {
+	return int.c.getStoredUsername(ctx, user)
+}
+
 func (int *DangerousInternalClient) GetFBIDDevicesInternal(ctx context.Context, jids []types.JID) (*waBinary.Node, error) {
 	return int.c.getFBIDDevicesInternal(ctx, jids)
 }
