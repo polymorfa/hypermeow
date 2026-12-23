@@ -748,6 +748,24 @@ func (cli *Client) updateBusinessName(ctx context.Context, user, userAlt types.J
 	}
 }
 
+// storeUsername stores the username of a user. Usernames are only stored for LIDs.
+func (cli *Client) storeUsername(ctx context.Context, user types.JID, username string) {
+	if username == "" || user.Server != types.HiddenUserServer {
+		return
+	}
+	err := cli.Store.Contacts.PutContactUsername(ctx, user.ToNonAD(), username)
+	if err != nil {
+		cli.Log.Errorf("Failed to save username of %s in device store: %v", user, err)
+	}
+}
+
+func appendUsername(entries []store.ContactUsernameEntry, user types.JID, username string) []store.ContactUsernameEntry {
+	if username == "" || user.Server != types.HiddenUserServer {
+		return entries
+	}
+	return append(entries, store.ContactUsernameEntry{JID: user.ToNonAD(), Username: username})
+}
+
 func parseVerifiedName(businessNode waBinary.Node) (*types.VerifiedName, error) {
 	if businessNode.Tag != "business" {
 		return nil, nil

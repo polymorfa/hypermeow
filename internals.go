@@ -59,7 +59,7 @@ func (int *DangerousInternalClient) CollectEventsToDispatch(ctx context.Context,
 	return int.c.collectEventsToDispatch(ctx, name, mutations, fullSync, eventsToDispatch)
 }
 
-func (int *DangerousInternalClient) FilterContacts(mutations []appstate.Mutation) ([]appstate.Mutation, []store.ContactEntry) {
+func (int *DangerousInternalClient) FilterContacts(mutations []appstate.Mutation) ([]appstate.Mutation, []store.ContactEntry, []store.ContactUsernameEntry) {
 	return int.c.filterContacts(mutations)
 }
 
@@ -833,6 +833,10 @@ func (int *DangerousInternalClient) UpdatePushName(ctx context.Context, user, us
 
 func (int *DangerousInternalClient) UpdateBusinessName(ctx context.Context, user, userAlt types.JID, messageInfo *types.MessageInfo, name string) {
 	int.c.updateBusinessName(ctx, user, userAlt, messageInfo, name)
+}
+
+func (int *DangerousInternalClient) StoreUsername(ctx context.Context, user types.JID, username string) {
+	int.c.storeUsername(ctx, user, username)
 }
 
 func (int *DangerousInternalClient) GetFBIDDevicesInternal(ctx context.Context, jids []types.JID) (*waBinary.Node, error) {

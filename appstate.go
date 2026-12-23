@@ -189,12 +189,17 @@ func (cli *Client) collectEventsToDispatch(
 ) error {
 	if name == appstate.WAPatchCriticalUnblockLow && fullSync && !cli.EmitAppStateEventsOnFullSync {
 		var contacts []store.ContactEntry
-		mutations, contacts = cli.filterContacts(mutations)
+		var usernames []store.ContactUsernameEntry
+		mutations, contacts, usernames = cli.filterContacts(mutations)
 		cli.Log.Debugf("Mass inserting app state snapshot with %d contacts into the store", len(contacts))
 		err := cli.Store.Contacts.PutAllContactNames(ctx, contacts)
 		if err != nil {
 			// This is a fairly serious failure, so just abort the whole thing
 			return fmt.Errorf("failed to update contact store with data from snapshot: %v", err)
+		}
+		err = cli.Store.Contacts.PutManyContactUsernames(ctx, usernames)
+		if err != nil {
+			cli.Log.Warnf("Failed to store usernames from app state snapshot: %v", err)
 		}
 	}
 	for _, mutation := range mutations {
@@ -209,9 +214,10 @@ func (cli *Client) collectEventsToDispatch(
 	return nil
 }
 
-func (cli *Client) filterContacts(mutations []appstate.Mutation) ([]appstate.Mutation, []store.ContactEntry) {
+func (cli *Client) filterContacts(mutations []appstate.Mutation) ([]appstate.Mutation, []store.ContactEntry, []store.ContactUsernameEntry) {
 	filteredMutations := mutations[:0]
 	contacts := make([]store.ContactEntry, 0, len(mutations))
+	var usernames []store.ContactUsernameEntry
 	for _, mutation := range mutations {
 		if mutation.Index[0] == "contact" && len(mutation.Index) > 1 {
 			jid, _ := types.ParseJID(mutation.Index[1])
@@ -221,11 +227,14 @@ func (cli *Client) filterContacts(mutations []appstate.Mutation) ([]appstate.Mut
 				FirstName: act.GetFirstName(),
 				FullName:  act.GetFullName(),
 			})
+			lid, _ := types.ParseJID(act.GetLidJID())
+			usernames = appendUsername(usernames, jid, act.GetUsername())
+			usernames = appendUsername(usernames, lid, act.GetUsername())
 		} else {
 			filteredMutations = append(filteredMutations, mutation)
 		}
 	}
-	return filteredMutations, contacts
+	return filteredMutations, contacts, usernames
 }
 
 func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchName, mutation appstate.Mutation, fullSync bool) (eventToDispatch any) {
@@ -307,6 +316,9 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 		eventToDispatch = &events.Contact{JID: jid, Timestamp: ts, Action: act, FromFullSync: fullSync}
 		if cli.Store.Contacts != nil {
 			storeUpdateError = cli.Store.Contacts.PutContactName(ctx, jid, act.GetFirstName(), act.GetFullName())
+			lid, _ := types.ParseJID(act.GetLidJID())
+			cli.storeUsername(ctx, jid, act.GetUsername())
+			cli.storeUsername(ctx, lid, act.GetUsername())
 		}
 	case appstate.IndexClearChat:
 		act := mutation.Action.GetClearChatAction()
