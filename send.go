@@ -1060,6 +1060,9 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		return "product"
 	case msg.InteractiveResponseMessage != nil:
 		return "native_flow_response"
+	case msg.ProtocolMessage.GetType() == waE2E.ProtocolMessage_CHAT_THEME_SETTING:
+		// Phones reject a theme without type="media" and this mediatype.
+		return "chat_theme"
 	default:
 		return ""
 	}
