@@ -126,6 +126,8 @@ var (
 	ErrScheduledMessageUnsupported  = errors.New("message or chat cannot be scheduled")
 	ErrScheduledTimeNotInFuture     = errors.New("scheduled time must be in the future")
 	ErrScheduledMessageLimitReached = errors.New("chat has reached the scheduled message limit")
+	// ErrInvalidChatTheme is returned for a chat theme that phones would ignore, or for a chat that can't have one.
+	ErrInvalidChatTheme = errors.New("invalid chat theme")
 )
 
 type DownloadHTTPError struct {

@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add chat themes, the colors and wallpaper everyone in a group or private chat sees. `Client.SetChatTheme` and `Client.ClearChatTheme` change them, `Client.BuildChatTheme` only builds the message, and `Client.UploadChatWallpaper` uploads a custom picture. `events.ChatTheme` reports a change by anyone in the chat, and `Client.ParseChatTheme` reads one from a stored message. Theme messages are now sent as `media` with `mediatype="chat_theme"`, which phones require. `MediaChatWallpaperImage` is a new media type.
 - Add `Client.BuildQuizCreation` for channel quizzes and `GetPollCreation`, which reads a poll or quiz from any version of the poll field. Channel polls and quizzes are now sent with the `polltype` and `contenttype` metadata of WhatsApp's channel schema, and poll versions 2, 3, 5 and 6 are sent as polls instead of text.
 - Decrypt options that people add to a poll, which used the wrong key, and add `BuildPollAddOption` and `DecryptPollAddOption`.
 - Send the flow name with responses to native flow buttons in individual chats, as WhatsApp Web does.

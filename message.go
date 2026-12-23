@@ -1156,6 +1156,9 @@ func (cli *Client) handlePlaceholderResendResponse(msg *waE2E.PeerDataOperationR
 			if tagEvt := parseGroupMemberTagEvent(&msgEvt.Info, msgEvt.Message, reqID); tagEvt != nil {
 				ok = !cli.dispatchEvent(tagEvt) && ok
 			}
+			if themeEvt := cli.ParseChatTheme(&msgEvt.Info, msgEvt.Message); themeEvt != nil {
+				ok = !cli.dispatchEvent(themeEvt) && ok
+			}
 		}
 	}
 	return
@@ -1205,6 +1208,10 @@ func handleProtocolMessageResult(cli *Client, ctx context.Context, info *types.M
 
 	if tagEvt := parseGroupMemberTagEvent(info, msg, ""); tagEvt != nil {
 		handlerFailed = cli.dispatchEvent(tagEvt)
+		return
+	}
+	if themeEvt := cli.ParseChatTheme(info, msg); themeEvt != nil {
+		handlerFailed = cli.dispatchEvent(themeEvt)
 		return
 	}
 
