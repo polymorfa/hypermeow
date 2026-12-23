@@ -324,7 +324,7 @@ type wallpaperServer struct {
 	path string
 	// response replaces the answer to an upload.
 	response string
-	body []byte
+	body     []byte
 }
 
 func (s *wallpaperServer) RoundTrip(req *http.Request) (*http.Response, error) {
