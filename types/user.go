@@ -7,6 +7,7 @@
 package types
 
 import (
+	"fmt"
 	"time"
 
 	"go.mau.fi/util/exslices"
@@ -207,6 +208,16 @@ type OwnUsernameInfo struct {
 	Username string        `json:"username"`
 	State    UsernameState `json:"state"`
 	PIN      string        `json:"pin"` // The username key that others need to find the user by username.
+}
+
+// String returns the username settings without the username key.
+func (info OwnUsernameInfo) String() string {
+	return fmt.Sprintf("{Username:%s State:%s HasPIN:%t}", info.Username, info.State, info.PIN != "")
+}
+
+// GoString is like String, for the %#v format.
+func (info OwnUsernameInfo) GoString() string {
+	return "types.OwnUsernameInfo" + info.String()
 }
 
 // UsernameAvailability is the result of checking whether the current user can claim a username.

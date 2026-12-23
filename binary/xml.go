@@ -7,8 +7,10 @@
 package binary
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -46,6 +48,16 @@ var (
 )
 
 const redacted = "[redacted]"
+
+// jsonPINRegex matches the username key (PIN) in the JSON payloads of MEX queries, responses and notifications.
+var jsonPINRegex = regexp.MustCompile(`"pin"\s*:\s*("(?:[^"\\]|\\.)*"?|[^\s,}\]"]+)`)
+
+func redactJSONPIN(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`"pin"`)) {
+		return data
+	}
+	return jsonPINRegex.ReplaceAllLiteral(data, []byte(`"pin":"`+redacted+`"`))
+}
 
 // String converts the Node to its XML representation
 func (n Node) String() string {
@@ -104,6 +116,7 @@ func (n *Node) contentString() []string {
 			split = append(split, strings.Split(item.String(), "\n")...)
 		}
 	case []byte:
+		content = redactJSONPIN(content)
 		if strContent := printable(content); len(strContent) > 0 {
 			if IndentXML {
 				split = append(split, strings.Split(string(content), "\n")...)
@@ -127,7 +140,7 @@ func (n *Node) contentString() []string {
 	case nil:
 		// don't append anything
 	default:
-		strContent := fmt.Sprintf("%s", content)
+		strContent := string(redactJSONPIN(fmt.Appendf(nil, "%s", content)))
 		if IndentXML {
 			split = append(split, strings.Split(strContent, "\n")...)
 		} else {
