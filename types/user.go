@@ -162,6 +162,9 @@ type ContactInfo struct {
 	PushName     string
 	BusinessName string
 	Username     string
+	// The username the user had before removing it. Only set for LIDs without a known phone number,
+	// until the phone number is learned. This is not a current username: the user can't be found with it.
+	DeletedUsername string
 	// Only for LID members encountered in groups, the phone number in the form "+1∙∙∙∙∙∙∙∙80"
 	RedactedPhone string
 }
