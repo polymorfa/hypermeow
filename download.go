@@ -50,6 +50,7 @@ const (
 	MediaStickerPackThumbnail MediaType = "WhatsApp Sticker Pack Thumbnail Keys"
 	MediaStickerPack          MediaType = "WhatsApp Sticker Pack Keys"
 	MediaLinkThumbnail        MediaType = "WhatsApp Link Thumbnail Keys"
+	MediaChatWallpaperImage   MediaType = "WhatsApp Chat Wallpaper Keys"
 )
 
 // DownloadableMessage represents a protobuf message that contains attachment info.
@@ -86,6 +87,7 @@ var (
 	_ DownloadableMessage   = (*waE2E.DocumentMessage)(nil)
 	_ DownloadableMessage   = (*waE2E.StickerMessage)(nil)
 	_ DownloadableMessage   = (*waE2E.StickerPackMessage)(nil)
+	_ DownloadableMessage   = (*waE2E.ChatCustomImageWallpaper)(nil)
 	_ DownloadableMessage   = (*waHistorySync.StickerMetadata)(nil)
 	_ DownloadableMessage   = (*waE2E.HistorySyncNotification)(nil)
 	_ DownloadableMessage   = (*waServerSync.ExternalBlobReference)(nil)
@@ -102,9 +104,10 @@ var classToMediaType = map[protoreflect.Name]MediaType{
 	"StickerMessage":  MediaImage,
 	"StickerMetadata": MediaImage,
 
-	"StickerPackMessage":      MediaStickerPack,
-	"HistorySyncNotification": MediaHistory,
-	"ExternalBlobReference":   MediaAppState,
+	"StickerPackMessage":       MediaStickerPack,
+	"ChatCustomImageWallpaper": MediaChatWallpaperImage,
+	"HistorySyncNotification":  MediaHistory,
+	"ExternalBlobReference":    MediaAppState,
 }
 
 var classToThumbnailMediaType = map[protoreflect.Name]MediaType{
@@ -123,6 +126,7 @@ var mediaTypeToMMSType = map[MediaType]string{
 	MediaStickerPack:          "sticker-pack",
 	MediaLinkThumbnail:        "thumbnail-link",
 	MediaStickerPackThumbnail: "thumbnail-sticker-pack",
+	MediaChatWallpaperImage:   "chat-wallpaper-image",
 }
 
 // DownloadAny loops through the downloadable parts of the given message and downloads the first non-nil item.

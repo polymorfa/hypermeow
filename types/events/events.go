@@ -605,6 +605,22 @@ type GroupInfo struct {
 	UnknownChanges []*waBinary.Node
 }
 
+// ChatTheme is emitted when someone changes or removes the theme everyone in a group or private chat sees.
+//
+// Changes can arrive out of order, so keep the one with the newest Timestamp. In a group where only
+// admins can edit the info, phones ignore a theme from anyone else. That is not checked here.
+type ChatTheme struct {
+	Chat      types.JID       // The group or private chat
+	Sender    types.JID       // The person who changed the theme
+	SenderAlt types.JID       // The other address of that person, if known
+	IsFromMe  bool            // Whether our own account made the change
+	MessageID types.MessageID // The message that carried the change
+	Timestamp time.Time       // When the theme was set, by the sender's clock
+
+	// The new theme, or nil if it was removed. A color scheme or wallpaper that is missing did not change.
+	Theme *waE2E.ChatThemeSetting
+}
+
 // Picture is emitted when a user's profile picture or group's photo is changed.
 //
 // You can use Client.GetProfilePictureInfo to get the actual image URL after this event.
