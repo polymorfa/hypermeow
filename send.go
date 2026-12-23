@@ -879,18 +879,22 @@ func (cli *Client) sendNewsletterWithAIContent(
 		}
 	}
 	content := []waBinary.Node{plaintextNode}
-<<<<<<< HEAD
-	if aiContent {
-		content = append(content, waBinary.Node{
-			Tag:     "meta",
-			Content: []waBinary.Node{{Tag: "ai_content"}},
-		})
-=======
+	// WhatsApp merges every meta attribute and child into one <meta>.
+	var meta *waBinary.Node
 	if _, isEdit := attrs["edit"]; !isEdit {
 		if poll := GetPollCreation(message); poll != nil {
-			content = append(content, newsletterPollMeta(poll))
+			pollMeta := newsletterPollMeta(poll)
+			meta = &pollMeta
 		}
->>>>>>> origin/feat/channel-quizzes
+	}
+	if aiContent {
+		if meta == nil {
+			meta = &waBinary.Node{Tag: "meta"}
+		}
+		meta.Content = []waBinary.Node{{Tag: "ai_content"}}
+	}
+	if meta != nil {
+		content = append(content, *meta)
 	}
 	node := waBinary.Node{
 		Tag:     "message",
@@ -1278,19 +1282,15 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return getTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ReactionMessage != nil, msg.EncReactionMessage != nil:
 		return "reaction"
-<<<<<<< HEAD
 	case msg.EventMessage != nil,
 		msg.EncEventResponseMessage != nil,
 		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_EVENT_EDIT:
 		return "event"
-	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil,
+	case msg.PollCreationMessage != nil, msg.PollCreationMessageV2 != nil, msg.PollCreationMessageV3 != nil,
+		msg.PollCreationMessageV5 != nil, msg.PollCreationMessageV6 != nil, msg.PollUpdateMessage != nil,
 		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_EDIT,
 		msg.GetSecretEncryptedMessage().GetSecretEncType() == waE2E.SecretEncryptedMessage_POLL_ADD_OPTION:
-=======
-	case msg.PollCreationMessage != nil, msg.PollCreationMessageV2 != nil, msg.PollCreationMessageV3 != nil,
-		msg.PollCreationMessageV5 != nil, msg.PollCreationMessageV6 != nil, msg.PollUpdateMessage != nil:
 		// WAWebE2EProtoUtils types every poll creation version as a poll stanza
->>>>>>> origin/feat/channel-quizzes
 		return "poll"
 	case getMediaTypeFromMessage(msg) != "":
 		return "media"
