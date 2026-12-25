@@ -76,8 +76,9 @@ func (cli *Client) sendKeepAlive(ctx context.Context) (isSuccess, shouldContinue
 		return false, true
 	}
 	select {
-	case resp := <-respCh:
-		return resp != nil && !isDisconnectNode(resp), true
+	case <-respCh:
+		// All good
+		return true, true
 	case <-time.After(KeepAliveResponseDeadline):
 		cancelResponseWaiter(cli, id, respCh)
 		cli.Log.Warnf("Keepalive timed out")

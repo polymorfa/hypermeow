@@ -180,28 +180,11 @@ func (proc *Processor) decodeMutation(
 			return
 		}
 	}
-	index, err = parseMutationIndex(syncAction.GetIndex())
+	err = json.Unmarshal(syncAction.GetIndex(), &index)
 	if err != nil {
 		err = fmt.Errorf("failed to unmarshal index of mutation #%d: %w", i+1, err)
 	}
 	return
-}
-
-func parseMutationIndex(data []byte) ([]string, error) {
-	var index []string
-	if err := json.Unmarshal(data, &index); err != nil {
-		return nil, err
-	}
-	if len(index) == 0 || index[0] == "" {
-		return nil, errors.New("empty mutation index")
-	}
-	switch index[0] {
-	case IndexLabelEdit, IndexLabelAssociationChat, IndexLabelAssociationMessage:
-		if len(index) < 2 || index[1] == "" {
-			return nil, errors.New("missing label ID")
-		}
-	}
-	return index, nil
 }
 
 func indexMACToArray(indexMAC []byte) [32]byte {

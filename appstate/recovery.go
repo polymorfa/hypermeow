@@ -11,6 +11,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 
@@ -63,7 +64,8 @@ func (proc *Processor) ProcessRecovery(ctx context.Context, recovery *waSyncdSna
 		if len(mutation.GetMac()) != valueMACSize {
 			return nil, fmt.Errorf("invalid MAC length for mutation #%d: %d", i+1, len(mutation.GetMac()))
 		}
-		parsedIndex, err := parseMutationIndex(mutation.GetValue().GetIndex())
+		var parsedIndex []string
+		err = json.Unmarshal(mutation.GetValue().GetIndex(), &parsedIndex)
 		if err != nil {
 			return nil, fmt.Errorf("failed to unmarshal index for mutation #%d: %w", i+1, err)
 		}

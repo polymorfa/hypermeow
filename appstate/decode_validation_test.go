@@ -70,19 +70,15 @@ func TestShortMutationValue(t *testing.T) {
 	}
 }
 
-func TestInvalidPatchIndex(t *testing.T) {
-	for _, index := range [][]string{
-		nil, {}, {""}, {IndexLabelEdit}, {IndexLabelEdit, ""},
-		{IndexLabelAssociationChat, "", "chat"},
-		{IndexLabelAssociationMessage, "", "chat", "message", "0", "0"},
-		{"future"},
-	} {
+// WhatsApp Web skips a record with an unusable index and keeps the rest of the patch.
+func TestUnusableIndexKeepsPatch(t *testing.T) {
+	for _, index := range [][]string{nil, {}, {""}, {IndexLabelEdit}, {IndexLabelEdit, ""}, {"future"}} {
 		proc, db := validationProcessor()
 		data, err := proc.EncodePatch(t.Context(), nil, HashState{}, PatchInfo{
 			Type: WAPatchRegular,
 			Mutations: []MutationInfo{
-				{Index: []string{IndexLabelEdit, "1"}, Value: &waSyncAction.SyncActionValue{}},
 				{Index: index, Value: &waSyncAction.SyncActionValue{}},
+				{Index: []string{IndexLabelEdit, "1"}, Value: &waSyncAction.SyncActionValue{}},
 			},
 		})
 		if err != nil {
@@ -94,12 +90,8 @@ func TestInvalidPatchIndex(t *testing.T) {
 		}
 		patch.Version = &waServerSync.SyncdVersion{Version: new(uint64(1))}
 		mutations, _, err := proc.DecodePatches(t.Context(), &PatchList{Name: WAPatchRegular, Patches: []*waServerSync.SyncdPatch{patch}}, HashState{}, true)
-		if len(index) > 0 && index[0] == "future" {
-			if err != nil || db.writes != 1 || len(mutations) != 2 || mutations[1].Index[0] != "future" {
-				t.Fatalf("valid patch: %v, writes %d, err %v", mutations, db.writes, err)
-			}
-		} else if err == nil || db.writes != 0 || len(mutations) != 0 {
-			t.Errorf("index %q: %d mutations, writes %d, err %v", index, len(mutations), db.writes, err)
+		if err != nil || db.writes != 1 || len(mutations) != 2 || mutations[1].Index[1] != "1" {
+			t.Errorf("index %q: %v, writes %d, err %v", index, mutations, db.writes, err)
 		}
 	}
 }
@@ -108,7 +100,7 @@ func TestInvalidRecoveryRecord(t *testing.T) {
 	for _, tc := range []struct {
 		index string
 		size  int
-	}{{"[]", 32}, {`["label_edit"]`, 32}, {`["label_edit","1"]`, 31}} {
+	}{{"{", 32}, {`["label_edit","1"]`, 31}} {
 		proc, db := validationProcessor()
 		record := &waSyncdSnapshotRecovery.SyncdPlainTextRecord{Value: &waSyncAction.SyncActionData{Index: []byte(tc.index)}, Mac: make([]byte, tc.size)}
 		mutations, err := proc.ProcessRecovery(t.Context(), &waSyncdSnapshotRecovery.SyncdSnapshotRecovery{
