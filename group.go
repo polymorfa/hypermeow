@@ -982,9 +982,9 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			var topicStr string
 			_, isDelete := child.GetOptionalChildByTag("delete")
 			if !isDelete {
-				topicChild := child.GetChildByTag("body")
+				topicChild, found := child.GetOptionalChildByTag("body")
 				topicBytes, ok := topicChild.Content.([]byte)
-				if !ok {
+				if !found || !ok {
 					return nil, nil, nil, fmt.Errorf("group change description has unexpected body: %s", &topicChild)
 				}
 				topicStr = string(topicBytes)
