@@ -267,25 +267,44 @@ func (cli *Client) GetGroupRequestParticipants(ctx context.Context, jid types.JI
 	if !ok {
 		return nil, &ElementMissingError{Tag: "membership_approval_requests", In: "response to group request participants query"}
 	}
-	requestParticipants := request.GetChildrenByTag("membership_approval_request")
-	participants, usernames := parseGroupParticipantRequests(requestParticipants)
+	requestParticipants, valid := request.Content.([]waBinary.Node)
+	if (!valid && request.Content != nil) || len(requestParticipants) > 19999 {
+		return nil, fmt.Errorf("invalid membership approval request list")
+	}
+	participants, usernames, err := parseGroupParticipantRequests(requestParticipants)
+	if err != nil {
+		return nil, err
+	}
 	cli.storeContactUsernamesBestEffort(ctx, usernames)
 	return participants, nil
 }
 
-func parseGroupParticipantRequests(nodes []waBinary.Node) ([]types.GroupParticipantRequest, []store.ContactUsernameEntry) {
+func parseGroupParticipantRequests(nodes []waBinary.Node) ([]types.GroupParticipantRequest, []store.ContactUsernameEntry, error) {
 	participants := make([]types.GroupParticipantRequest, len(nodes))
 	usernames := make([]store.ContactUsernameEntry, 0, len(nodes))
 	for i := range nodes {
 		ag := nodes[i].AttrGetter()
 		participant := parseParticipant(ag, &nodes[i])
-		participants[i] = types.GroupParticipantRequest{
-			JID:         participant.JID,
-			RequestedAt: ag.UnixTime("request_time"),
+		request := types.GroupParticipantRequest{
+			JID:             participant.JID,
+			RequestedAt:     ag.UnixTime("request_time"),
+			Username:        participant.Username,
+			AddedBy:         ag.OptionalJIDOrEmpty("requestor"),
+			AddedByUsername: ag.OptionalString("requestor_username"),
+			Method:          ag.OptionalString("request_method"),
+			ParentGroup:     ag.OptionalJIDOrEmpty("parent_group_jid"),
 		}
+		if _, present := nodes[i].Attrs["requestor"]; !present {
+			request.AddedBy = participant.JID
+		}
+		if nodes[i].Tag != "membership_approval_request" || !ag.OK() || !isGroupUser(request.JID) || !isGroupUser(request.AddedBy) || request.RequestedAt.Unix() <= 0 ||
+			(request.ParentGroup != types.EmptyJID && !isGroupJID(request.ParentGroup)) {
+			return nil, nil, fmt.Errorf("invalid membership approval request at index %d", i)
+		}
+		participants[i] = request
 		usernames = append(usernames, groupParticipantUsernames([]types.GroupParticipant{participant})...)
 	}
-	return participants, usernames
+	return participants, usernames, nil
 }
 
 type ParticipantRequestChange string
@@ -479,6 +498,9 @@ func (cli *Client) GetGroupInfoFromInvite(ctx context.Context, jid, inviter type
 	if !ok {
 		return nil, &ElementMissingError{Tag: "group", In: "response to invite group info query"}
 	}
+	if !isGroupJID(jid) || groupNode.Attrs["id"] != jid.User {
+		return nil, fmt.Errorf("mismatched invitation group")
+	}
 	return cli.parseGroupNodeAndStoreUsernames(ctx, &groupNode)
 }
 
@@ -486,14 +508,7 @@ func (cli *Client) GetGroupInfoFromInvite(ctx context.Context, jid, inviter type
 //
 // Note that this is specifically for invite messages, not invite links. Use JoinGroupWithLink for joining with chat.whatsapp.com links.
 func (cli *Client) JoinGroupWithInvite(ctx context.Context, jid, inviter types.JID, code string, expiration int64) error {
-	_, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{
-		Tag: "accept",
-		Attrs: waBinary.Attrs{
-			"code":       code,
-			"expiration": expiration,
-			"admin":      inviter,
-		},
-	})
+	_, err := cli.JoinGroupWithInviteResult(ctx, jid, inviter, code, expiration)
 	return err
 }
 
@@ -522,28 +537,8 @@ func (cli *Client) GetGroupInfoFromLink(ctx context.Context, code string) (*type
 
 // JoinGroupWithLink joins the group using the given invite link.
 func (cli *Client) JoinGroupWithLink(ctx context.Context, code string) (types.JID, error) {
-	resp, err := cli.sendGroupIQ(ctx, iqSet, types.GroupServerJID, waBinary.Node{
-		Tag: "invite",
-		Attrs: waBinary.Attrs{
-			"code": stripURLPrefix(code, InviteLinkPrefix),
-		},
-	})
-	if errors.Is(err, ErrIQGone) {
-		return types.EmptyJID, wrapIQError(ErrInviteLinkRevoked, err)
-	} else if errors.Is(err, ErrIQNotAcceptable) {
-		return types.EmptyJID, wrapIQError(ErrInviteLinkInvalid, err)
-	} else if err != nil {
-		return types.EmptyJID, err
-	}
-	membershipApprovalModeNode, ok := resp.GetOptionalChildByTag("membership_approval_request")
-	if ok {
-		return membershipApprovalModeNode.AttrGetter().JID("jid"), nil
-	}
-	groupNode, ok := resp.GetOptionalChildByTag("group")
-	if !ok {
-		return types.EmptyJID, &ElementMissingError{Tag: "group", In: "response to group link join query"}
-	}
-	return groupNode.AttrGetter().JID("jid"), nil
+	result, err := cli.JoinGroupWithLinkResult(ctx, code)
+	return result.JID, err
 }
 
 // GetJoinedGroups returns the list of groups the user is participating in.
@@ -575,6 +570,7 @@ func (cli *Client) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, err
 		parsed, parseErr := cli.parseGroupNode(&child)
 		if parseErr != nil {
 			cli.Log.Warnf("Error parsing group %s: %v", parsed.JID, parseErr)
+			continue
 		}
 		lidPairs, redactedPhones := cli.cacheGroupInfo(parsed, true)
 		allLIDPairs = append(allLIDPairs, lidPairs...)
@@ -808,6 +804,9 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 	ag := groupNode.AttrGetter()
 
 	group.JID = types.NewJID(ag.String("id"), types.GroupServer)
+	if !isGroupJID(group.JID) {
+		return &group, fmt.Errorf("invalid group ID")
+	}
 	group.OwnerJID = ag.OptionalJIDOrEmpty("creator")
 	group.OwnerPN = ag.OptionalJIDOrEmpty("creator_pn")
 
@@ -824,6 +823,7 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 	group.ParticipantCount = ag.OptionalInt("size")
 	group.AddressingMode = types.AddressingMode(ag.OptionalString("addressing_mode"))
 
+	// Sending needs the participants, so a setting that can't be read must not fail the whole group.
 	for _, child := range groupNode.GetChildren() {
 		childAG := child.AttrGetter()
 		switch child.Tag {
@@ -849,7 +849,39 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 		case "member_add_mode":
 			modeBytes, _ := child.Content.([]byte)
 			group.MemberAddMode = types.GroupMemberAddMode(modeBytes)
+		case "member_share_group_history_mode":
+			mode, _ := child.Content.([]byte)
+			group.MemberShareGroupHistoryMode = string(mode)
+		case "no_frequently_forwarded":
+			group.NoFrequentlyForwarded = true
+		case "general_chat":
+			group.GeneralChat = true
+		case "auto_add_disabled":
+			group.AutoAddDisabled = true
+		case "hidden_group":
+			group.HiddenGroup = true
+		case "admin_request_required":
+			group.AdminRequestRequired = true
+		case "allow_non_admin_sub_group_creation":
+			group.AllowNonAdminSubGroupCreation = true
+		case "group_safety_check":
+			group.GroupSafetyCheck = true
+		case "growth_locked":
+			lock, err := parseGrowthLock(childAG)
+			if err != nil {
+				cli.Log.Warnf("Ignoring growth lock of %s: %v", group.JID, err)
+				continue
+			}
+			group.GrowthLock = lock
+		case "appeal_status":
+			group.Appeal.Status = childAG.String("type")
+		case "appeal_update_time":
+			group.Appeal.UpdateTime = childAG.Int64("value")
+		case "membership_approval_request":
+			_, failed := child.Attrs["error"]
+			group.MembershipApprovalRequest = !failed
 		case "linked_parent":
+			group.LinkedParentName = childAG.OptionalString("subject")
 			group.LinkedParentJID = childAG.JID("jid")
 		case "default_sub_group":
 			group.IsDefaultSubGroup = true
@@ -880,14 +912,17 @@ func parseGroupLinkTargetNode(groupNode *waBinary.Node) (types.GroupLinkTarget, 
 	if jidKey.IsEmpty() {
 		jidKey = types.NewJID(ag.String("id"), types.GroupServer)
 	}
+	_, isDefault := groupNode.GetOptionalChildByTag("default_sub_group")
+	_, hidden := groupNode.GetOptionalChildByTag("hidden_group")
 	return types.GroupLinkTarget{
-		JID: jidKey,
+		HiddenGroup: hidden,
+		JID:         jidKey,
 		GroupName: types.GroupName{
 			Name:      ag.OptionalString("subject"),
 			NameSetAt: ag.OptionalUnixTime("s_t"),
 		},
 		GroupIsDefaultSub: types.GroupIsDefaultSub{
-			IsDefaultSubGroup: groupNode.GetChildByTag("default_sub_group").Tag == "default_sub_group",
+			IsDefaultSubGroup: isDefault,
 		},
 	}, ag.Error()
 }
@@ -942,6 +977,12 @@ func (cli *Client) parseGroupCreate(parentNode, node *waBinary.Node) (*events.Jo
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to parse group info in create notification: %w", err)
 	}
+	if pag.JID("from") != info.JID {
+		return nil, nil, nil, fmt.Errorf("group create JID mismatch")
+	}
+	if _, disabled := node.GetOptionalChildByTag("auto_add_disabled"); disabled {
+		info.AutoAddDisabled = true
+	}
 	if info.AddressingMode == "" {
 		info.AddressingMode = types.AddressingMode(pag.OptionalString("addressing_mode"))
 	}
@@ -962,9 +1003,15 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 		return nil, nil, nil, fmt.Errorf("group change doesn't contain required attributes: %w", ag.Error())
 	}
 
+	if !isGroupJID(evt.JID) || evt.Timestamp.Unix() <= 0 {
+		return nil, nil, nil, fmt.Errorf("invalid group change metadata")
+	}
 	var lidPairs []store.LIDMapping
 	var usernames []store.ContactUsernameEntry
 	for _, child := range node.GetChildren() {
+		if len(child.GetChildren()) > 19999 {
+			return nil, nil, nil, fmt.Errorf("oversized group change")
+		}
 		cag := child.AttrGetter()
 		if child.Tag == "add" || child.Tag == "remove" || child.Tag == "promote" || child.Tag == "demote" {
 			evt.PrevParticipantVersionID = cag.OptionalString("prev_v_id")
@@ -978,6 +1025,7 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			lidPairs = append(lidPairs, pairs...)
 			usernames = append(usernames, names...)
 		case "remove":
+			evt.LeaveReason = cag.OptionalString("reason")
 			participants, pairs, names := parseParticipantList(&child)
 			evt.Leave = participants
 			lidPairs = append(lidPairs, pairs...)
@@ -1009,10 +1057,10 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			var topicStr string
 			_, isDelete := child.GetOptionalChildByTag("delete")
 			if !isDelete {
-				topicChild := child.GetChildByTag("body")
+				topicChild, found := child.GetOptionalChildByTag("body")
 				topicBytes, ok := topicChild.Content.([]byte)
-				if !ok {
-					return nil, nil, nil, fmt.Errorf("group change description has unexpected body: %s", &topicChild)
+				if !found || !ok {
+					return nil, nil, nil, fmt.Errorf("group change description has unexpected body")
 				}
 				topicStr = string(topicBytes)
 			}
@@ -1048,38 +1096,89 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			}
 		case "not_ephemeral":
 			evt.Ephemeral = &types.GroupEphemeral{IsEphemeral: false}
-		case "link":
-			evt.Link = &types.GroupLinkChange{
-				Type: types.GroupLinkChangeType(cag.String("link_type")),
+		case "link", "unlink":
+			change := &types.GroupLinkChange{Type: types.GroupLinkChangeType(cag.String(child.Tag + "_type"))}
+			var targets []types.GroupLinkTarget
+			for _, target := range child.GetChildren() {
+				if target.Tag != "group" {
+					continue
+				}
+				group, err := parseGroupLinkTargetNode(&target)
+				if err != nil || !isGroupJID(group.JID) {
+					return nil, nil, nil, fmt.Errorf("invalid group %s target", child.Tag)
+				}
+				targets = append(targets, group)
 			}
-			groupNode, ok := child.GetOptionalChildByTag("group")
-			if !ok {
-				return nil, nil, nil, &ElementMissingError{Tag: "group", In: "group link"}
+			if len(targets) == 0 {
+				return nil, nil, nil, &ElementMissingError{Tag: "group", In: "group " + child.Tag}
 			}
-			var err error
-			evt.Link.Group, err = parseGroupLinkTargetNode(&groupNode)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("failed to parse group link node in group change: %w", err)
+			change.Group = targets[0]
+			if child.Tag == "link" {
+				evt.Link, evt.LinkTargets = change, targets
+			} else {
+				change.UnlinkReason = types.GroupUnlinkReason(cag.OptionalString("unlink_reason"))
+				evt.Unlink, evt.UnlinkTargets = change, targets
 			}
-		case "unlink":
-			evt.Unlink = &types.GroupLinkChange{
-				Type:         types.GroupLinkChangeType(cag.String("unlink_type")),
-				UnlinkReason: types.GroupUnlinkReason(cag.String("unlink_reason")),
+		case "linked_group_promote", "linked_group_demote":
+			participants, pairs, names := parseParticipantList(&child)
+			group := cag.OptionalJIDOrEmpty("jid")
+			if len(participants) == 0 || (!group.IsEmpty() && !isGroupJID(group)) {
+				return nil, nil, nil, fmt.Errorf("invalid linked group role change")
 			}
-			groupNode, ok := child.GetOptionalChildByTag("group")
-			if !ok {
-				return nil, nil, nil, &ElementMissingError{Tag: "group", In: "group unlink"}
+			for _, jid := range participants {
+				if !isGroupUser(jid) {
+					return nil, nil, nil, fmt.Errorf("invalid linked group participant")
+				}
 			}
-			var err error
-			evt.Unlink.Group, err = parseGroupLinkTargetNode(&groupNode)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("failed to parse group unlink node in group change: %w", err)
+			evt.LinkedRole = &types.GroupLinkedRoleChange{Group: group, Promoted: child.Tag == "linked_group_promote", Participants: participants}
+			lidPairs = append(lidPairs, pairs...)
+			usernames = append(usernames, names...)
+		case "revoke":
+			for _, user := range child.GetChildren() {
+				if user.Tag != "participant" {
+					continue
+				}
+				attrs := user.AttrGetter()
+				invite := types.GroupRevokedInvite{JID: attrs.JID("jid"), Expiration: attrs.UnixTime("expiration")}
+				if !attrs.OK() || !isGroupUser(invite.JID) || invite.Expiration.Unix() <= 0 {
+					return nil, nil, nil, fmt.Errorf("invalid revoked group invite")
+				}
+				evt.RevokedInvites = append(evt.RevokedInvites, invite)
+			}
+			if len(evt.RevokedInvites) == 0 {
+				return nil, nil, nil, fmt.Errorf("missing revoked group invite")
 			}
 		case "membership_approval_mode":
-			groupJoin := child.GetChildByTag("group_join")
-			evt.MembershipApprovalMode = &types.GroupMembershipApprovalMode{
-				IsJoinApprovalRequired: groupJoin.AttrGetter().OptionalString("state") != "off",
+			groupJoin, ok := child.GetOptionalChildByTag("group_join")
+			if !ok || (groupJoin.Attrs["state"] != "on" && groupJoin.Attrs["state"] != "off") {
+				return nil, nil, nil, fmt.Errorf("invalid membership approval mode")
 			}
+			evt.MembershipApprovalMode = &types.GroupMembershipApprovalMode{IsJoinApprovalRequired: groupJoin.Attrs["state"] == "on"}
+		case "member_add_mode":
+			value, ok := child.Content.([]byte)
+			if !ok || len(value) == 0 {
+				return nil, nil, nil, fmt.Errorf("invalid member add mode")
+			}
+			mode := types.GroupMemberAddMode(value)
+			evt.MemberAddMode = &mode
+		case "no_frequently_forwarded", "frequently_forwarded_ok":
+			value := child.Tag == "no_frequently_forwarded"
+			evt.NoFrequentlyForwarded = &value
+		case "allow_non_admin_sub_group_creation", "not_allow_non_admin_sub_group_creation":
+			value := child.Tag == "allow_non_admin_sub_group_creation"
+			evt.AllowNonAdminSubGroupCreation = &value
+		case "group_safety_check":
+			evt.GroupSafetyCheck = new(true)
+		case "auto_add_disabled":
+			evt.AutoAddDisabled = true
+		case "growth_locked":
+			lock, err := parseGrowthLock(cag)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			evt.GrowthLock = lock
+		case "growth_unlocked":
+			evt.GrowthLock = &types.GroupGrowthLock{}
 		case "suspended":
 			evt.Suspended = true
 		case "unsuspended":

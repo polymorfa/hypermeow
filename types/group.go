@@ -43,7 +43,19 @@ type GroupInfo struct {
 	Participants         []GroupParticipant
 	ParticipantCount     int
 
-	MemberAddMode GroupMemberAddMode
+	MemberAddMode                 GroupMemberAddMode
+	MemberShareGroupHistoryMode   string
+	NoFrequentlyForwarded         bool
+	AllowNonAdminSubGroupCreation bool
+	GroupSafetyCheck              bool
+	GeneralChat                   bool
+	AutoAddDisabled               bool
+	HiddenGroup                   bool
+	MembershipApprovalRequest     bool
+	AdminRequestRequired          bool
+	LinkedParentName              string
+	GrowthLock                    *GroupGrowthLock
+	Appeal                        GroupAppeal
 
 	// Suspended indicates whether the group is currently paused/suspended.
 	Suspended bool
@@ -152,7 +164,8 @@ const (
 )
 
 type GroupLinkTarget struct {
-	JID JID
+	HiddenGroup bool
+	JID         JID
 	GroupName
 	GroupIsDefaultSub
 }
@@ -164,6 +177,54 @@ type GroupLinkChange struct {
 }
 
 type GroupParticipantRequest struct {
-	JID         JID
-	RequestedAt time.Time
+	JID             JID
+	RequestedAt     time.Time
+	Username        string
+	AddedBy         JID // The applicant when they requested membership themselves.
+	AddedByUsername string
+	Method          string
+	ParentGroup     JID
+}
+
+// GroupGrowthLock describes a temporary restriction on group growth.
+type GroupGrowthLock struct {
+	Locked     bool
+	Type       string
+	Expiration time.Time
+}
+
+// GroupAppeal preserves the server's status and raw appeal update time.
+type GroupAppeal struct {
+	Status     string
+	UpdateTime int64
+}
+
+type GroupLinkedRoleChange struct {
+	Group        JID
+	Promoted     bool
+	Participants []JID
+}
+
+type GroupRevokedInvite struct {
+	JID        JID
+	Expiration time.Time
+}
+
+// CommunitySubGroup describes a group listed in a community.
+type CommunitySubGroup struct {
+	GroupLinkTarget
+	GeneralChat               bool
+	IsJoinApprovalRequired    bool
+	MembershipApprovalRequest bool
+}
+
+// CommunitySubGroupSuggestion is a pending proposal for a new subgroup.
+type CommunitySubGroupSuggestion struct {
+	JID              JID
+	Creator          JID
+	Subject          string
+	Description      string
+	CreatedAt        time.Time
+	HiddenGroup      bool
+	ParticipantCount *int
 }
