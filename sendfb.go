@@ -563,6 +563,7 @@ func (cli *Client) encryptMessageForDevicesV3(
 	}
 	bundles := cli.fetchPreKeysNoError(ctx, retryDevices)
 	nodeSessions := sessionAddresses[:0] // no longer needed for the prefetch
+	var again []types.JID
 
 	for _, jid := range allDevices {
 		if jid == ownID {
@@ -572,8 +573,13 @@ func (cli *Client) encryptMessageForDevicesV3(
 		if jid.User == ownID.User {
 			dsmForDevice = dsm
 		}
+		sessionAddress := jid.SignalAddress().String() + scope
 		encrypted, err := encryptMessageForFanoutDeviceV3(cli, cachedCtx, payload, skdm, dsmForDevice, jid, bundles[jid], encAttrs)
 		if err != nil {
+			if existingSessions[sessionAddress] && sessionIsGone(err) {
+				again = append(again, jid)
+				continue
+			}
 			cli.Log.Warnf("Failed to encrypt %s for %s: %v", id, jid, err)
 			if failsFanout(ctx, err) {
 				return nil, err
@@ -581,19 +587,19 @@ func (cli *Client) encryptMessageForDevicesV3(
 			continue
 		}
 		participantNodes = append(participantNodes, *encrypted)
-		nodeSessions = append(nodeSessions, jid.SignalAddress().String()+scope)
+		nodeSessions = append(nodeSessions, sessionAddress)
 	}
 	overtaken, err := cli.Store.SaveCachedSessions(cachedCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save cached sessions: %w", err)
 	}
-	if len(overtaken) == 0 {
+	if len(overtaken) == 0 && len(again) == 0 {
 		return participantNodes, nil
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	participantNodes, again := dropOvertakenNodes(participantNodes, nodeSessions, overtaken)
+	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
 	cli.Log.Debugf("Encrypting %s again for %d devices whose session changed", id, len(again))
 	more, err := cli.encryptMessageForDevicesV3(ctx, again, ownID, id, payload, skdm, dsm, encAttrs)
 	if err != nil {

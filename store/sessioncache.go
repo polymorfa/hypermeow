@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"weak"
 
 	"github.com/polymorfa/libsignal-protocol-go/state/record"
@@ -65,9 +66,9 @@ type sessionCacheEntry struct {
 	Generation uint64
 	Dirty      bool
 	Found      bool
-	// Overtaken marks a dirty entry whose stored session changed after it was used.
+	// Overtaken marks an entry whose stored session changed after it was used.
 	Overtaken bool
-	Record    *record.Session
+	Record    *record.Session // nil to read it again
 }
 
 type sessionCache struct {
@@ -106,17 +107,51 @@ func (device *Device) sessionChanging(ctx context.Context, address string) {
 	}
 	own := getSessionCache(ctx, device)
 	for _, ref := range device.sessionCaches {
-		cache := ref.Value()
-		if cache == nil || cache == own {
-			continue
-		}
-		if item, ok := cache.Get(address); ok && item.Dirty {
-			item.Overtaken = true
-			cache.Set(address, item)
-		} else if ok {
-			cache.Delete(address)
+		if cache := ref.Value(); cache != nil && cache != own {
+			cache.overtake(address)
 		}
 	}
+}
+
+// userSessionsChanging tells every open cache, that of ctx too, that all stored
+// sessions of a Signal user are about to change, in every scope.
+// The caller holds sessionStateLock from here to the end of the change.
+func (device *Device) userSessionsChanging(user string) {
+	prefix := user + ":"
+	for _, ref := range device.sessionCaches {
+		cache := ref.Value()
+		if cache == nil {
+			continue
+		}
+		var addresses []string
+		for address := range cache.Iter() {
+			if strings.HasPrefix(address, prefix) {
+				addresses = append(addresses, address)
+			}
+		}
+		for _, address := range addresses {
+			cache.overtake(address)
+		}
+	}
+}
+
+// overtake drops the copy of the session at address, and remembers if it was used.
+func (cache *sessionCache) overtake(address string) {
+	if item, ok := cache.Get(address); ok && (item.Dirty || item.Overtaken) {
+		cache.Set(address, sessionCacheEntry{Generation: item.Generation, Overtaken: true})
+	} else if ok {
+		cache.Delete(address)
+	}
+}
+
+// forget records that the owner of the cache deleted the session at address.
+func (cache *sessionCache) forget(address string, generation uint64) {
+	previous, _ := cache.Get(address)
+	cache.Set(address, sessionCacheEntry{
+		Generation: generation,
+		Overtaken:  previous.Overtaken,
+		Record:     record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State),
+	})
 }
 
 type sessionStateGuard struct {
@@ -178,8 +213,8 @@ func hasCachedSession(ctx context.Context, device *Device, addr string) (found, 
 	if cache == nil {
 		return false, false
 	}
-	sess, cached := cache.Get(addr)
-	return sess.Found, cached
+	sess, _ := cache.Get(addr)
+	return sess.Found, sess.Record != nil
 }
 
 func putCachedSession(ctx context.Context, device *Device, addr string, record *record.Session) bool {
@@ -322,7 +357,7 @@ func (device *Device) putCachedSessions(ctx context.Context, partial bool) (over
 	dirtySessions := make(map[string][]byte)
 	invalid := false
 	for addr, item := range cache.Iter() {
-		if item.Dirty {
+		if item.Dirty || item.Overtaken {
 			if device.checkCachedSession(ctx, addr) != nil {
 				invalid = true
 				break

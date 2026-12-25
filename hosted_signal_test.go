@@ -2,6 +2,7 @@ package whatsmeow
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -75,6 +76,13 @@ func (m *memSignalStore) IsTrustedIdentity(context.Context, string, [32]byte) (b
 	return true, nil
 }
 
+func (m *memSignalStore) DeleteAllIdentities(_ context.Context, user string) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	maps.DeleteFunc(m.identities, func(address string, _ [32]byte) bool { return strings.HasPrefix(address, user+":") })
+	return nil
+}
+
 func (m *memSignalStore) GetSession(_ context.Context, address string) ([]byte, error) {
 	m.lock.Lock()
 	defer m.lock.Unlock()
@@ -118,6 +126,13 @@ func (m *memSignalStore) DeleteSession(_ context.Context, address string) error 
 	m.lock.Lock()
 	defer m.lock.Unlock()
 	delete(m.sessions, address)
+	return nil
+}
+
+func (m *memSignalStore) DeleteAllSessions(_ context.Context, user string) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	maps.DeleteFunc(m.sessions, func(address string, _ []byte) bool { return strings.HasPrefix(address, user+":") })
 	return nil
 }
 

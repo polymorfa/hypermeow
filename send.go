@@ -1526,6 +1526,7 @@ func encryptMessageForFanout(
 	bundles := cli.fetchPreKeysNoErrorPQ(ctx, retryDevices, fetchPQ)
 
 	includeIdentity := false
+	var again []types.JID
 	participantNodes := make([]waBinary.Node, 0, len(devices))
 	nodeSessions := sessionAddresses[:0] // no longer needed for the prefetch
 	for _, device := range devices {
@@ -1546,6 +1547,11 @@ func encryptMessageForFanout(
 			)
 		}
 		if err != nil {
+			hadSession := existingSessions[device.address] || device.pq && existingSessions[store.PQSessionAddress(device.address)]
+			if hadSession && sessionIsGone(err) && !cli.isShadow() {
+				again = append(again, device.jid)
+				continue
+			}
 			cli.Log.Warnf("Failed to encrypt %s for %s: %v", id, device.jid, err)
 			if failsFanout(ctx, err) {
 				return nil, false, err
@@ -1563,13 +1569,13 @@ func encryptMessageForFanout(
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to save cached sessions: %w", err)
 	}
-	if len(overtaken) == 0 {
+	if len(overtaken) == 0 && len(again) == 0 {
 		return participantNodes, includeIdentity, nil
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	participantNodes, again := dropOvertakenNodes(participantNodes, nodeSessions, overtaken)
+	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
 	includeIdentity = includeIdentity && slices.ContainsFunc(participantNodes, func(node waBinary.Node) bool {
 		return node.GetChildren()[0].Attrs["type"] == "pkmsg"
 	})
@@ -1638,8 +1644,8 @@ func lookUpMissingLIDs(cli *Client, ctx context.Context, devices []types.JID) (b
 }
 
 // dropOvertakenNodes removes the <to> nodes encrypted with an overtaken session
-// and returns their devices. sessions holds the session address of each node.
-func dropOvertakenNodes(nodes []waBinary.Node, sessions, overtaken []string) (kept []waBinary.Node, again []types.JID) {
+// and adds their devices to again. sessions holds the session address of each node.
+func dropOvertakenNodes(nodes []waBinary.Node, sessions, overtaken []string, again []types.JID) (kept []waBinary.Node, _ []types.JID) {
 	kept = nodes[:0]
 	for i, node := range nodes {
 		if slices.Contains(overtaken, sessions[i]) {
@@ -1648,7 +1654,12 @@ func dropOvertakenNodes(nodes []waBinary.Node, sessions, overtaken []string) (ke
 			kept = append(kept, node)
 		}
 	}
-	return
+	return kept, again
+}
+
+// sessionIsGone returns whether encrypting failed because there is no session.
+func sessionIsGone(err error) bool {
+	return errors.Is(err, ErrNoSession) || errors.Is(err, signalerror.ErrUninitializedSession)
 }
 
 // failsFanout returns whether an encryption error is not about a single device.

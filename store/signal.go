@@ -19,6 +19,8 @@ import (
 	"github.com/polymorfa/libsignal-protocol-go/serialize"
 	"github.com/polymorfa/libsignal-protocol-go/state/record"
 	"github.com/polymorfa/libsignal-protocol-go/state/store"
+
+	"github.com/polymorfa/hypermeow/types"
 )
 
 var SignalProtobufSerializer = serialize.NewProtoBufSerializer()
@@ -214,7 +216,49 @@ func (device *Device) DeleteSession(ctx context.Context, remoteAddress *protocol
 		if err := device.Sessions.DeleteSession(ctx, addrString); err != nil {
 			return fmt.Errorf("failed to delete session with %s: %w", addrString, err)
 		}
+		if cache := getSessionCache(ctx, device); cache != nil {
+			if item, ok := cache.Get(addrString); ok {
+				cache.forget(addrString, item.Generation)
+			}
+		}
 		return nil
+	})
+}
+
+// DeleteUserIdentitiesAndSessions deletes the identities and the sessions of all
+// devices of the given Signal users. A send in progress does not store the
+// deleted sessions again; it encrypts again for the devices it used them for.
+func (device *Device) DeleteUserIdentitiesAndSessions(ctx context.Context, users ...string) error {
+	return device.WithSessionStateLock(ctx, func(ctx context.Context) (err error) {
+		for _, user := range users {
+			device.userSessionsChanging(user)
+			if deleteErr := device.Identities.DeleteAllIdentities(ctx, user); deleteErr != nil {
+				err = errors.Join(err, fmt.Errorf("failed to delete identities of %s: %w", user, deleteErr))
+			}
+			if deleteErr := device.Sessions.DeleteAllSessions(ctx, user); deleteErr != nil {
+				err = errors.Join(err, fmt.Errorf("failed to delete sessions of %s: %w", user, deleteErr))
+			}
+		}
+		return err
+	})
+}
+
+// pnMigrationChecker is implemented by session stores that know without a query
+// that MigratePNToLID has nothing to do.
+type pnMigrationChecker interface {
+	NeedsPNMigration(pn types.JID) bool
+}
+
+// MigratePNToLID moves the sessions of a phone number to its LID. A send in
+// progress reads them again there.
+func (device *Device) MigratePNToLID(ctx context.Context, pn, lid types.JID) error {
+	if checker, ok := device.Sessions.(pnMigrationChecker); ok && !checker.NeedsPNMigration(pn) {
+		return nil
+	}
+	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
+		device.userSessionsChanging(pn.SignalAddressUser())
+		device.userSessionsChanging(lid.SignalAddressUser())
+		return device.Sessions.MigratePNToLID(ctx, pn, lid)
 	})
 }
 
@@ -400,7 +444,7 @@ func (device *Device) DeleteSessionsForIdentity(ctx context.Context, remoteAddre
 		}
 		if cache := getSessionCache(ctx, device); cache != nil {
 			for _, key := range keys {
-				cache.Set(key, sessionCacheEntry{Generation: device.sessionResetEpoch, Record: record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State)})
+				cache.forget(key, device.sessionResetEpoch)
 			}
 		}
 		return nil
