@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add builders and typed update parsers for pins and kept messages. Pins default to seven days.
 - Add `Client.SendComment` for encrypted replies to community announcements. Retries carry the thread ID and author LID.
 - Add `Client.BuildCaptionEdit` and `ApplyMessageEdit` for caption and text edits ordered by the sender’s millisecond timestamp.
 - Add `CanForwardMessage` and `BuildForward` with forwarding scores and destination timers. `WithDisappearingSetting` carries the setting time and initiator.
