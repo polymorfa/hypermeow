@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- `Client.UpdateBlocklist` can block a LID whose phone number is not known. Like WhatsApp Web, it then sends the username, the display name the server gave for the LID or `unknown_identifier`. Blocks with a known phone number and unblocks are unchanged.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 
