@@ -479,6 +479,9 @@ func (cli *Client) GetGroupInfoFromInvite(ctx context.Context, jid, inviter type
 	if !ok {
 		return nil, &ElementMissingError{Tag: "group", In: "response to invite group info query"}
 	}
+	if !isGroupJID(jid) || groupNode.Attrs["id"] != jid.User {
+		return nil, fmt.Errorf("mismatched invitation group")
+	}
 	return cli.parseGroupNodeAndStoreUsernames(ctx, &groupNode)
 }
 

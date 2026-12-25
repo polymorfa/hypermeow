@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Preview a community subgroup and fetch group pictures using a private invitation or invite link.
 - Expose group settings, link and role changes, revoked invitations, suspension appeal state and property notifications. Add `SetGroupNoFrequentlyForwarded`.
 - Report group changes in order, including all applicants in membership requests and revocations. Invalidate named dirty groups before their next use.
 - Group join results for links, private invitations and community subgroups distinguish admission from pending approval.
