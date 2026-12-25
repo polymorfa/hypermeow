@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add `ValidateVoiceNote` to check Ogg Opus framing before upload.
 - Add `ValidatePollCreation` to check text poll options and Web composer limits before sending.
 - Add builders and typed update parsers for pins and kept messages. Pins default to seven days.
 - Add `Client.SendComment` for encrypted replies to community announcements. Retries carry the thread ID and author LID.
