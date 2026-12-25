@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- `Client.ReportChat` reports a user or group to WhatsApp, with up to five messages picked by the caller. It sends the contents of those messages to WhatsApp and does not block, leave or delete anything.
 - `SetStatusMuted` and `appstate.BuildStatusMute` mute the status updates of a contact. `events.StatusAudience` reports changes to who can see the status updates of the user.
 - `GetAccountDisclosures` reads the policy notices of the account. `events.AccountNotice` and `events.AccountTOS` report notices that were answered on another device. Nothing is accepted automatically.
 - Add `Client.GetNewChatQuota` and `events.NewChatQuotaUpdate` for the limit of new chats that WhatsApp gives some accounts, with the counts as sent (-1 is no limit) and the subscription. Add `Client.GetAccountReachoutTimelock` to read the restriction that `events.NotifyAccountReachoutTimelock` reports. Both are informational and do not affect sending.
