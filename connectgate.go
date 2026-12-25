@@ -89,6 +89,10 @@ func (h *connectHold) receive(ctx context.Context, node *waBinary.Node) {
 		h.mu.Unlock()
 		if h.cli.receiveResponse(ctx, node) {
 			return
+		} else if isServerPing(node) {
+			// The server ends the stream if its ping waits for the gate.
+			go h.cli.answerServerPing(ctx, node)
+			return
 		}
 		h.mu.Lock()
 	}

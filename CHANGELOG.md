@@ -26,6 +26,8 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Answer pings from the server, as WhatsApp Web does. The server closed the stream when a ping got no answer. A ping is also answered while `Client.ConnectGate` holds the connection.
+- Fetch a user's device list again after the server refuses prekeys for one of their companions with error 406. An unlinked companion used to stay cached, so every message to that user repeated the refused request. Each companion causes at most one refresh per hour, and a refused primary device never does.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 
