@@ -9,8 +9,10 @@ package sqlstore_test
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 
+	"github.com/polymorfa/libsignal-protocol-go/ecc"
 	groupRecord "github.com/polymorfa/libsignal-protocol-go/groups/state/record"
 
 	"github.com/polymorfa/hypermeow/proto/waAdv"
@@ -20,9 +22,8 @@ import (
 	waLog "github.com/polymorfa/hypermeow/util/log"
 )
 
-// Everything moves to the LID. Sender keys under both addresses are merged, and
-// identities that differ are forgotten. TestMigrationKeepsNewestSession covers
-// sessions under both.
+// Everything moves to the LID and replaces what is there, but sender keys keep
+// the states of both. TestMigrationKeepsBothSessions covers sessions under both.
 func TestMigratePNToLIDMergesRows(t *testing.T) {
 	ctx := context.Background()
 	container, err := sqlstore.New(ctx, "sqlite3", "file:"+t.TempDir()+"/test.db?_foreign_keys=on", waLog.Noop)
@@ -52,15 +53,19 @@ func TestMigratePNToLIDMergesRows(t *testing.T) {
 	for _, address := range []string{"1", "1_status", "2_pq", "3"} {
 		must(device.Sessions.PutSession(ctx, from+address, []byte(address)))
 	}
+	// Each number is an iteration, and its tens are the key ID.
 	senderKey := func(ids ...uint32) []byte {
-		var key groupRecord.SenderKeyStructure
-		for _, id := range ids {
-			key.SenderKeyStates = append(key.SenderKeyStates, &groupRecord.SenderKeyStateStructure{KeyID: id})
+		serializer := store.SignalProtobufSerializer
+		key := groupRecord.NewSenderKey(serializer.SenderKeyRecord, serializer.SenderKeyState)
+		for _, id := range slices.Backward(ids) { // the last one added comes first
+			key.AddSenderKeyState(id/10, id, make([]byte, 32), ecc.NewDjbECPublicKey([32]byte{1}))
 		}
-		return store.SignalProtobufSerializer.SenderKeyRecord.Serialize(&key)
+		return key.Serialize()
 	}
-	must(device.SenderKeys.PutSenderKey(ctx, "both", from+"1", senderKey(11, 12, 13, 14)))
-	must(device.SenderKeys.PutSenderKey(ctx, "both", to+"1", senderKey(21, 22)))
+	must(device.SenderKeys.PutSenderKey(ctx, "both", from+"1", senderKey(11, 21, 31, 41)))
+	must(device.SenderKeys.PutSenderKey(ctx, "both", to+"1", senderKey(51, 61)))
+	must(device.SenderKeys.PutSenderKey(ctx, "same key", from+"1", senderKey(61)))
+	must(device.SenderKeys.PutSenderKey(ctx, "same key", to+"1", senderKey(65, 71)))
 	must(device.SenderKeys.PutSenderKey(ctx, "phone number", from+"1", senderKey(31)))
 	must(device.SenderKeys.PutSenderKey(ctx, "LID", to+"1", senderKey(41)))
 	must(device.SenderKeys.PutSenderKey(ctx, "unreadable", from+"1", senderKey(51)))
@@ -76,15 +81,17 @@ func TestMigratePNToLIDMergesRows(t *testing.T) {
 		}
 	}
 	for group, want := range map[string][]byte{
-		"both": senderKey(21, 11, 22, 12, 13), "phone number": senderKey(31), "LID": senderKey(41), "unreadable": senderKey(51),
+		"both": senderKey(11, 21, 31, 41, 51), "phone number": senderKey(31), "LID": senderKey(41), "same key": senderKey(61, 71), "unreadable": senderKey(51),
 	} {
 		if got, err := device.SenderKeys.GetSenderKey(ctx, group, to+"1"); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("sender key %q = %s, %v; want %s", group, got, err, want)
 		}
 	}
-	// Any identity is trusted where none is stored.
-	for address, trusted := range map[string]bool{"1": false, "2": true, "3": false} {
-		if ok, err := device.Identities.IsTrustedIdentity(ctx, to+address, [32]byte{100}); err != nil || ok != trusted {
+	for address, identity := range map[string]byte{"1": 1, "2": 2, "3": 3} {
+		if ok, err := device.Identities.IsTrustedIdentity(ctx, to+address, [32]byte{identity}); err != nil || !ok {
+			t.Errorf("identity of %s trusted = %v, %v", address, ok, err)
+		}
+		if ok, err := device.Identities.IsTrustedIdentity(ctx, to+address, [32]byte{100}); err != nil || ok {
 			t.Errorf("another identity of %s trusted = %v, %v", address, ok, err)
 		}
 	}

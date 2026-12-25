@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polymorfa/libsignal-protocol-go/protocol"
+
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/store"
@@ -19,42 +21,49 @@ import (
 )
 
 // A message under the LID starts a session while a send to the phone number
-// looks up that LID. The send uses it instead of the older one it moves there.
+// looks up that LID. The send moves the older one there, and both stay readable.
 func TestFanoutKeepsLIDSessionStartedDuringLookup(t *testing.T) {
 	ctx := context.Background()
 	pn, lid := pnDevice("15550000002", 0), lidDevice("200000000000002", 0)
 	companionPN, companionLID := pnDevice(pn.User, 3), lidDevice(lid.User, 3)
-	for name, reinstalled := range map[string]bool{"same identity": false, "reinstalled": true} {
-		t.Run(name, func(t *testing.T) {
-			cli := NewClient(newSQLTestDevice(t, pnDevice("15550000001", 7), lidDevice("100000000000001", 7)), waLog.Noop)
-			old := newPQPeer(t, pn, true)
-			old.startSession(t, cli, ctx)
-			current := old
-			if reinstalled {
-				current = newPQPeer(t, lid, true)
-			}
-			companion := newPQPeer(t, companionLID, true)
-			started := false
-			installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
-				if node.AttrGetter().String("xmlns") != "usync" {
-					return answerBundles(t, node, companion)
-				}
-				onLID := *current
-				onLID.jid = lid
-				onLID.startSession(t, cli, ctx)
-				started = true
-				return usyncResult(node, waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": pn}, Content: []waBinary.Node{
-					{Tag: "lid", Attrs: waBinary.Attrs{"val": lid}},
-				}})
-			})
-			nodes, _, err := cli.encryptMessageForDevices(ctx, []types.JID{pn, companionPN}, "3EB0S1", []byte("sent"), nil, waBinary.Attrs{})
-			if err != nil || len(nodes) != 2 || !started {
-				t.Fatalf("%d nodes, %v", len(nodes), err)
-			}
-			if got, err := decryptAs(current.device, cli.getOwnLID(), encFor(t, nodes, pn)); err != nil || got != "sent" {
-				t.Fatalf("peer read %q, %v", got, err)
-			}
-		})
+	cli := NewClient(newSQLTestDevice(t, pnDevice("15550000001", 7), lidDevice("100000000000001", 7)), waLog.Noop)
+	old := newPQPeer(t, pn, true)
+	old.startSession(t, cli, ctx)
+	companion := newPQPeer(t, companionLID, true)
+	var incoming protocol.CiphertextMessage
+	installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		if node.AttrGetter().String("xmlns") != "usync" {
+			return answerBundles(t, node, companion)
+		}
+		onLID := *old
+		onLID.jid = lid
+		var err error
+		if onLID.preKey, err = old.device.PreKeys.GenOnePreKey(ctx); err != nil {
+			t.Error(err)
+		}
+		onLID.startSession(t, cli, ctx)
+		enc, _, err := cli.encryptMessageForDevice(ctx, []byte("start"), lid, nil, nil, nil)
+		if err != nil {
+			t.Error(err)
+		} else if _, err = decryptAs(old.device, cli.getOwnLID(), *enc); err != nil {
+			t.Error(err)
+		} else if incoming, err = old.cipher(cli.getOwnLID()).Encrypt(ctx, padMessage([]byte("hello"))); err != nil {
+			t.Error(err)
+		}
+		return usyncResult(node, waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": pn}, Content: []waBinary.Node{
+			{Tag: "lid", Attrs: waBinary.Attrs{"val": lid}},
+		}})
+	})
+	nodes, _, err := cli.encryptMessageForDevices(ctx, []types.JID{pn, companionPN}, "3EB0S1", []byte("sent"), nil, waBinary.Attrs{})
+	if err != nil || len(nodes) != 2 || incoming == nil {
+		t.Fatalf("%d nodes, %v", len(nodes), err)
+	}
+	if got, err := decryptAs(old.device, cli.getOwnLID(), encFor(t, nodes, pn)); err != nil || got != "sent" {
+		t.Fatalf("peer read %q, %v", got, err)
+	}
+	enc := waBinary.Node{Tag: "enc", Attrs: waBinary.Attrs{"type": "msg"}, Content: incoming.Serialize()}
+	if got, err := decryptAs(cli.Store, lid, enc); err != nil || got != "hello" {
+		t.Fatalf("client read %q, %v", got, err)
 	}
 }
 
@@ -152,9 +161,9 @@ func TestFanoutWithoutMigrationSupport(t *testing.T) {
 }
 
 // Sessions with the same device exist under its phone number and its LID. After
-// the move the client reads the peer's newest session and then sends with it,
-// whichever address that was, also if the peer was reinstalled in between.
-func TestMigrationKeepsNewestSession(t *testing.T) {
+// the move the client reads and sends whichever is newer. If their identities
+// differ, those of the phone number win, as nothing tells which are newer.
+func TestMigrationKeepsBothSessions(t *testing.T) {
 	ctx := context.Background()
 	pn, lid := pnDevice("15550000002", 2), lidDevice("200000000000002", 2)
 	for name, test := range map[string]struct {
@@ -164,51 +173,108 @@ func TestMigrationKeepsNewestSession(t *testing.T) {
 		"phone number is newer": {lid, pn, false},
 		"LID is newer":          {pn, lid, false},
 		"phone number is newer, after a reinstallation": {lid, pn, true},
-		"LID is newer, after a reinstallation":          {pn, lid, true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			cli := NewClient(newSQLTestDevice(t, pnDevice("15550000001", 7), lidDevice("100000000000001", 7)), waLog.Noop)
-			peer := newPQPeer(t, test.older, true)
-			start := func(jid types.JID) {
-				t.Helper()
-				peer.jid = jid
+		for _, sendFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, send first = %v", name, sendFirst), func(t *testing.T) {
+				cli := NewClient(newSQLTestDevice(t, pnDevice("15550000001", 7), lidDevice("100000000000001", 7)), waLog.Noop)
+				peer := newPQPeer(t, test.older, true)
+				start := func(jid types.JID) {
+					t.Helper()
+					peer.jid = jid
+					peer.startSession(t, cli, ctx)
+					node, _, err := cli.encryptMessageForDevice(ctx, []byte("start"), jid, nil, nil, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err = decryptAs(peer.device, cli.getOwnLID(), *node); err != nil {
+						t.Fatal(err)
+					}
+				}
+				start(test.older)
+				if test.reinstalled {
+					peer = newPQPeer(t, test.newer, true)
+				} else {
+					var err error
+					if peer.preKey, err = peer.device.PreKeys.GenOnePreKey(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				start(test.newer)
+				ciphertext, err := peer.cipher(cli.getOwnLID()).Encrypt(ctx, padMessage([]byte("hello")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = cli.Store.MigratePNToLID(ctx, pn, lid); err != nil {
+					t.Fatal(err)
+				}
+				read := func() {
+					t.Helper()
+					enc := waBinary.Node{Tag: "enc", Attrs: waBinary.Attrs{"type": "msg"}, Content: ciphertext.Serialize()}
+					if got, err := decryptAs(cli.Store, lid, enc); err != nil || got != "hello" {
+						t.Fatalf("client read %q, %v", got, err)
+					}
+				}
+				if !sendFirst {
+					read()
+				}
+				node, _, err := cli.encryptMessageForDevice(ctx, []byte("answer"), lid, nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := decryptAs(peer.device, cli.getOwnLID(), *node); err != nil {
+					t.Fatalf("peer read %q, %v", got, err)
+				}
+				if sendFirst {
+					read()
+				}
+			})
+		}
+	}
+}
+
+// A damaged session under one address does not spoil the one it is merged with.
+func TestMigrationIgnoresUnreadableSession(t *testing.T) {
+	ctx := context.Background()
+	pn, lid := pnDevice("15550000002", 2), lidDevice("200000000000002", 2)
+	for name, damage := range map[string]func([]byte) []byte{
+		"text":       func([]byte) []byte { return []byte("?") },
+		"incomplete": func([]byte) []byte { return []byte("{}") },
+		"identity key of an unknown type": func(raw []byte) []byte {
+			session, err := pbSerializer.Session.Deserialize(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.SessionState.RemoteIdentityPublic[0] = 99
+			return pbSerializer.Session.Serialize(session)
+		},
+	} {
+		for _, good := range []types.JID{pn, lid} {
+			t.Run(name+", readable under "+good.Server, func(t *testing.T) {
+				cli := NewClient(newSQLTestDevice(t, pnDevice("15550000001", 7), lidDevice("100000000000001", 7)), waLog.Noop)
+				peer := newPQPeer(t, good, true)
 				peer.startSession(t, cli, ctx)
-				node, _, err := cli.encryptMessageForDevice(ctx, []byte("start"), jid, nil, nil, nil)
+				raw, err := cli.Store.Sessions.GetSession(ctx, good.SignalAddress().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				bad := pn
+				if good == pn {
+					bad = lid
+				}
+				if err = cli.Store.Sessions.PutSession(ctx, bad.SignalAddress().String(), damage(raw)); err != nil {
+					t.Fatal(err)
+				}
+				if err = cli.Store.MigratePNToLID(ctx, pn, lid); err != nil {
+					t.Fatal(err)
+				}
+				node, _, err := cli.encryptMessageForDevice(ctx, []byte("sent"), lid, nil, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if _, err = decryptAs(peer.device, cli.getOwnLID(), *node); err != nil {
 					t.Fatal(err)
 				}
-			}
-			start(test.older)
-			if test.reinstalled {
-				peer = newPQPeer(t, test.newer, true)
-			} else {
-				var err error
-				if peer.preKey, err = peer.device.PreKeys.GenOnePreKey(ctx); err != nil {
-					t.Fatal(err)
-				}
-			}
-			start(test.newer)
-			ciphertext, err := peer.cipher(cli.getOwnLID()).Encrypt(ctx, padMessage([]byte("hello")))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = cli.Store.MigratePNToLID(ctx, pn, lid); err != nil {
-				t.Fatal(err)
-			}
-			enc := waBinary.Node{Tag: "enc", Attrs: waBinary.Attrs{"type": "msg"}, Content: ciphertext.Serialize()}
-			if got, err := decryptAs(cli.Store, lid, enc); err != nil || got != "hello" {
-				t.Fatalf("client read %q, %v", got, err)
-			}
-			node, _, err := cli.encryptMessageForDevice(ctx, []byte("answer"), lid, nil, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, err := decryptAs(peer.device, cli.getOwnLID(), *node); err != nil {
-				t.Fatalf("peer read %q, %v", got, err)
-			}
-		})
+			})
+		}
 	}
 }
