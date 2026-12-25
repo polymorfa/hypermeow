@@ -372,12 +372,18 @@ func (cli *Client) migrateSessionStore(ctx context.Context, pn, lid types.JID) {
 }
 
 // moveSessionsToLID is migrateSessionStore for callers that need the sessions.
+// A store that does not support the move has nothing to wait for.
 func moveSessionsToLID(cli *Client, ctx context.Context, pn, lid types.JID) error {
 	if cli.isRemoteSignal() {
 		cli.migrateRemoteSessions(ctx, pn, lid)
 		return nil
 	}
-	return cli.Store.MigratePNToLID(ctx, pn, lid)
+	err := cli.Store.MigratePNToLID(ctx, pn, lid)
+	if errors.Is(err, store.ErrUnsupportedSignalStoreOperation) {
+		cli.Log.Warnf("Not moving sessions from %s to %s: %v", pn, lid, err)
+		return nil
+	}
+	return err
 }
 
 func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo, node *waBinary.Node) {

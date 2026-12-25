@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"weak"
 
 	"github.com/polymorfa/libsignal-protocol-go/state/record"
@@ -80,8 +81,11 @@ type sessionCache struct {
 	epoch uint64
 	owner *Device
 	open  bool
-	// resetUsers holds the sessionUserKey of users deleted while the cache was open.
+	// resetUsers holds the sessionUserKey of users deleted while the cache was
+	// open and had one of their addresses. It has its own lock, because a
+	// transaction may ask for it while session work waits for its store locks.
 	resetUsers map[string]struct{}
+	resetLock  sync.Mutex
 }
 
 // openSessionCache lists cache in device.sessionCaches until it is stored. The
@@ -99,6 +103,9 @@ func (device *Device) openSessionCache(cache *sessionCache) {
 
 func (device *Device) closeSessionCache(cache *sessionCache) {
 	cache.open = false
+	cache.resetLock.Lock()
+	cache.resetUsers = nil
+	cache.resetLock.Unlock()
 	device.sessionCaches = slices.DeleteFunc(device.sessionCaches, func(ref weak.Pointer[sessionCache]) bool {
 		return ref.Value() == cache
 	})
@@ -143,11 +150,13 @@ func (device *Device) userSessionsChanging(userKey string, reset bool) {
 		for _, address := range addresses {
 			cache.overtake(address)
 		}
-		if reset {
+		if reset && len(addresses) > 0 {
+			cache.resetLock.Lock()
 			if cache.resetUsers == nil {
 				cache.resetUsers = make(map[string]struct{})
 			}
 			cache.resetUsers[userKey] = struct{}{}
+			cache.resetLock.Unlock()
 		}
 	}
 }
@@ -155,22 +164,22 @@ func (device *Device) userSessionsChanging(userKey string, reset bool) {
 // UserWasReset returns whether DeleteUserIdentitiesAndSessions was called for
 // the user of a session address after WithCachedSessions returned ctx. A prekey
 // bundle requested before that may hold the old identity and must not be used.
-func (device *Device) UserWasReset(ctx context.Context, address string) (reset bool) {
-	_ = device.WithSessionStateLock(ctx, func(ctx context.Context) error {
-		if cache := getSessionCache(ctx, device); cache != nil {
-			_, reset = cache.resetUsers[sessionUserKey(address)]
-		}
-		return nil
-	})
-	return
+// The address must be one of those given to WithCachedSessions.
+func (device *Device) UserWasReset(ctx context.Context, address string) bool {
+	cache := getSessionCache(ctx, device)
+	if cache == nil {
+		return false
+	}
+	cache.resetLock.Lock()
+	defer cache.resetLock.Unlock()
+	_, reset := cache.resetUsers[sessionUserKey(address)]
+	return reset
 }
 
 // overtake drops the copy of the session at address, and remembers if it was used.
 func (cache *sessionCache) overtake(address string) {
-	if item, ok := cache.Get(address); ok && (item.Dirty || item.Overtaken) {
-		cache.Set(address, sessionCacheEntry{Generation: item.Generation, Overtaken: true})
-	} else if ok {
-		cache.Delete(address)
+	if item, ok := cache.Get(address); ok {
+		cache.Set(address, sessionCacheEntry{Generation: item.Generation, Overtaken: item.Dirty || item.Overtaken})
 	}
 }
 

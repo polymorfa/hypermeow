@@ -254,7 +254,10 @@ func (device *Device) DeleteUserIdentitiesAndSessions(ctx context.Context, users
 // deleteUser records the deletion as pending until the store confirms it.
 func (device *Device) deleteUser(ctx context.Context, userKey string) error {
 	if err := device.makeRoomForSessionReset(ctx, []string{userKey}); err != nil {
-		return err
+		if deleteErr := device.deletePending(ctx, userKey); deleteErr != nil {
+			return errors.Join(err, deleteErr)
+		}
+		return nil
 	}
 	if _, pending := device.sessionResetPending[userKey]; !pending {
 		if device.sessionResetPending == nil {

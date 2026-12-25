@@ -7,10 +7,12 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/polymorfa/libsignal-protocol-go/protocol"
 
@@ -268,5 +270,68 @@ func TestSignalStorageErrorsOfBatches(t *testing.T) {
 		if !errors.Is(err, ErrSignalStorage) || !errors.Is(err, broken) {
 			t.Errorf("%s error = %v", name, err)
 		}
+	}
+}
+
+// The record of deleted users does not wait for session work, holds only users
+// of the cache, and ends with the cache.
+func TestUserWasReset(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1_1", 1).String()
+	device, _ := newUserResetDevice(address)
+	_, cached, err := device.WithCachedSessions(ctx, []string{address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A migration drops the copy of the session, but not the user.
+	device.userSessionsChanging("1_1:", false)
+	for i := range 100 {
+		if err = device.DeleteUserIdentitiesAndSessions(ctx, fmt.Sprintf("2%d_1", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if device.UserWasReset(cached, address) {
+		t.Fatal("reset before the deletion")
+	}
+	if err = device.DeleteUserIdentitiesAndSessions(ctx, "1_1"); err != nil {
+		t.Fatal(err)
+	}
+	if kept := len(getSessionCache(cached, device).resetUsers); kept != 1 {
+		t.Fatalf("%d users recorded", kept)
+	}
+	device.sessionStateLock.Lock()
+	result := make(chan bool, 1)
+	go func() { result <- device.UserWasReset(cached, address) }()
+	select {
+	case reset := <-result:
+		if !reset {
+			t.Error("the deletion was not recorded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the question waits for session work")
+	}
+	device.sessionStateLock.Unlock()
+	if _, err = device.SaveCachedSessions(cached); err != nil {
+		t.Fatal(err)
+	}
+	if device.UserWasReset(cached, address) {
+		t.Fatal("still recorded after the sessions were stored")
+	}
+}
+
+// A user is deleted even when no more failed deletions can be recorded.
+func TestUserDeletionWithoutRoomForPending(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1_1", 1)
+	device, backend := newUserResetDevice(address.String())
+	device.sessionResetPending = make(map[string]pendingSessionReset)
+	for i := range maxSessionResetAddresses {
+		device.sessionResetPending[fmt.Sprintf("2%d_1:1", i)] = pendingSessionReset{active: 1}
+	}
+	if err := device.DeleteUserIdentitiesAndSessions(ctx, address.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if len(backend.rows) != 0 || len(backend.identities) != 0 {
+		t.Fatalf("%d sessions and %d identities left", len(backend.rows), len(backend.identities))
 	}
 }

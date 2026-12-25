@@ -364,12 +364,23 @@ const (
 	deleteAllSessionsQuery = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
 	deleteSessionQuery     = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
 
+	// What is already stored under the LID is newer than what is left under the
+	// phone number, so it stays. A session of a device that has another identity
+	// under the LID, in any scope, is not moved.
 	migratePNToLIDSessionsQuery = `
 		INSERT INTO whatsmeow_sessions (our_jid, their_id, session)
 		SELECT our_jid, replace(their_id, $2, $3), session
-		FROM whatsmeow_sessions
-		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5
-		ON CONFLICT (our_jid, their_id) DO UPDATE SET session=excluded.session
+		FROM whatsmeow_sessions AS moved
+		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5 AND NOT EXISTS(
+			SELECT 1
+			FROM whatsmeow_identity_keys AS pn_key
+			INNER JOIN whatsmeow_identity_keys AS lid_key
+				ON lid_key.our_jid=pn_key.our_jid AND lid_key.their_id=replace(pn_key.their_id, $2, $3)
+			WHERE pn_key.our_jid=$1
+				AND pn_key.their_id=replace(replace(moved.their_id, '_status', ''), '_pq', '')
+				AND pn_key.identity<>lid_key.identity
+		)
+		ON CONFLICT (our_jid, their_id) DO NOTHING
 	`
 	deleteAllIdentityKeysQuery      = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
 	migratePNToLIDIdentityKeysQuery = `
@@ -377,7 +388,7 @@ const (
 		SELECT our_jid, replace(their_id, $2, $3), identity
 		FROM whatsmeow_identity_keys
 		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5
-		ON CONFLICT (our_jid, their_id) DO UPDATE SET identity=excluded.identity
+		ON CONFLICT (our_jid, their_id) DO NOTHING
 	`
 	deleteAllSenderKeysQuery      = `DELETE FROM whatsmeow_sender_keys WHERE our_jid=$1 AND sender_id >= $2 AND sender_id < $3`
 	migratePNToLIDSenderKeysQuery = `
@@ -385,7 +396,7 @@ const (
 		SELECT our_jid, chat_id, replace(sender_id, $2, $3), sender_key
 		FROM whatsmeow_sender_keys
 		WHERE our_jid=$1 AND sender_id >= $4 AND sender_id < $5
-		ON CONFLICT (our_jid, chat_id, sender_id) DO UPDATE SET sender_key=excluded.sender_key
+		ON CONFLICT (our_jid, chat_id, sender_id) DO NOTHING
 	`
 	hasPNRowsToMigrateQuery = `
 		SELECT EXISTS(SELECT 1 FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3)
