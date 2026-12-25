@@ -62,6 +62,10 @@ func (device *Device) sessionTransactionActive(ctx context.Context) bool {
 // overtook the cache. Ciphertexts made with the cache must not be sent.
 var ErrSessionCacheInvalidated = errors.New("session cache was invalidated")
 
+// ErrSessionTransaction means that a change of all sessions of a user was
+// refused because the context belongs to a store transaction.
+var ErrSessionTransaction = errors.New("sessions of a user can not be changed in a transaction")
+
 type sessionCacheEntry struct {
 	Generation uint64
 	Dirty      bool
@@ -76,6 +80,8 @@ type sessionCache struct {
 	epoch uint64
 	owner *Device
 	open  bool
+	// resetUsers holds the sessionUserKey of users deleted while the cache was open.
+	resetUsers map[string]struct{}
 }
 
 // openSessionCache lists cache in device.sessionCaches until it is stored. The
@@ -113,11 +119,16 @@ func (device *Device) sessionChanging(ctx context.Context, address string) {
 	}
 }
 
+// sessionUserKey returns the start of all session addresses of a Signal user.
+func sessionUserKey(address string) string {
+	return address[:strings.IndexByte(address, ':')+1]
+}
+
 // userSessionsChanging tells every open cache, that of ctx too, that all stored
-// sessions of a Signal user are about to change, in every scope.
+// sessions of a Signal user are about to change, in every scope, and with reset
+// that the user is deleted.
 // The caller holds sessionStateLock from here to the end of the change.
-func (device *Device) userSessionsChanging(user string) {
-	prefix := user + ":"
+func (device *Device) userSessionsChanging(userKey string, reset bool) {
 	for _, ref := range device.sessionCaches {
 		cache := ref.Value()
 		if cache == nil {
@@ -125,14 +136,33 @@ func (device *Device) userSessionsChanging(user string) {
 		}
 		var addresses []string
 		for address := range cache.Iter() {
-			if strings.HasPrefix(address, prefix) {
+			if strings.HasPrefix(address, userKey) {
 				addresses = append(addresses, address)
 			}
 		}
 		for _, address := range addresses {
 			cache.overtake(address)
 		}
+		if reset {
+			if cache.resetUsers == nil {
+				cache.resetUsers = make(map[string]struct{})
+			}
+			cache.resetUsers[userKey] = struct{}{}
+		}
 	}
+}
+
+// UserWasReset returns whether DeleteUserIdentitiesAndSessions was called for
+// the user of a session address after WithCachedSessions returned ctx. A prekey
+// bundle requested before that may hold the old identity and must not be used.
+func (device *Device) UserWasReset(ctx context.Context, address string) (reset bool) {
+	_ = device.WithSessionStateLock(ctx, func(ctx context.Context) error {
+		if cache := getSessionCache(ctx, device); cache != nil {
+			_, reset = cache.resetUsers[sessionUserKey(address)]
+		}
+		return nil
+	})
+	return
 }
 
 // overtake drops the copy of the session at address, and remembers if it was used.
@@ -196,25 +226,45 @@ func getSessionCache(ctx context.Context, device *Device) *sessionCache {
 	return nil
 }
 
-func getCachedSession(ctx context.Context, device *Device, addr string) *record.Session {
-	cache := getSessionCache(ctx, device)
-	if cache == nil {
-		return nil
+// newCacheEntry returns the entry for a stored session, or for none if raw is
+// nil. One that can not be read counts as missing, and a new session replaces it.
+func newCacheEntry(ctx context.Context, addr string, raw []byte, generation uint64) sessionCacheEntry {
+	if raw != nil {
+		sess, err := record.NewSessionFromBytes(raw, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
+		if err == nil {
+			return sessionCacheEntry{Generation: generation, Found: true, Record: sess}
+		}
+		zerolog.Ctx(ctx).Err(err).
+			Str("address", addr).
+			Msg("Failed to deserialize session")
 	}
-	sess, ok := cache.Get(addr)
-	if !ok {
-		return nil
+	return sessionCacheEntry{
+		Generation: generation,
+		Record:     record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State),
 	}
-	return sess.Record
 }
 
-func hasCachedSession(ctx context.Context, device *Device, addr string) (found, cached bool) {
-	cache := getSessionCache(ctx, device)
-	if cache == nil {
-		return false, false
+// cachedSession returns the entry of cache at addr. It reads the session from
+// the store if the cache does not have it, or not anymore after another use.
+func (device *Device) cachedSession(ctx context.Context, cache *sessionCache, addr string) (sessionCacheEntry, error) {
+	previous, ok := cache.Get(addr)
+	if previous.Record != nil {
+		return previous, nil
+	} else if !ok {
+		previous.Generation = cache.epoch
 	}
-	sess, _ := cache.Get(addr)
-	return sess.Found, sess.Record != nil
+	item := newCacheEntry(ctx, addr, nil, previous.Generation)
+	err := device.readSession(ctx, addr, func(raw []byte) error {
+		item = newCacheEntry(ctx, addr, raw, previous.Generation)
+		return nil
+	})
+	if err != nil {
+		return sessionCacheEntry{}, err
+	}
+	item.Overtaken = previous.Overtaken
+	device.openSessionCache(cache)
+	cache.Set(addr, item)
+	return item, nil
 }
 
 func putCachedSession(ctx context.Context, device *Device, addr string, record *record.Session) bool {
@@ -293,29 +343,22 @@ func (device *Device) withCachedSessions(ctx context.Context, addresses []string
 	wrapped := make(map[string]sessionCacheEntry, len(addresses))
 	existingSessions := make(map[string]bool, len(addresses))
 	for _, addr := range addresses {
-		wrapped[addr] = sessionCacheEntry{Generation: device.sessionResetEpoch, Record: record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State)}
+		wrapped[addr] = newCacheEntry(ctx, addr, nil, device.sessionResetEpoch)
 		existingSessions[addr] = false
 	}
 	loadSession := func(addr string, rawSess []byte) error {
-		sessionRecord, err := record.NewSessionFromBytes(rawSess, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).
-				Str("address", addr).
-				Msg("Failed to deserialize session")
-			return nil // a new session replaces it
-		}
-		existingSessions[addr] = true
-		wrapped[addr] = sessionCacheEntry{Generation: device.sessionResetEpoch, Record: sessionRecord, Found: true}
+		item := newCacheEntry(ctx, addr, rawSess, device.sessionResetEpoch)
+		wrapped[addr], existingSessions[addr] = item, item.Found
 		return nil
 	}
 	if iterator, ok := device.Sessions.(sessionIterator); ok {
 		if err := iterator.IterateSessions(ctx, addresses, loadSession); err != nil {
-			return nil, ctx, fmt.Errorf("failed to prefetch sessions: %w", err)
+			return nil, ctx, fmt.Errorf("%w: failed to prefetch sessions: %w", ErrSignalStorage, err)
 		}
 	} else {
 		sessions, err := device.Sessions.GetManySessions(ctx, addresses)
 		if err != nil {
-			return nil, ctx, fmt.Errorf("failed to prefetch sessions: %w", err)
+			return nil, ctx, fmt.Errorf("%w: failed to prefetch sessions: %w", ErrSignalStorage, err)
 		}
 		for addr, rawSess := range sessions {
 			if rawSess != nil {
@@ -327,6 +370,16 @@ func (device *Device) withCachedSessions(ctx context.Context, addresses []string
 	cache := &sessionCache{Map: exsync.NewMapWithData(wrapped), epoch: device.sessionResetEpoch, owner: device}
 	device.openSessionCache(cache)
 	return existingSessions, context.WithValue(ctx, contextKeySessionCache, cache), nil
+}
+
+// WithoutCachedSessions returns a context that reads and stores sessions
+// directly, also when ctx comes from WithCachedSessions. A message that is sent
+// right after it was encrypted needs it: its session must be stored first.
+func WithoutCachedSessions(ctx context.Context) context.Context {
+	if ctx.Value(contextKeySessionCache) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, contextKeySessionCache, nil)
 }
 
 // PutCachedSessions stores every session changed in the cache of ctx. It stores
@@ -382,7 +435,7 @@ func (device *Device) putCachedSessions(ctx context.Context, partial bool) (over
 		}
 		err = device.Sessions.PutManySessions(ctx, dirtySessions)
 		if err != nil {
-			return nil, fmt.Errorf("failed to store cached sessions: %w", err)
+			return nil, fmt.Errorf("%w: failed to store cached sessions: %w", ErrSignalStorage, err)
 		}
 	}
 	cache.Clear()

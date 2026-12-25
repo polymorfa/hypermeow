@@ -1227,7 +1227,7 @@ func (cli *Client) preparePeerMessageNode(
 		}
 	}
 	start = time.Now()
-	encrypted, isPreKey, err := cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, nil, nil, nil)
+	encrypted, isPreKey, err := cli.encryptMessageForDevice(store.WithoutCachedSessions(ctx), plaintext, encryptionIdentity, nil, nil, nil)
 	timings.PeerEncrypt = time.Since(start)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt peer message for %s: %v", to, err)
@@ -1432,11 +1432,16 @@ func (cli *Client) encryptMessageForDevices(
 	msgPlaintext, dsmPlaintext []byte,
 	encAttrs waBinary.Attrs,
 ) ([]waBinary.Node, bool, error) {
-	return encryptMessageForFanout(cli, ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, true)
+	return encryptMessageForFanout(cli, ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, true, 1)
 }
 
+// maxFanoutPasses bounds how often a fanout encrypts for a device whose session
+// keeps changing.
+const maxFanoutPasses = 10
+
 // encryptMessageForFanout implements encryptMessageForDevices. With lookUpLIDs
-// it asks the server once for the LIDs it needs for the prekey request.
+// it asks the server once for the LIDs it needs for the prekey request. The
+// first pass is for all devices, the others for those whose session changed.
 func encryptMessageForFanout(
 	cli *Client,
 	ctx context.Context,
@@ -1445,6 +1450,7 @@ func encryptMessageForFanout(
 	msgPlaintext, dsmPlaintext []byte,
 	encAttrs waBinary.Attrs,
 	lookUpLIDs bool,
+	pass int,
 ) ([]waBinary.Node, bool, error) {
 	ownJID := cli.getOwnID()
 	ownLID := cli.getOwnLID()
@@ -1470,12 +1476,15 @@ func encryptMessageForFanout(
 		}
 		device := fanoutDevice{jid: jid, identity: jid}
 		if isHostedJID(jid) {
-			device.identity = cli.hostedSignalJID(ctx, jid)
+			device.identity, err = hostedSignalIdentity(cli, ctx, jid)
 		} else if jid.Server == types.DefaultUserServer {
 			if lidForPN, ok := lidMappings[jid]; ok && !lidForPN.IsEmpty() {
-				cli.migrateSessionStore(ctx, jid, lidForPN)
 				device.identity = lidForPN
+				err = moveSessionsToLID(cli, ctx, jid, lidForPN)
 			}
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to prepare sessions of %s: %w", jid, err)
 		}
 		device.address = device.identity.SignalAddress().String() + scope
 		sessionAddresses = append(sessionAddresses, device.address)
@@ -1524,7 +1533,7 @@ func encryptMessageForFanout(
 				cli.Log.Warnf("Failed to look up LIDs to send %s: %v", id, err)
 			}
 			if found {
-				return encryptMessageForFanout(cli, ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, false)
+				return encryptMessageForFanout(cli, ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, false, pass)
 			}
 		}
 		// WAWebSignalCommonUtils.resolveLidDeviceWid leaves these out as well.
@@ -1555,7 +1564,7 @@ func encryptMessageForFanout(
 		}
 		if err != nil {
 			hadSession := existingSessions[device.address] || device.pq && existingSessions[store.PQSessionAddress(device.address)]
-			if hadSession && sessionIsGone(err) && !cli.isShadow() {
+			if errors.Is(err, errBundleOutdated) || hadSession && sessionIsGone(err) && !cli.isShadow() {
 				again = append(again, device.jid)
 				continue
 			}
@@ -1579,15 +1588,15 @@ func encryptMessageForFanout(
 	if len(overtaken) == 0 && len(again) == 0 {
 		return participantNodes, includeIdentity, nil
 	}
-	if err = ctx.Err(); err != nil {
+	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
+	if err = canEncryptAgain(ctx, id, again, pass); err != nil {
 		return nil, false, err
 	}
-	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
 	includeIdentity = includeIdentity && slices.ContainsFunc(participantNodes, func(node waBinary.Node) bool {
 		return node.GetChildren()[0].Attrs["type"] == "pkmsg"
 	})
 	cli.Log.Debugf("Encrypting %s again for %d devices whose session changed", id, len(again))
-	more, moreIdentity, err := encryptMessageForFanout(cli, ctx, again, id, msgPlaintext, dsmPlaintext, encAttrs, lookUpLIDs)
+	more, moreIdentity, err := encryptMessageForFanout(cli, ctx, again, id, msgPlaintext, dsmPlaintext, encAttrs, lookUpLIDs, pass+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1668,6 +1677,19 @@ func dropOvertakenNodes(nodes []waBinary.Node, sessions, overtaken []string, aga
 	return kept, again
 }
 
+// canEncryptAgain returns an error if a fanout must not start another pass. The
+// ciphertexts of the passes before it are dropped then.
+func canEncryptAgain(ctx context.Context, id string, devices []types.JID, pass int) error {
+	if pass >= maxFanoutPasses {
+		return fmt.Errorf("%w: sessions of %d devices changed each of the %d times %s was encrypted", store.ErrSessionCacheInvalidated, len(devices), pass, id)
+	}
+	return ctx.Err()
+}
+
+// errBundleOutdated means that the identity of a device changed after its
+// prekeys were requested, so that the bundle may still hold the old identity.
+var errBundleOutdated = errors.New("prekeys were requested before the identity of the device changed")
+
 // sessionIsGone returns whether encrypting failed because there is no session.
 func sessionIsGone(err error) bool {
 	return errors.Is(err, ErrNoSession) || errors.Is(err, signalerror.ErrUninitializedSession)
@@ -1712,6 +1734,8 @@ func encryptMessageForNewSession(
 		}
 		if hasPQ || hasClassic {
 			bundle = nil
+		} else if bundle != nil && cli.Store.UserWasReset(ctx, device.address) {
+			return errBundleOutdated
 		}
 		node, isPreKey, err = cli.encryptMessageForDeviceAndWrap(ctx, plaintext, device.jid, device.identity, bundle, encAttrs, existingSessions)
 		return err

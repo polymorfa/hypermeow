@@ -215,8 +215,8 @@ func TestCachedSessionsOfChangedUser(t *testing.T) {
 			after := maps.Clone(backend.rows)
 			for _, cached := range []context.Context{unused, used} {
 				for _, address := range addresses {
-					if found, known := hasCachedSession(cached, device, address); known != (address == other.String()) {
-						t.Fatalf("%s is still cached (found: %v)", address, found)
+					if item, _ := getSessionCache(cached, device).Get(address); (item.Record != nil) != (address == other.String()) {
+						t.Fatalf("%s is still cached (found: %v)", address, item.Found)
 					}
 				}
 			}
