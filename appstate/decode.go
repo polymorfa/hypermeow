@@ -9,6 +9,7 @@ package appstate
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
@@ -147,8 +148,11 @@ func (proc *Processor) decodeMutation(
 		err = fmt.Errorf("failed to get key %X to decode mutation: %w", keyID, err)
 		return
 	}
-	content := bytes.Clone(mutation.GetRecord().GetValue().GetBlob())
-	content, valueMAC = content[:len(content)-32], content[len(content)-32:]
+	content, valueMAC, err := splitMutationValue(bytes.Clone(mutation.GetRecord().GetValue().GetBlob()))
+	if err != nil {
+		err = fmt.Errorf("mutation #%d: %w", i+1, err)
+		return
+	}
 	if validateMACs {
 		expectedValueMAC := generateContentMAC(mutation.GetOperation(), content, keyID, keys.ValueMAC)
 		if !hmac.Equal(expectedValueMAC, valueMAC) {
@@ -156,7 +160,7 @@ func (proc *Processor) decodeMutation(
 			return
 		}
 	}
-	iv, content := content[:16], content[16:]
+	iv, content := content[:aes.BlockSize], content[aes.BlockSize:]
 	plaintext, err := cbcutil.Decrypt(keys.ValueEncryption, iv, content)
 	if err != nil {
 		err = fmt.Errorf("failed to decrypt mutation #%d: %w", i+1, err)
@@ -176,11 +180,28 @@ func (proc *Processor) decodeMutation(
 			return
 		}
 	}
-	err = json.Unmarshal(syncAction.GetIndex(), &index)
+	index, err = parseMutationIndex(syncAction.GetIndex())
 	if err != nil {
 		err = fmt.Errorf("failed to unmarshal index of mutation #%d: %w", i+1, err)
 	}
 	return
+}
+
+func parseMutationIndex(data []byte) ([]string, error) {
+	var index []string
+	if err := json.Unmarshal(data, &index); err != nil {
+		return nil, err
+	}
+	if len(index) == 0 || index[0] == "" {
+		return nil, errors.New("empty mutation index")
+	}
+	switch index[0] {
+	case IndexLabelEdit, IndexLabelAssociationChat, IndexLabelAssociationMessage:
+		if len(index) < 2 || index[1] == "" {
+			return nil, errors.New("missing label ID")
+		}
+	}
+	return index, nil
 }
 
 func indexMACToArray(indexMAC []byte) [32]byte {
@@ -325,8 +346,8 @@ func (proc *Processor) validatePatch(
 		for i := maxIndex - 1; i >= 0; i-- {
 			if hmac.Equal(patch.Mutations[i].GetRecord().GetIndex().GetBlob(), indexMAC) {
 				if patch.Mutations[i].GetOperation() == waServerSync.SyncdMutation_SET {
-					value := patch.Mutations[i].GetRecord().GetValue().GetBlob()
-					return value[len(value)-32:], nil
+					_, mac, err := splitMutationValue(patch.Mutations[i].GetRecord().GetValue().GetBlob())
+					return mac, err
 				}
 				// Found a REMOVE operation, no previous value
 				return nil, nil
@@ -352,8 +373,12 @@ func (proc *Processor) validatePatch(
 		if ltHashMismatch && (version != currentState.Version+1 || (currentState.Hash == [128]byte{} && version != 1)) {
 			return
 		}
-		err = nil
-		patchMAC := generatePatchMAC(patch, patchName, keys.PatchMAC, patch.GetVersion().GetVersion())
+		var patchMAC []byte
+		patchMAC, err = generatePatchMAC(patch, patchName, keys.PatchMAC, version)
+		if err != nil {
+			err = fmt.Errorf("failed to generate patch v%d MAC: %w", version, err)
+			return
+		}
 		if !hmac.Equal(patchMAC, patch.GetPatchMAC()) {
 			err = fmt.Errorf("failed to verify patch v%d: %w", version, ErrMismatchingPatchMAC)
 			return
