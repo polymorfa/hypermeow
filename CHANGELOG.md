@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Expose group settings, link and role changes, revoked invitations, suspension appeal state and property notifications. Add `SetGroupNoFrequentlyForwarded`.
 - Report group changes in order, including all applicants in membership requests and revocations. Invalidate named dirty groups before their next use.
 - Group join results for links, private invitations and community subgroups distinguish admission from pending approval.
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.

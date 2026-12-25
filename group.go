@@ -822,7 +822,50 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 		case "member_add_mode":
 			modeBytes, _ := child.Content.([]byte)
 			group.MemberAddMode = types.GroupMemberAddMode(modeBytes)
+		case "member_share_group_history_mode":
+			mode, ok := child.Content.([]byte)
+			if !ok || len(mode) == 0 {
+				return &group, fmt.Errorf("invalid history sharing mode")
+			}
+			group.MemberShareGroupHistoryMode = string(mode)
+		case "no_frequently_forwarded":
+			group.NoFrequentlyForwarded = true
+		case "general_chat":
+			group.GeneralChat = true
+		case "auto_add_disabled":
+			group.AutoAddDisabled = true
+		case "hidden_group":
+			group.HiddenGroup = true
+		case "admin_request_required":
+			group.AdminRequestRequired = true
+		case "allow_non_admin_sub_group_creation":
+			group.AllowNonAdminSubGroupCreation = true
+		case "group_safety_check":
+			group.GroupSafetyCheck = true
+		case "growth_locked":
+			lock, err := parseGrowthLock(childAG)
+			if err != nil {
+				return &group, err
+			}
+			group.GrowthLock = lock
+		case "appeal_status":
+			group.Appeal.Status = childAG.String("type")
+			if group.Appeal.Status == "" {
+				return &group, fmt.Errorf("invalid group appeal status")
+			}
+		case "appeal_update_time":
+			group.Appeal.UpdateTime = childAG.Int64("value")
+			if !childAG.OK() || group.Appeal.UpdateTime < 0 {
+				return &group, fmt.Errorf("invalid group appeal time")
+			}
+		case "membership_approval_request":
+			code := childAG.OptionalString("error")
+			if !childAG.OK() || (code != "" && code != "304") {
+				return &group, fmt.Errorf("invalid membership approval request status")
+			}
+			group.MembershipApprovalRequest = code == ""
 		case "linked_parent":
+			group.LinkedParentName = childAG.OptionalString("subject")
 			group.LinkedParentJID = childAG.JID("jid")
 		case "default_sub_group":
 			group.IsDefaultSubGroup = true
@@ -832,8 +875,9 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 		case "incognito":
 			group.IsIncognito = true
 		case "membership_approval_mode":
-			groupJoin := child.GetChildByTag("group_join")
-			group.IsJoinApprovalRequired = groupJoin.AttrGetter().OptionalString("state") != "off"
+			if groupJoin, ok := child.GetOptionalChildByTag("group_join"); ok {
+				group.IsJoinApprovalRequired = groupJoin.Attrs["state"] == "on"
+			}
 		case "suspended":
 			group.Suspended = true
 		default:
@@ -853,14 +897,17 @@ func parseGroupLinkTargetNode(groupNode *waBinary.Node) (types.GroupLinkTarget, 
 	if jidKey.IsEmpty() {
 		jidKey = types.NewJID(ag.String("id"), types.GroupServer)
 	}
+	_, isDefault := groupNode.GetOptionalChildByTag("default_sub_group")
+	_, hidden := groupNode.GetOptionalChildByTag("hidden_group")
 	return types.GroupLinkTarget{
-		JID: jidKey,
+		HiddenGroup: hidden,
+		JID:         jidKey,
 		GroupName: types.GroupName{
 			Name:      ag.OptionalString("subject"),
 			NameSetAt: ag.OptionalUnixTime("s_t"),
 		},
 		GroupIsDefaultSub: types.GroupIsDefaultSub{
-			IsDefaultSubGroup: groupNode.GetChildByTag("default_sub_group").Tag == "default_sub_group",
+			IsDefaultSubGroup: isDefault,
 		},
 	}, ag.Error()
 }
@@ -951,6 +998,7 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			lidPairs = append(lidPairs, pairs...)
 			usernames = append(usernames, names...)
 		case "remove":
+			evt.LeaveReason = cag.OptionalString("reason")
 			participants, pairs, names := parseParticipantList(&child)
 			evt.Leave = participants
 			lidPairs = append(lidPairs, pairs...)
@@ -1021,38 +1069,88 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			}
 		case "not_ephemeral":
 			evt.Ephemeral = &types.GroupEphemeral{IsEphemeral: false}
-		case "link":
-			evt.Link = &types.GroupLinkChange{
-				Type: types.GroupLinkChangeType(cag.String("link_type")),
+		case "link", "unlink":
+			change := &types.GroupLinkChange{Type: types.GroupLinkChangeType(cag.String(child.Tag + "_type"))}
+			if child.Tag == "link" {
+				evt.Link = change
+			} else {
+				change.UnlinkReason = types.GroupUnlinkReason(cag.OptionalString("unlink_reason"))
+				evt.Unlink = change
 			}
-			groupNode, ok := child.GetOptionalChildByTag("group")
-			if !ok {
-				return nil, nil, nil, &ElementMissingError{Tag: "group", In: "group link"}
+			for _, target := range child.GetChildren() {
+				if target.Tag != "group" {
+					continue
+				}
+				group, err := parseGroupLinkTargetNode(&target)
+				if err != nil || !isGroupJID(group.JID) {
+					return nil, nil, nil, fmt.Errorf("invalid group %s target", child.Tag)
+				}
+				change.Groups = append(change.Groups, group)
 			}
-			var err error
-			evt.Link.Group, err = parseGroupLinkTargetNode(&groupNode)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("failed to parse group link node in group change: %w", err)
+			if len(change.Groups) == 0 {
+				return nil, nil, nil, &ElementMissingError{Tag: "group", In: "group " + child.Tag}
 			}
-		case "unlink":
-			evt.Unlink = &types.GroupLinkChange{
-				Type:         types.GroupLinkChangeType(cag.String("unlink_type")),
-				UnlinkReason: types.GroupUnlinkReason(cag.String("unlink_reason")),
+			change.Group = change.Groups[0]
+		case "linked_group_promote", "linked_group_demote":
+			participants, pairs, names := parseParticipantList(&child)
+			group := cag.OptionalJIDOrEmpty("jid")
+			if len(participants) == 0 || (!group.IsEmpty() && !isGroupJID(group)) {
+				return nil, nil, nil, fmt.Errorf("invalid linked group role change")
 			}
-			groupNode, ok := child.GetOptionalChildByTag("group")
-			if !ok {
-				return nil, nil, nil, &ElementMissingError{Tag: "group", In: "group unlink"}
+			for _, jid := range participants {
+				if !isGroupUser(jid) {
+					return nil, nil, nil, fmt.Errorf("invalid linked group participant")
+				}
 			}
-			var err error
-			evt.Unlink.Group, err = parseGroupLinkTargetNode(&groupNode)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("failed to parse group unlink node in group change: %w", err)
+			evt.LinkedRole = &types.GroupLinkedRoleChange{Group: group, Promoted: child.Tag == "linked_group_promote", Participants: participants}
+			lidPairs = append(lidPairs, pairs...)
+			usernames = append(usernames, names...)
+		case "revoke":
+			for _, user := range child.GetChildren() {
+				if user.Tag != "participant" {
+					continue
+				}
+				attrs := user.AttrGetter()
+				invite := types.GroupRevokedInvite{JID: attrs.JID("jid"), Expiration: attrs.UnixTime("expiration")}
+				if !attrs.OK() || !isGroupUser(invite.JID) || invite.Expiration.Unix() <= 0 {
+					return nil, nil, nil, fmt.Errorf("invalid revoked group invite")
+				}
+				evt.RevokedInvites = append(evt.RevokedInvites, invite)
+			}
+			if len(evt.RevokedInvites) == 0 {
+				return nil, nil, nil, fmt.Errorf("missing revoked group invite")
 			}
 		case "membership_approval_mode":
-			groupJoin := child.GetChildByTag("group_join")
-			evt.MembershipApprovalMode = &types.GroupMembershipApprovalMode{
-				IsJoinApprovalRequired: groupJoin.AttrGetter().OptionalString("state") != "off",
+			groupJoin, ok := child.GetOptionalChildByTag("group_join")
+			if !ok || (groupJoin.Attrs["state"] != "on" && groupJoin.Attrs["state"] != "off") {
+				return nil, nil, nil, fmt.Errorf("invalid membership approval mode")
 			}
+			evt.MembershipApprovalMode = &types.GroupMembershipApprovalMode{IsJoinApprovalRequired: groupJoin.Attrs["state"] == "on"}
+		case "member_add_mode":
+			value, ok := child.Content.([]byte)
+			if !ok || len(value) == 0 {
+				return nil, nil, nil, fmt.Errorf("invalid member add mode")
+			}
+			mode := types.GroupMemberAddMode(value)
+			evt.MemberAddMode = &mode
+		case "no_frequently_forwarded", "frequently_forwarded_ok":
+			value := child.Tag == "no_frequently_forwarded"
+			evt.NoFrequentlyForwarded = &value
+		case "allow_non_admin_sub_group_creation", "not_allow_non_admin_sub_group_creation":
+			value := child.Tag == "allow_non_admin_sub_group_creation"
+			evt.AllowNonAdminSubGroupCreation = &value
+		case "group_safety_check":
+			evt.GroupSafetyCheck = new(true)
+		case "auto_add_disabled":
+			evt.AutoAddDisabled = true
+		case "growth_locked":
+			lock, err := parseGrowthLock(cag)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			evt.GrowthLock = lock
+		case "growth_unlocked":
+			evt.GrowthLock = &types.GroupGrowthLock{}
 		case "suspended":
 			evt.Suspended = true
 		case "unsuspended":

@@ -588,12 +588,25 @@ type GroupInfo struct {
 	Link   *types.GroupLinkChange
 	Unlink *types.GroupLinkChange
 
-	NewInviteLink *string // Group invite link change
+	RevokedInvites []types.GroupRevokedInvite
+	LinkedRole     *types.GroupLinkedRoleChange
+	NewInviteLink  *string // Group invite link change
 
 	PrevParticipantVersionID string
 	ParticipantVersionID     string
 
-	JoinReason string // This will be "invite" if the user joined via invite link
+	MemberAddMode                 *types.GroupMemberAddMode
+	MemberLinkMode                *string
+	MemberShareGroupHistoryMode   *string
+	NoFrequentlyForwarded         *bool
+	AllowNonAdminSubGroupCreation *bool
+	HiddenGroup                   *bool
+	GroupSafetyCheck              *bool
+	AutoAddDisabled               bool
+	GrowthLock                    *types.GroupGrowthLock
+	Appeal                        *types.GroupAppeal
+	LeaveReason                   string
+	JoinReason                    string // This will be "invite" if the user joined via invite link
 
 	Join  []types.JID // Users who joined or were added the group
 	Leave []types.JID // Users who left or were removed from the group

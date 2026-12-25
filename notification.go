@@ -459,10 +459,11 @@ type newsLetterEventWrapper struct {
 }
 
 type newsletterEvent struct {
-	Join       *events.NewsletterJoin       `json:"xwa2_notify_newsletter_on_join"`
-	Leave      *events.NewsletterLeave      `json:"xwa2_notify_newsletter_on_leave"`
-	MuteChange *events.NewsletterMuteChange `json:"xwa2_notify_newsletter_on_mute_change"`
-	Milestone  *events.NewsletterMilestone  `json:"xwa2_notify_newsletter_milestone"`
+	GroupProperty *groupPropertyUpdate         `json:"xwa2_notify_group_on_prop_change"`
+	Join          *events.NewsletterJoin       `json:"xwa2_notify_newsletter_on_join"`
+	Leave         *events.NewsletterLeave      `json:"xwa2_notify_newsletter_on_leave"`
+	MuteChange    *events.NewsletterMuteChange `json:"xwa2_notify_newsletter_on_mute_change"`
+	Milestone     *events.NewsletterMilestone  `json:"xwa2_notify_newsletter_milestone"`
 	// _on_admin_metadata_update -> id, thread_metadata, messages
 	// _on_metadata_update
 	// _on_state_change -> id, is_requestor, state
@@ -488,7 +489,14 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 			cli.Log.Errorf("Failed to unmarshal JSON in mex event: %v", err)
 			continue
 		}
-		if wrapper.Data.Join != nil {
+		if wrapper.Data.GroupProperty != nil {
+			evt, err := parseGroupProperty(mnd.OpName, wrapper.Data.GroupProperty)
+			if err != nil {
+				cli.Log.Warnf("Invalid group property change: %v", err)
+			} else if evt != nil {
+				cli.dispatchEvent(evt)
+			}
+		} else if wrapper.Data.Join != nil {
 			wrapper.Data.Join.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.Join)
 		} else if wrapper.Data.Leave != nil {
