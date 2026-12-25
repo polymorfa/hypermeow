@@ -784,3 +784,11 @@ type NotifyAccountReachoutTimelock struct {
 	IsActive            bool                `json:"is_active,omitzero"`
 	TimeEnforcementEnds jsontime.UnixString `json:"time_enforcement_ends,omitzero"`
 }
+
+// NewChatQuotaUpdate is emitted when the server changes the account's limit of new individual chats.
+//
+// It's only informational. Compare ServerSentAt to ignore updates that arrive late.
+type NewChatQuotaUpdate struct {
+	Mex MexNotificationData
+	types.NewChatQuota
+}

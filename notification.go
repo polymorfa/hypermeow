@@ -470,6 +470,7 @@ type newsletterEvent struct {
 	// _on_state_change -> id, is_requestor, state
 	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
 	LIDChange                     *events.LIDChange                     `json:"xwa2_notify_lid_change"`
+	NewChatQuota                  *mexNewChatQuota                      `json:"xwa2_notify_new_chat_messages_capping_info_update"`
 }
 
 func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Node) {
@@ -516,6 +517,8 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 			}
 			change.Mex = mnd
 			cli.dispatchEvent(change)
+		} else if wrapper.Data.NewChatQuota != nil {
+			cli.dispatchEvent(&events.NewChatQuotaUpdate{Mex: mnd, NewChatQuota: wrapper.Data.NewChatQuota.parse()})
 		}
 	}
 }
