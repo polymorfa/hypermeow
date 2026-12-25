@@ -93,14 +93,8 @@ func (cli *Client) deleteIdentityChangeState(ctx context.Context, from types.JID
 			users = append(users, identityChangeSignalUsers(alternate)...)
 		}
 	}
-	users = slices.Compact(users)
-	for _, user := range users {
-		if err := cli.Store.Identities.DeleteAllIdentities(ctx, user); err != nil {
-			cli.Log.Warnf("Failed to delete identities for %s after identity change from %s: %v", user, from, err)
-		}
-		if err := cli.Store.Sessions.DeleteAllSessions(ctx, user); err != nil {
-			cli.Log.Warnf("Failed to delete sessions for %s after identity change from %s: %v", user, from, err)
-		}
+	if err := cli.Store.DeleteUserIdentitiesAndSessions(ctx, slices.Compact(users)...); err != nil {
+		cli.Log.Warnf("Failed to delete Signal state after identity change from %s: %v", from, err)
 	}
 }
 

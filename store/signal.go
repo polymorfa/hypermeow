@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/polymorfa/libsignal-protocol-go/ecc"
 	groupRecord "github.com/polymorfa/libsignal-protocol-go/groups/state/record"
@@ -19,11 +20,17 @@ import (
 	"github.com/polymorfa/libsignal-protocol-go/serialize"
 	"github.com/polymorfa/libsignal-protocol-go/state/record"
 	"github.com/polymorfa/libsignal-protocol-go/state/store"
+
+	"github.com/polymorfa/hypermeow/types"
 )
 
 var SignalProtobufSerializer = serialize.NewProtoBufSerializer()
 
 var ErrUnsupportedSignalStoreOperation = errors.New("signal store operation is not supported by the WhatsApp device store")
+
+// ErrSignalStorage means the session or identity store failed, as opposed to a
+// session that is missing or can not be used.
+var ErrSignalStorage = errors.New("signal store failed")
 
 var _ store.SignalProtocol = (*Device)(nil)
 
@@ -49,7 +56,7 @@ func (device *Device) SaveIdentity(ctx context.Context, address *protocol.Signal
 	addrString := address.String()
 	err := device.Identities.PutIdentity(ctx, addrString, identityKey.PublicKey().PublicKey())
 	if err != nil {
-		return fmt.Errorf("failed to save identity of %s: %w", addrString, err)
+		return fmt.Errorf("%w: failed to save identity of %s: %w", ErrSignalStorage, addrString, err)
 	}
 	return nil
 }
@@ -58,7 +65,7 @@ func (device *Device) IsTrustedIdentity(ctx context.Context, address *protocol.S
 	addrString := address.String()
 	isTrusted, err := device.Identities.IsTrustedIdentity(ctx, addrString, identityKey.PublicKey().PublicKey())
 	if err != nil {
-		return false, fmt.Errorf("failed to check if %s's identity is trusted: %w", addrString, err)
+		return false, fmt.Errorf("%w: failed to check if %s's identity is trusted: %w", ErrSignalStorage, addrString, err)
 	}
 	return isTrusted, nil
 }
@@ -111,37 +118,41 @@ func (device *Device) loadSession(ctx context.Context, address *protocol.SignalA
 	if err := device.checkCachedSession(ctx, addrString); err != nil {
 		return nil, err
 	}
-	if sess := getCachedSession(ctx, device, addrString); sess != nil {
-		return sess, nil
+	if cache := getSessionCache(ctx, device); cache != nil {
+		item, err := device.cachedSession(ctx, cache, addrString)
+		return item.Record, err
 	}
 
 	var sess *record.Session
-	load := func(rawSess []byte) error {
-		var err error
-		sess, err = record.NewSessionFromBytes(rawSess, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
-		return err
-	}
-	if loader, ok := device.Sessions.(sessionLoader); ok {
-		found, err := loader.IterateSession(ctx, addrString, load)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load session with %s: %w", addrString, err)
-		}
-		if !found {
-			return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
-		}
-	} else {
-		rawSess, err := device.Sessions.GetSession(ctx, addrString)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load session with %s: %w", addrString, err)
-		}
-		if rawSess == nil {
-			return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
-		}
-		if err = load(rawSess); err != nil {
-			return nil, fmt.Errorf("failed to deserialize session with %s: %w", addrString, err)
-		}
+	var invalid error
+	err := device.readSession(ctx, addrString, func(rawSess []byte) error {
+		sess, invalid = record.NewSessionFromBytes(rawSess, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	} else if invalid != nil {
+		return nil, fmt.Errorf("failed to deserialize session with %s: %w", addrString, invalid)
+	} else if sess == nil {
+		return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
 	}
 	return sess, nil
+}
+
+// readSession calls load with the session stored at address, if there is one.
+func (device *Device) readSession(ctx context.Context, address string, load func([]byte) error) (err error) {
+	if loader, ok := device.Sessions.(sessionLoader); ok {
+		_, err = loader.IterateSession(ctx, address, load)
+	} else {
+		var rawSess []byte
+		if rawSess, err = device.Sessions.GetSession(ctx, address); err == nil && rawSess != nil {
+			err = load(rawSess)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: failed to load session with %s: %w", ErrSignalStorage, address, err)
+	}
+	return nil
 }
 
 func (device *Device) GetSubDeviceSessions(ctx context.Context, name string) ([]uint32, error) {
@@ -163,9 +174,10 @@ func (device *Device) storeSession(ctx context.Context, address *protocol.Signal
 		return nil
 	}
 
+	device.sessionChanging(ctx, addrString)
 	err := device.Sessions.PutSession(ctx, addrString, record.Serialize())
 	if err != nil {
-		return fmt.Errorf("failed to store session with %s: %w", addrString, err)
+		return fmt.Errorf("%w: failed to store session with %s: %w", ErrSignalStorage, addrString, err)
 	}
 	return nil
 }
@@ -184,12 +196,13 @@ func (device *Device) containsSession(ctx context.Context, remoteAddress *protoc
 	if err := device.checkCachedSession(ctx, addrString); err != nil {
 		return false, err
 	}
-	if found, cached := hasCachedSession(ctx, device, addrString); cached {
-		return found, nil
+	if cache := getSessionCache(ctx, device); cache != nil {
+		item, err := device.cachedSession(ctx, cache, addrString)
+		return item.Found, err
 	}
 	hasSession, err := device.Sessions.HasSession(ctx, addrString)
 	if err != nil {
-		return false, fmt.Errorf("failed to check if store has session for %s: %w", addrString, err)
+		return false, fmt.Errorf("%w: failed to check if store has session for %s: %w", ErrSignalStorage, addrString, err)
 	}
 	return hasSession, nil
 }
@@ -203,8 +216,86 @@ func (device *Device) DeleteSession(ctx context.Context, remoteAddress *protocol
 			}
 			return nil
 		}
+		device.sessionChanging(ctx, addrString)
 		if err := device.Sessions.DeleteSession(ctx, addrString); err != nil {
-			return fmt.Errorf("failed to delete session with %s: %w", addrString, err)
+			return fmt.Errorf("%w: failed to delete session with %s: %w", ErrSignalStorage, addrString, err)
+		}
+		if cache := getSessionCache(ctx, device); cache != nil {
+			if item, ok := cache.Get(addrString); ok {
+				cache.forget(addrString, item.Generation)
+			}
+		}
+		return nil
+	})
+}
+
+// DeleteUserIdentitiesAndSessions deletes the sessions and then the identities
+// of all devices of the given Signal users. A send in progress does not store
+// the deleted sessions again; it encrypts again for the devices it used them
+// for, with new prekeys. If the store fails, the sessions of that user can not
+// be used until a later use or ReconcileSessionResets has deleted them. It
+// returns ErrSessionTransaction in a transaction, which could still bring them back.
+func (device *Device) DeleteUserIdentitiesAndSessions(ctx context.Context, users ...string) error {
+	if device.sessionTransactionActive(ctx) {
+		return ErrSessionTransaction
+	}
+	return device.WithSessionStateLock(ctx, func(ctx context.Context) (err error) {
+		for _, user := range users {
+			key := user + ":"
+			device.userSessionsChanging(key, true)
+			if deleteErr := device.deleteUser(ctx, key); deleteErr != nil {
+				err = errors.Join(err, fmt.Errorf("failed to delete sessions and identities of %s: %w", user, deleteErr))
+			}
+		}
+		return err
+	})
+}
+
+// deleteUser records the deletion as pending until the store confirms it, also
+// when there are too many already: a forgotten one could bring the sessions back.
+func (device *Device) deleteUser(ctx context.Context, userKey string) error {
+	_ = device.makeRoomForSessionReset(ctx, []string{userKey})
+	if _, pending := device.sessionResetPending[userKey]; !pending {
+		if device.sessionResetPending == nil {
+			device.sessionResetPending = make(map[string]pendingSessionReset)
+		}
+		device.sessionResetPending[userKey] = pendingSessionReset{failed: true}
+	}
+	return device.retrySessionResetDeletion(ctx, userKey)
+}
+
+// pnMigrationChecker is implemented by session stores that know without a query
+// that MigratePNToLID has nothing to do.
+type pnMigrationChecker interface {
+	NeedsPNMigration(pn types.JID) bool
+}
+
+// MigratePNToLID moves the sessions of a phone number to its LID. A send in
+// progress reads them again there. It returns ErrSessionTransaction in a
+// transaction: that may hold store locks which session work waits for while it
+// holds the session state lock.
+func (device *Device) MigratePNToLID(ctx context.Context, pn, lid types.JID) error {
+	if checker, ok := device.Sessions.(pnMigrationChecker); ok && !checker.NeedsPNMigration(pn) {
+		return nil
+	} else if device.sessionTransactionActive(ctx) {
+		return ErrSessionTransaction
+	}
+	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
+		pnKey, lidKey := pn.SignalAddressUser()+":", lid.SignalAddressUser()+":"
+		device.userSessionsChanging(pnKey, false)
+		device.userSessionsChanging(lidKey, false)
+		// Nothing would mark a session under the LID that should be gone, and a
+		// deletion pending under the LID would delete the one that moves there.
+		for key := range device.sessionResetPending {
+			if !strings.HasPrefix(key, pnKey) && !strings.HasPrefix(key, lidKey) {
+				continue
+			}
+			if err := device.retrySessionResetDeletion(ctx, key); err != nil {
+				return fmt.Errorf("failed to delete session %s before the migration: %w", key, err)
+			}
+		}
+		if err := device.Sessions.MigratePNToLID(ctx, pn, lid); err != nil {
+			return fmt.Errorf("%w: failed to move sessions from %s to %s: %w", ErrSignalStorage, pn, lid, err)
 		}
 		return nil
 	})
@@ -238,19 +329,37 @@ func (device *Device) retrySessionResetDeletion(ctx context.Context, key string)
 	}
 	state.active++
 	device.sessionResetPending[key] = state
-	err := device.Sessions.DeleteSession(ctx, key)
+	err := device.deletePending(ctx, key)
 	device.finishSessionResetDeletion(key, err)
 	return err
 }
 
+// deletePending deletes the session at key, or for a sessionUserKey everything
+// of that user. The identities go last, so that they bind sessions that survive.
+func (device *Device) deletePending(ctx context.Context, key string) error {
+	user, isUser := strings.CutSuffix(key, ":")
+	var err error
+	if !isUser {
+		err = device.Sessions.DeleteSession(ctx, key)
+	} else if err = device.Sessions.DeleteAllSessions(ctx, user); err == nil {
+		err = device.Identities.DeleteAllIdentities(ctx, user)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSignalStorage, err)
+	}
+	return nil
+}
+
 // The caller holds the guard; known failed keys may recover without a worker
 // or an operator command, but no row is accepted before confirmed deletion.
-func (device *Device) reconcilePendingSession(ctx context.Context, key string) error {
-	if _, pending := device.sessionResetPending[key]; !pending {
+func (device *Device) reconcilePendingSession(ctx context.Context, address string) error {
+	if len(device.sessionResetPending) == 0 {
 		return nil
 	}
-	if err := device.retrySessionResetDeletion(ctx, key); err != nil {
-		return errors.Join(ErrSessionCacheInvalidated, fmt.Errorf("failed to reconcile session with %s: %w", key, err))
+	for _, key := range []string{sessionUserKey(address), address} {
+		if err := device.retrySessionResetDeletion(ctx, key); err != nil {
+			return errors.Join(ErrSessionCacheInvalidated, fmt.Errorf("failed to reconcile session with %s: %w", key, err))
+		}
 	}
 	return nil
 }
@@ -352,7 +461,7 @@ func (device *Device) DeleteSessionsForIdentity(ctx context.Context, remoteAddre
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
 		keys := signalSessionScopeKeys(remoteAddress.String())
 		if device.sessionTransactionActive(ctx) {
-			for _, key := range keys {
+			for _, key := range append(keys, sessionUserKey(keys[0])) {
 				if _, pending := device.sessionResetPending[key]; pending {
 					return ErrSessionCacheInvalidated
 				}
@@ -392,7 +501,7 @@ func (device *Device) DeleteSessionsForIdentity(ctx context.Context, remoteAddre
 		}
 		if cache := getSessionCache(ctx, device); cache != nil {
 			for _, key := range keys {
-				cache.Set(key, sessionCacheEntry{Generation: device.sessionResetEpoch, Record: record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State)})
+				cache.forget(key, device.sessionResetEpoch)
 			}
 		}
 		return nil

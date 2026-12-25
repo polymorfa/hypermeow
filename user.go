@@ -1122,6 +1122,18 @@ type UsyncQueryExtras struct {
 }
 
 func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context string, query []waBinary.Node, extra ...UsyncQueryExtras) (*waBinary.Node, error) {
+	resp, err := cli.usyncResponse(ctx, jids, mode, context, query, extra...)
+	if err != nil {
+		return nil, err
+	} else if list, ok := resp.GetOptionalChildByTag("list"); !ok {
+		return nil, &ElementMissingError{Tag: "list", In: "response to usync query"}
+	} else {
+		return &list, nil
+	}
+}
+
+// usyncResponse sends a usync query and returns the whole <usync> response node.
+func (cli *Client) usyncResponse(ctx context.Context, jids []types.JID, mode, context string, query []waBinary.Node, extra ...UsyncQueryExtras) (*waBinary.Node, error) {
 	if cli == nil {
 		return nil, ErrClientIsNil
 	}
@@ -1149,7 +1161,7 @@ func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context st
 		case types.LegacyUserServer:
 			userList[i].Content = []waBinary.Node{{
 				Tag:     "contact",
-				Content: jid.String(),
+				Content: []byte(jid.User),
 			}}
 		case types.DefaultUserServer, types.HiddenUserServer:
 			// NOTE: You can pass in an LID with a JID (<lid jid=...> user node)
@@ -1205,10 +1217,10 @@ func (cli *Client) usync(ctx context.Context, jids []types.JID, mode, context st
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to send usync query: %w", err)
-	} else if list, ok := resp.GetOptionalChildByTag("usync", "list"); !ok {
-		return nil, &ElementMissingError{Tag: "list", In: "response to usync query"}
+	} else if usync, ok := resp.GetOptionalChildByTag("usync"); !ok {
+		return nil, &ElementMissingError{Tag: "usync", In: "response to usync query"}
 	} else {
-		return &list, err
+		return &usync, nil
 	}
 }
 
