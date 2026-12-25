@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 )
@@ -57,6 +58,26 @@ func (cli *Client) keepAliveLoop(ctx, connCtx context.Context) {
 		case <-connCtx.Done():
 			return
 		}
+	}
+}
+
+func isServerPing(node *waBinary.Node) bool {
+	return node.Tag == "iq" && node.Attrs["xmlns"] == "urn:xmpp:ping" && node.Attrs["type"] == "get" && node.Attrs["from"] == types.ServerJID
+}
+
+// answerServerPing answers a ping from the server, which closes the stream when
+// no answer arrives.
+func (cli *Client) answerServerPing(ctx context.Context, ping *waBinary.Node) {
+	id := ping.AttrGetter().OptionalString("id")
+	if id == "" {
+		id = cli.generateRequestID()
+	}
+	err := cli.sendNode(ctx, waBinary.Node{
+		Tag:   "iq",
+		Attrs: waBinary.Attrs{"to": types.ServerJID, "type": "result", "id": id},
+	})
+	if err != nil {
+		cli.Log.Warnf("Failed to answer server ping: %v", err)
 	}
 }
 
