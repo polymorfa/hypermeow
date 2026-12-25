@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/polymorfa/libsignal-protocol-go/ecc"
 	groupRecord "github.com/polymorfa/libsignal-protocol-go/groups/state/record"
@@ -225,22 +226,40 @@ func (device *Device) DeleteSession(ctx context.Context, remoteAddress *protocol
 	})
 }
 
-// DeleteUserIdentitiesAndSessions deletes the identities and the sessions of all
-// devices of the given Signal users. A send in progress does not store the
-// deleted sessions again; it encrypts again for the devices it used them for.
+// DeleteUserIdentitiesAndSessions deletes the sessions and then the identities
+// of all devices of the given Signal users. A send in progress does not store
+// the deleted sessions again; it encrypts again for the devices it used them
+// for. If the store fails, the sessions of that user can not
+// be used until a later use or ReconcileSessionResets has deleted them. It
+// returns ErrSessionTransaction in a transaction, which could still bring them back.
 func (device *Device) DeleteUserIdentitiesAndSessions(ctx context.Context, users ...string) error {
+	if device.sessionTransactionActive(ctx) {
+		return ErrSessionTransaction
+	}
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) (err error) {
 		for _, user := range users {
-			device.userSessionsChanging(user)
-			if deleteErr := device.Identities.DeleteAllIdentities(ctx, user); deleteErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to delete identities of %s: %w", user, deleteErr))
-			}
-			if deleteErr := device.Sessions.DeleteAllSessions(ctx, user); deleteErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to delete sessions of %s: %w", user, deleteErr))
+			key := user + ":"
+			device.userSessionsChanging(key)
+			if deleteErr := device.deleteUser(ctx, key); deleteErr != nil {
+				err = errors.Join(err, fmt.Errorf("failed to delete sessions and identities of %s: %w", user, deleteErr))
 			}
 		}
 		return err
 	})
+}
+
+// deleteUser records the deletion as pending until the store confirms it.
+func (device *Device) deleteUser(ctx context.Context, userKey string) error {
+	if err := device.makeRoomForSessionReset(ctx, []string{userKey}); err != nil {
+		return err
+	}
+	if _, pending := device.sessionResetPending[userKey]; !pending {
+		if device.sessionResetPending == nil {
+			device.sessionResetPending = make(map[string]pendingSessionReset)
+		}
+		device.sessionResetPending[userKey] = pendingSessionReset{failed: true}
+	}
+	return device.retrySessionResetDeletion(ctx, userKey)
 }
 
 // pnMigrationChecker is implemented by session stores that know without a query
@@ -250,15 +269,33 @@ type pnMigrationChecker interface {
 }
 
 // MigratePNToLID moves the sessions of a phone number to its LID. A send in
-// progress reads them again there.
+// progress reads them again there. It returns ErrSessionTransaction in a
+// transaction: that may hold store locks which session work waits for while it
+// holds the session state lock.
 func (device *Device) MigratePNToLID(ctx context.Context, pn, lid types.JID) error {
 	if checker, ok := device.Sessions.(pnMigrationChecker); ok && !checker.NeedsPNMigration(pn) {
 		return nil
+	} else if device.sessionTransactionActive(ctx) {
+		return ErrSessionTransaction
 	}
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
-		device.userSessionsChanging(pn.SignalAddressUser())
-		device.userSessionsChanging(lid.SignalAddressUser())
-		return device.Sessions.MigratePNToLID(ctx, pn, lid)
+		pnKey, lidKey := pn.SignalAddressUser()+":", lid.SignalAddressUser()+":"
+		device.userSessionsChanging(pnKey)
+		device.userSessionsChanging(lidKey)
+		// Nothing would mark a session under the LID that should be gone, and a
+		// deletion pending under the LID would delete the one that moves there.
+		for key := range device.sessionResetPending {
+			if !strings.HasPrefix(key, pnKey) && !strings.HasPrefix(key, lidKey) {
+				continue
+			}
+			if err := device.retrySessionResetDeletion(ctx, key); err != nil {
+				return fmt.Errorf("failed to delete session %s before the migration: %w", key, err)
+			}
+		}
+		if err := device.Sessions.MigratePNToLID(ctx, pn, lid); err != nil {
+			return fmt.Errorf("%w: failed to move sessions from %s to %s: %w", ErrSignalStorage, pn, lid, err)
+		}
+		return nil
 	})
 }
 
@@ -290,19 +327,37 @@ func (device *Device) retrySessionResetDeletion(ctx context.Context, key string)
 	}
 	state.active++
 	device.sessionResetPending[key] = state
-	err := device.Sessions.DeleteSession(ctx, key)
+	err := device.deletePending(ctx, key)
 	device.finishSessionResetDeletion(key, err)
 	return err
 }
 
+// deletePending deletes the session at key, or for a sessionUserKey everything
+// of that user. The identities go last, so that they bind sessions that survive.
+func (device *Device) deletePending(ctx context.Context, key string) error {
+	user, isUser := strings.CutSuffix(key, ":")
+	var err error
+	if !isUser {
+		err = device.Sessions.DeleteSession(ctx, key)
+	} else if err = device.Sessions.DeleteAllSessions(ctx, user); err == nil {
+		err = device.Identities.DeleteAllIdentities(ctx, user)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSignalStorage, err)
+	}
+	return nil
+}
+
 // The caller holds the guard; known failed keys may recover without a worker
 // or an operator command, but no row is accepted before confirmed deletion.
-func (device *Device) reconcilePendingSession(ctx context.Context, key string) error {
-	if _, pending := device.sessionResetPending[key]; !pending {
+func (device *Device) reconcilePendingSession(ctx context.Context, address string) error {
+	if len(device.sessionResetPending) == 0 {
 		return nil
 	}
-	if err := device.retrySessionResetDeletion(ctx, key); err != nil {
-		return errors.Join(ErrSessionCacheInvalidated, fmt.Errorf("failed to reconcile session with %s: %w", key, err))
+	for _, key := range []string{sessionUserKey(address), address} {
+		if err := device.retrySessionResetDeletion(ctx, key); err != nil {
+			return errors.Join(ErrSessionCacheInvalidated, fmt.Errorf("failed to reconcile session with %s: %w", key, err))
+		}
 	}
 	return nil
 }
@@ -404,7 +459,7 @@ func (device *Device) DeleteSessionsForIdentity(ctx context.Context, remoteAddre
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
 		keys := signalSessionScopeKeys(remoteAddress.String())
 		if device.sessionTransactionActive(ctx) {
-			for _, key := range keys {
+			for _, key := range append(keys, sessionUserKey(keys[0])) {
 				if _, pending := device.sessionResetPending[key]; pending {
 					return ErrSessionCacheInvalidated
 				}

@@ -62,6 +62,10 @@ func (device *Device) sessionTransactionActive(ctx context.Context) bool {
 // overtook the cache. Ciphertexts made with the cache must not be sent.
 var ErrSessionCacheInvalidated = errors.New("session cache was invalidated")
 
+// ErrSessionTransaction means that a change of all sessions of a user was
+// refused because the context belongs to a store transaction.
+var ErrSessionTransaction = errors.New("sessions of a user can not be changed in a transaction")
+
 type sessionCacheEntry struct {
 	Generation uint64
 	Dirty      bool
@@ -113,11 +117,15 @@ func (device *Device) sessionChanging(ctx context.Context, address string) {
 	}
 }
 
+// sessionUserKey returns the start of all session addresses of a Signal user.
+func sessionUserKey(address string) string {
+	return address[:strings.IndexByte(address, ':')+1]
+}
+
 // userSessionsChanging tells every open cache, that of ctx too, that all stored
 // sessions of a Signal user are about to change, in every scope.
 // The caller holds sessionStateLock from here to the end of the change.
-func (device *Device) userSessionsChanging(user string) {
-	prefix := user + ":"
+func (device *Device) userSessionsChanging(userKey string) {
 	for _, ref := range device.sessionCaches {
 		cache := ref.Value()
 		if cache == nil {
@@ -125,7 +133,7 @@ func (device *Device) userSessionsChanging(user string) {
 		}
 		var addresses []string
 		for address := range cache.Iter() {
-			if strings.HasPrefix(address, prefix) {
+			if strings.HasPrefix(address, userKey) {
 				addresses = append(addresses, address)
 			}
 		}
