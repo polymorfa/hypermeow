@@ -38,3 +38,21 @@ type GroupMembershipRequest struct {
 type GroupsDirty struct {
 	JIDs []types.JID
 }
+
+// SubGroupSuggestionChange reports a new proposal, revocations, or an owner
+// number change. ChangedOwner lists the proposals moving from OldOwner to NewOwner.
+type SubGroupSuggestionChange struct {
+	Community    types.JID
+	Timestamp    time.Time
+	Created      *types.CommunitySubGroupSuggestion
+	Revoked      []RevokedSubGroupSuggestion
+	ChangedOwner []types.JID
+	OldOwner     types.JID
+	NewOwner     types.JID
+}
+
+type RevokedSubGroupSuggestion struct {
+	JID     types.JID
+	Creator types.JID
+	Reason  string
+}

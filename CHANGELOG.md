@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Report subgroup proposals, revocations and changes to the proposer’s number.
 - Include the requester, usernames, request method and parent community in group approval queues.
 - Leave a community or remove participants across linked groups with an individual result for each member.
 - List community subgroups, participant counts and pending proposals for new groups.

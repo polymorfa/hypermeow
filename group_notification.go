@@ -108,6 +108,8 @@ func handleGroupActions(ctx context.Context, cli *Client, node *waBinary.Node) (
 		switch child.Tag {
 		case "membership_approval_request", "created_membership_requests", "revoked_membership_requests":
 			evt, err = parseMembershipRequest(node, child)
+		case "created_sub_group_suggestion", "revoked_sub_group_suggestions", "change_number":
+			evt, err = parseSuggestionChange(node, child)
 		case "groups_dirty":
 			var dirty *events.GroupsDirty
 			dirty, err = parseGroupsDirty(node, child)

@@ -151,3 +151,30 @@ func TestGroupMembershipQueue(t *testing.T) {
 		t.Fatal("accepted invalid requestor", got)
 	}
 }
+
+func TestGroupSuggestionNotifications(t *testing.T) {
+	cli := groupTestClient(t, nil)
+	sub, other := types.NewJID("222", types.GroupServer), types.NewJID("333", types.GroupServer)
+	creator, next := types.NewJID("2", types.HiddenUserServer), types.NewJID("3", types.HiddenUserServer)
+	items := []waBinary.Node{
+		{Tag: "sub_group_suggestion", Attrs: waBinary.Attrs{"jid": sub, "creator": creator, "creation": "123"}, Content: []waBinary.Node{
+			{Tag: "subject", Content: []byte("Hiking")}, {Tag: "description", Content: []waBinary.Node{{Tag: "body", Content: []byte("Trails")}}},
+		}},
+		{Tag: "sub_group_suggestion", Attrs: waBinary.Attrs{"jid": other, "creator": creator, "reason": "future"}},
+	}
+	node := groupNotification(
+		waBinary.Node{Tag: "created_sub_group_suggestion", Content: items[:1]},
+		waBinary.Node{Tag: "change_number", Attrs: waBinary.Attrs{"jid": next}, Content: items},
+		waBinary.Node{Tag: "revoked_sub_group_suggestions", Content: items},
+	)
+	var got []*events.SubGroupSuggestionChange
+	cli.AddEventHandler(func(evt any) { got = append(got, evt.(*events.SubGroupSuggestionChange)) })
+	cli.handleNotification(t.Context(), node)
+	if len(got) != 3 || got[0].Created.Subject != "Hiking" || got[0].Created.Description != "Trails" || got[1].OldOwner != creator || got[1].NewOwner != next || len(got[1].ChangedOwner) != 2 || len(got[2].Revoked) != 2 || got[2].Revoked[1].Reason != "future" {
+		t.Fatal(got)
+	}
+	items[0].Content = []waBinary.Node{{Tag: "subject", Content: []byte("Hiking")}, {Tag: "is_existing_group", Content: []byte("true")}}
+	if _, err := parseSuggestionChange(node, &node.GetChildren()[0]); err == nil {
+		t.Fatal("accepted gated existing-group proposal")
+	}
+}
