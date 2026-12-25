@@ -267,9 +267,7 @@ func (device *Device) withCachedSessions(ctx context.Context, addresses []string
 			zerolog.Ctx(ctx).Err(err).
 				Str("address", addr).
 				Msg("Failed to deserialize session")
-			delete(wrapped, addr)
-			delete(existingSessions, addr)
-			return nil
+			return nil // a new session replaces it
 		}
 		existingSessions[addr] = true
 		wrapped[addr] = sessionCacheEntry{Generation: device.sessionResetEpoch, Record: sessionRecord, Found: true}

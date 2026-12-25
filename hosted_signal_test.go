@@ -32,6 +32,7 @@ type memSignalStore struct {
 	identities map[string][32]byte
 	preKeys    map[uint32]*keys.PreKey
 	nextPreKey uint32
+	loadErr    error // of reading a single session
 }
 
 func newMemSignalStore() *memSignalStore {
@@ -77,14 +78,14 @@ func (m *memSignalStore) IsTrustedIdentity(context.Context, string, [32]byte) (b
 func (m *memSignalStore) GetSession(_ context.Context, address string) ([]byte, error) {
 	m.lock.Lock()
 	defer m.lock.Unlock()
-	return m.sessions[address], nil
+	return m.sessions[address], m.loadErr
 }
 
 func (m *memSignalStore) HasSession(_ context.Context, address string) (bool, error) {
 	m.lock.Lock()
 	defer m.lock.Unlock()
 	_, ok := m.sessions[address]
-	return ok, nil
+	return ok, m.loadErr
 }
 
 func (m *memSignalStore) GetManySessions(_ context.Context, addresses []string) (map[string][]byte, error) {

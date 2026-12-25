@@ -25,6 +25,10 @@ var SignalProtobufSerializer = serialize.NewProtoBufSerializer()
 
 var ErrUnsupportedSignalStoreOperation = errors.New("signal store operation is not supported by the WhatsApp device store")
 
+// ErrSignalStorage means the session or identity store failed, as opposed to a
+// session that is missing or can not be used.
+var ErrSignalStorage = errors.New("signal store failed")
+
 var _ store.SignalProtocol = (*Device)(nil)
 
 // errRemoteKeys explains a local Signal operation reached on a device whose
@@ -49,7 +53,7 @@ func (device *Device) SaveIdentity(ctx context.Context, address *protocol.Signal
 	addrString := address.String()
 	err := device.Identities.PutIdentity(ctx, addrString, identityKey.PublicKey().PublicKey())
 	if err != nil {
-		return fmt.Errorf("failed to save identity of %s: %w", addrString, err)
+		return fmt.Errorf("%w: failed to save identity of %s: %w", ErrSignalStorage, addrString, err)
 	}
 	return nil
 }
@@ -58,7 +62,7 @@ func (device *Device) IsTrustedIdentity(ctx context.Context, address *protocol.S
 	addrString := address.String()
 	isTrusted, err := device.Identities.IsTrustedIdentity(ctx, addrString, identityKey.PublicKey().PublicKey())
 	if err != nil {
-		return false, fmt.Errorf("failed to check if %s's identity is trusted: %w", addrString, err)
+		return false, fmt.Errorf("%w: failed to check if %s's identity is trusted: %w", ErrSignalStorage, addrString, err)
 	}
 	return isTrusted, nil
 }
@@ -116,15 +120,17 @@ func (device *Device) loadSession(ctx context.Context, address *protocol.SignalA
 	}
 
 	var sess *record.Session
+	var invalid error
 	load := func(rawSess []byte) error {
-		var err error
-		sess, err = record.NewSessionFromBytes(rawSess, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
-		return err
+		sess, invalid = record.NewSessionFromBytes(rawSess, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
+		return invalid
 	}
 	if loader, ok := device.Sessions.(sessionLoader); ok {
 		found, err := loader.IterateSession(ctx, addrString, load)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load session with %s: %w", addrString, err)
+		if invalid != nil {
+			return nil, fmt.Errorf("failed to deserialize session with %s: %w", addrString, invalid)
+		} else if err != nil {
+			return nil, fmt.Errorf("%w: failed to load session with %s: %w", ErrSignalStorage, addrString, err)
 		}
 		if !found {
 			return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
@@ -132,7 +138,7 @@ func (device *Device) loadSession(ctx context.Context, address *protocol.SignalA
 	} else {
 		rawSess, err := device.Sessions.GetSession(ctx, addrString)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load session with %s: %w", addrString, err)
+			return nil, fmt.Errorf("%w: failed to load session with %s: %w", ErrSignalStorage, addrString, err)
 		}
 		if rawSess == nil {
 			return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
@@ -166,7 +172,7 @@ func (device *Device) storeSession(ctx context.Context, address *protocol.Signal
 	device.sessionChanging(ctx, addrString)
 	err := device.Sessions.PutSession(ctx, addrString, record.Serialize())
 	if err != nil {
-		return fmt.Errorf("failed to store session with %s: %w", addrString, err)
+		return fmt.Errorf("%w: failed to store session with %s: %w", ErrSignalStorage, addrString, err)
 	}
 	return nil
 }
@@ -190,7 +196,7 @@ func (device *Device) containsSession(ctx context.Context, remoteAddress *protoc
 	}
 	hasSession, err := device.Sessions.HasSession(ctx, addrString)
 	if err != nil {
-		return false, fmt.Errorf("failed to check if store has session for %s: %w", addrString, err)
+		return false, fmt.Errorf("%w: failed to check if store has session for %s: %w", ErrSignalStorage, addrString, err)
 	}
 	return hasSession, nil
 }

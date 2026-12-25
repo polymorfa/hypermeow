@@ -1414,8 +1414,8 @@ func (cli *Client) makeDeviceIdentityNode() waBinary.Node {
 type fanoutDevice struct {
 	jid      types.JID // on the stanza
 	identity types.JID // owns the session and the prekeys
-	address  string    // of the classic session
-	pq       bool      // may use a post-quantum session
+	address  string    // of its session in the scope of the context
+	pq       bool      // may use a post-quantum session instead
 }
 
 func (cli *Client) encryptMessageForDevices(
@@ -1455,7 +1455,8 @@ func encryptMessageForFanout(
 
 	devices := make([]fanoutDevice, 0, len(allDevices))
 	sessionAddresses := make([]string, 0, len(allDevices))
-	pqFanout := isPQFanout(ctx)
+	scope := store.SignalSessionAddress(ctx, "")
+	pqFanout := scope == "" && isPQFanout(ctx)
 	for _, jid := range allDevices {
 		if jid == ownJID || jid == ownLID {
 			continue
@@ -1469,13 +1470,16 @@ func encryptMessageForFanout(
 				device.identity = lidForPN
 			}
 		}
-		device.address = device.identity.SignalAddress().String()
+		device.address = device.identity.SignalAddress().String() + scope
 		sessionAddresses = append(sessionAddresses, device.address)
 		if pqFanout && pqEligibleDevice(device.identity) {
 			device.pq = true
 			sessionAddresses = append(sessionAddresses, store.PQSessionAddress(device.address))
 		}
 		devices = append(devices, device)
+	}
+	if len(devices) == 0 {
+		return []waBinary.Node{}, false, nil
 	}
 
 	existingSessions, cachedCtx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
@@ -1486,7 +1490,7 @@ func encryptMessageForFanout(
 	requested := make(map[types.JID]struct{})
 	fetchPQ := false
 	for _, device := range devices {
-		if exists, loaded := existingSessions[device.address]; exists || !loaded {
+		if existingSessions[device.address] {
 			continue
 		}
 		if device.pq {
@@ -1542,9 +1546,8 @@ func encryptMessageForFanout(
 			)
 		}
 		if err != nil {
-			// TODO return these errors if it's a fatal one (like context cancellation or database)
 			cli.Log.Warnf("Failed to encrypt %s for %s: %v", id, device.jid, err)
-			if ctx.Err() != nil || errors.Is(err, store.ErrSessionCacheInvalidated) {
+			if failsFanout(ctx, err) {
 				return nil, false, err
 			}
 			continue
@@ -1648,6 +1651,11 @@ func dropOvertakenNodes(nodes []waBinary.Node, sessions, overtaken []string) (ke
 	return
 }
 
+// failsFanout returns whether an encryption error is not about a single device.
+func failsFanout(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, store.ErrSessionCacheInvalidated) || errors.Is(err, store.ErrSignalStorage)
+}
+
 // encryptMessageForNewSession encrypts for a device that had no session or may
 // use a post-quantum one, and returns the address of the session it used. The
 // sessions may have changed during the prekey request, so it looks again under
@@ -1675,13 +1683,14 @@ func encryptMessageForNewSession(
 		}
 		// An existing PQ session wins (WAWebPQSessionScope.resolvePqSendScope); a new
 		// session is PQ when its bundle has a Kyber key (WAWebManageE2ESessionsJob).
+		sessionAddress = device.address
 		if hasPQ || (device.pq && !hasClassic && bundleHasKyberPreKey(bundle)) {
 			ctx = store.WithPQSession(ctx)
+			sessionAddress = store.PQSessionAddress(device.address)
 		}
 		if hasPQ || hasClassic {
 			bundle = nil
 		}
-		sessionAddress = store.SignalSessionAddress(ctx, device.address)
 		node, isPreKey, err = cli.encryptMessageForDeviceAndWrap(ctx, plaintext, device.jid, device.identity, bundle, encAttrs, existingSessions)
 		return err
 	})

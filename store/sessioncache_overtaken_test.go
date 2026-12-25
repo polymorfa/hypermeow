@@ -145,3 +145,51 @@ func TestAbandonedSessionCachesAreForgotten(t *testing.T) {
 		t.Fatalf("stored cache still listed: %v", err)
 	}
 }
+
+// A stored session that can not be read counts as missing, and can be replaced.
+func TestUnreadableSessionIsNotPrefetched(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1", 1)
+	device := &Device{Sessions: &resetSessionStore{rows: map[string][]byte{address.String(): {0xff}}}}
+	existing, cached, err := device.WithCachedSessions(ctx, []string{address.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists, known := existing[address.String()]; exists || !known {
+		t.Fatalf("existing = %v", existing)
+	}
+	if found, err := device.ContainsSession(cached, address); err != nil || found {
+		t.Fatalf("found = %v, %v", found, err)
+	}
+	if _, err = device.LoadSession(cached, address); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only failures of the store are ErrSignalStorage.
+func TestSignalStorageErrors(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1", 1)
+	broken := errors.New("database is closed")
+	device := &Device{Sessions: &failingSessionStore{err: broken}}
+	_, loadErr := device.LoadSession(ctx, address)
+	_, containsErr := device.ContainsSession(ctx, address)
+	for _, err := range []error{loadErr, containsErr, device.StoreSession(ctx, address, cacheTestSession())} {
+		if !errors.Is(err, ErrSignalStorage) || !errors.Is(err, broken) {
+			t.Fatalf("store error = %v", err)
+		}
+	}
+	device.Sessions = &resetSessionStore{rows: map[string][]byte{address.String(): {0xff}}}
+	if _, err := device.LoadSession(ctx, address); err == nil || errors.Is(err, ErrSignalStorage) {
+		t.Fatalf("unreadable session = %v", err)
+	}
+}
+
+type failingSessionStore struct {
+	countingSessionStore
+	err error
+}
+
+func (s *failingSessionStore) GetSession(context.Context, string) ([]byte, error) { return nil, s.err }
+func (s *failingSessionStore) HasSession(context.Context, string) (bool, error)   { return false, s.err }
+func (s *failingSessionStore) PutSession(context.Context, string, []byte) error   { return s.err }
