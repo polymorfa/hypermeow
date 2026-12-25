@@ -535,6 +535,22 @@ func (cli *Client) encryptMessageForDevicesV3(
 	dsm *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage,
 	encAttrs waBinary.Attrs,
 ) ([]waBinary.Node, error) {
+	return encryptMessageForFanoutV3(cli, ctx, allDevices, ownID, id, payload, skdm, dsm, encAttrs, 1)
+}
+
+// encryptMessageForFanoutV3 is encryptMessageForFanout for V3 messages.
+func encryptMessageForFanoutV3(
+	cli *Client,
+	ctx context.Context,
+	allDevices []types.JID,
+	ownID types.JID,
+	id string,
+	payload *waMsgTransport.MessageTransport_Payload,
+	skdm *waMsgTransport.MessageTransport_Protocol_Ancillary_SenderKeyDistributionMessage,
+	dsm *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage,
+	encAttrs waBinary.Attrs,
+	pass int,
+) ([]waBinary.Node, error) {
 	participantNodes := make([]waBinary.Node, 0, len(allDevices))
 
 	sessionAddressToJID := make(map[string]types.JID, len(allDevices))
@@ -576,7 +592,7 @@ func (cli *Client) encryptMessageForDevicesV3(
 		sessionAddress := jid.SignalAddress().String() + scope
 		encrypted, err := encryptMessageForFanoutDeviceV3(cli, cachedCtx, payload, skdm, dsmForDevice, jid, bundles[jid], encAttrs)
 		if err != nil {
-			if existingSessions[sessionAddress] && sessionIsGone(err) {
+			if errors.Is(err, errBundleOutdated) || existingSessions[sessionAddress] && sessionIsGone(err) {
 				again = append(again, jid)
 				continue
 			}
@@ -596,12 +612,12 @@ func (cli *Client) encryptMessageForDevicesV3(
 	if len(overtaken) == 0 && len(again) == 0 {
 		return participantNodes, nil
 	}
-	if err = ctx.Err(); err != nil {
+	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
+	if err = canEncryptAgain(ctx, id, again, pass); err != nil {
 		return nil, err
 	}
-	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
 	cli.Log.Debugf("Encrypting %s again for %d devices whose session changed", id, len(again))
-	more, err := cli.encryptMessageForDevicesV3(ctx, again, ownID, id, payload, skdm, dsm, encAttrs)
+	more, err := encryptMessageForFanoutV3(cli, ctx, again, ownID, id, payload, skdm, dsm, encAttrs, pass+1)
 	if err != nil {
 		return nil, err
 	}
@@ -628,6 +644,8 @@ func encryptMessageForFanoutDeviceV3(
 			return err
 		} else if exists {
 			bundle = nil
+		} else if cli.Store.UserWasReset(ctx, store.SignalSessionAddress(ctx, to.SignalAddress().String())) {
+			return errBundleOutdated
 		}
 		node, err = cli.encryptMessageForDeviceAndWrapV3(ctx, payload, skdm, dsm, to, bundle, encAttrs)
 		return err

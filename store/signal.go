@@ -232,7 +232,7 @@ func (device *Device) DeleteSession(ctx context.Context, remoteAddress *protocol
 // DeleteUserIdentitiesAndSessions deletes the sessions and then the identities
 // of all devices of the given Signal users. A send in progress does not store
 // the deleted sessions again; it encrypts again for the devices it used them
-// for. If the store fails, the sessions of that user can not
+// for, with new prekeys. If the store fails, the sessions of that user can not
 // be used until a later use or ReconcileSessionResets has deleted them. It
 // returns ErrSessionTransaction in a transaction, which could still bring them back.
 func (device *Device) DeleteUserIdentitiesAndSessions(ctx context.Context, users ...string) error {
@@ -242,7 +242,7 @@ func (device *Device) DeleteUserIdentitiesAndSessions(ctx context.Context, users
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) (err error) {
 		for _, user := range users {
 			key := user + ":"
-			device.userSessionsChanging(key)
+			device.userSessionsChanging(key, true)
 			if deleteErr := device.deleteUser(ctx, key); deleteErr != nil {
 				err = errors.Join(err, fmt.Errorf("failed to delete sessions and identities of %s: %w", user, deleteErr))
 			}
@@ -283,8 +283,8 @@ func (device *Device) MigratePNToLID(ctx context.Context, pn, lid types.JID) err
 	}
 	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
 		pnKey, lidKey := pn.SignalAddressUser()+":", lid.SignalAddressUser()+":"
-		device.userSessionsChanging(pnKey)
-		device.userSessionsChanging(lidKey)
+		device.userSessionsChanging(pnKey, false)
+		device.userSessionsChanging(lidKey, false)
 		// Nothing would mark a session under the LID that should be gone, and a
 		// deletion pending under the LID would delete the one that moves there.
 		for key := range device.sessionResetPending {

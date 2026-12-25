@@ -101,6 +101,103 @@ func TestDirectSendStoresItsSession(t *testing.T) {
 	}
 }
 
+// The identity of a device without a session changes after the server answered
+// the prekey request: the old bundle is not used, and a new one is requested.
+// Nothing else causes a second request.
+func TestFanoutDropsBundleFromBeforeIdentityChange(t *testing.T) {
+	cold, other := lidDevice("300000000000000", 3), lidDevice("400000000000000", 4)
+	type variant struct {
+		ctx context.Context
+		fanoutFunc
+	}
+	variants := map[string]variant{
+		"v3 classic": {context.Background(), fanouts["v3"]},
+		"v3 status":  {store.WithStatusSession(context.Background()), fanouts["v3"]},
+	}
+	for name, scope := range sessionScopes {
+		variants["v2 "+name] = variant{scope.fanout, fanouts["v2"]}
+	}
+	for name, variant := range variants {
+		for change, test := range map[string]struct {
+			during   func(*Client)
+			requests int
+		}{
+			"identity of the device": {func(cli *Client) { identityChanged(cli, cold) }, 2},
+			"identity of the device, sessions moved after it": {func(cli *Client) {
+				identityChanged(cli, cold)
+				cli.migrateSessionStore(context.Background(), pnDevice("15550000003", 3), cold)
+			}, 2},
+			"identity of someone else": {func(cli *Client) { identityChanged(cli, other) }, 1},
+			"sessions moved": {func(cli *Client) {
+				cli.migrateSessionStore(context.Background(), pnDevice("15550000003", 3), cold)
+			}, 1},
+			"nothing": {func(*Client) {}, 1},
+		} {
+			t.Run(name+"/"+change, func(t *testing.T) {
+				cli, mem, _ := newPQChatClient(t, true)
+				current, requests := newPQPeer(t, cold, true), 0
+				installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+					requests++
+					answer := answerBundles(t, node, current)
+					if requests == 1 {
+						if test.requests > 1 {
+							current = newPQPeer(t, cold, true) // installed again
+						}
+						test.during(cli)
+					}
+					return answer
+				})
+				nodes, err := variant.fanoutFunc(variant.ctx, cli, cold)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mem.identities[cold.SignalAddress().String()] != *current.device.IdentityKey.Pub {
+					t.Fatal("the identity of the old bundle was stored")
+				}
+				if _, err = decryptAs(current.device, cli.getOwnLID(), encFor(t, nodes, cold)); err != nil {
+					t.Fatalf("device could not read the message: %v", err)
+				}
+				if requests != test.requests {
+					t.Fatalf("%d prekey requests, want %d", requests, test.requests)
+				}
+			})
+		}
+	}
+}
+
+// Devices whose sessions change during every attempt do not keep a fanout busy
+// forever, and no attempt leaves a ciphertext or a session behind.
+func TestFanoutGivesUpWhenSessionsKeepChanging(t *testing.T) {
+	for name, fanout := range fanouts {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			st := newSendSessionTest(t, types.HiddenUserServer)
+			requests := 0
+			st.duringPreKeyFetch(t, func() {
+				requests++
+				identityChanged(st.cli, st.cold)
+			})
+			nodes, err := fanout(ctx, st.cli, st.warm, st.cold)
+			if err == nil || ctx.Err() != nil || len(nodes) != 0 {
+				t.Fatalf("%d nodes, %v after %d requests", len(nodes), err, requests)
+			}
+			if requests != 10 {
+				t.Fatalf("%d prekey requests, want 10", requests)
+			}
+			if got := st.cli.Store.Sessions.(*memSignalStore).sessionAddresses(); !slices.Equal(got, []string{st.warm.SignalAddress().String()}) {
+				t.Fatalf("stored sessions = %v", got)
+			}
+			if nodes, err = fanout(ctx, st.cli, st.warm); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = st.open(encFor(t, nodes, st.warm)); err != nil {
+				t.Fatalf("peer could not read the next message: %v", err)
+			}
+		})
+	}
+}
+
 // After another use of the sessions the fanout reads them again. A PQ session
 // that can not be read does not hide the classic one then either.
 func TestFanoutReadsUnreadableSessionAgain(t *testing.T) {

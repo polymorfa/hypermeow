@@ -80,6 +80,8 @@ type sessionCache struct {
 	epoch uint64
 	owner *Device
 	open  bool
+	// resetUsers holds the sessionUserKey of users deleted while the cache was open.
+	resetUsers map[string]struct{}
 }
 
 // openSessionCache lists cache in device.sessionCaches until it is stored. The
@@ -123,9 +125,10 @@ func sessionUserKey(address string) string {
 }
 
 // userSessionsChanging tells every open cache, that of ctx too, that all stored
-// sessions of a Signal user are about to change, in every scope.
+// sessions of a Signal user are about to change, in every scope, and with reset
+// that the user is deleted.
 // The caller holds sessionStateLock from here to the end of the change.
-func (device *Device) userSessionsChanging(userKey string) {
+func (device *Device) userSessionsChanging(userKey string, reset bool) {
 	for _, ref := range device.sessionCaches {
 		cache := ref.Value()
 		if cache == nil {
@@ -140,7 +143,26 @@ func (device *Device) userSessionsChanging(userKey string) {
 		for _, address := range addresses {
 			cache.overtake(address)
 		}
+		if reset {
+			if cache.resetUsers == nil {
+				cache.resetUsers = make(map[string]struct{})
+			}
+			cache.resetUsers[userKey] = struct{}{}
+		}
 	}
+}
+
+// UserWasReset returns whether DeleteUserIdentitiesAndSessions was called for
+// the user of a session address after WithCachedSessions returned ctx. A prekey
+// bundle requested before that may hold the old identity and must not be used.
+func (device *Device) UserWasReset(ctx context.Context, address string) (reset bool) {
+	_ = device.WithSessionStateLock(ctx, func(ctx context.Context) error {
+		if cache := getSessionCache(ctx, device); cache != nil {
+			_, reset = cache.resetUsers[sessionUserKey(address)]
+		}
+		return nil
+	})
+	return
 }
 
 // overtake drops the copy of the session at address, and remembers if it was used.
