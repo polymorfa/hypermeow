@@ -37,10 +37,21 @@ type reportingField struct {
 }
 
 func (cli *Client) shouldIncludeReportingToken(message *waE2E.Message) bool {
-	if !cli.SendReportingTokens {
+	if !needsReportingSecret(cli, message) || message.PinInChatMessage != nil {
 		return false
 	}
-	return message.ReactionMessage == nil &&
+	if p := message.ProtocolMessage; p != nil {
+		switch p.GetType() {
+		case waE2E.ProtocolMessage_REVOKE, waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE:
+			return false
+		}
+	}
+	return true
+}
+
+// Message secrets are also used by add-ons, even when the stanza omits reporting.
+func needsReportingSecret(cli *Client, message *waE2E.Message) bool {
+	return cli.SendReportingTokens && message != nil && message.ReactionMessage == nil &&
 		message.EncReactionMessage == nil &&
 		message.EncEventResponseMessage == nil &&
 		message.PollUpdateMessage == nil
