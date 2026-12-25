@@ -28,6 +28,7 @@ import (
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waMsgApplication"
 	"github.com/polymorfa/hypermeow/proto/waMsgTransport"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 )
@@ -272,6 +273,8 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 		// its plaintext.
 		return cli.handleRetryReceiptRemote(ctx, receipt, node, messageID, retryCount)
 	}
+	// The answer leaves right after it was encrypted.
+	ctx = store.WithoutCachedSessions(ctx)
 	msg, err := cli.getMessageForRetry(ctx, receipt, messageID)
 	if err != nil {
 		return err

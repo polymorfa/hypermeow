@@ -14,9 +14,12 @@ import (
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/proto/waCommon"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/proto/waMsgApplication"
 	"github.com/polymorfa/hypermeow/proto/waMsgTransport"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
 	waLog "github.com/polymorfa/hypermeow/util/log"
 )
 
@@ -39,6 +42,63 @@ var fanouts = map[string]fanoutFunc{
 		payload := &waMsgTransport.MessageTransport_Payload{ApplicationPayload: &waCommon.SubProtocol{Payload: []byte("v3")}}
 		return cli.encryptMessageForDevicesV3(ctx, devices, cli.getOwnLID(), "3EB0S1", payload, nil, nil, waBinary.Attrs{})
 	},
+}
+
+// A message to a single device leaves right after it was encrypted. Its session
+// is stored first, also when the context of the caller holds a session cache.
+func TestDirectSendStoresItsSession(t *testing.T) {
+	retry := func(t *testing.T, st *sendSessionTest, ctx context.Context, wa *waE2E.Message, fb *waMsgApplication.MessageApplication) waBinary.Node {
+		t.Helper()
+		chat := st.warm.ToNonAD()
+		if err := st.cli.addRecentMessage(ctx, chat, "3EB0R1", wa, fb); err != nil {
+			t.Fatal(err)
+		}
+		sent := installIQResponder(t, st.cli, nil)
+		receipt := &events.Receipt{MessageSource: types.MessageSource{Chat: chat, Sender: st.warm}, MessageIDs: []types.MessageID{"3EB0R1"}}
+		if err := st.cli.handleRetryReceipt(ctx, receipt, &waBinary.Node{
+			Tag: "receipt", Attrs: waBinary.Attrs{"from": st.warm, "id": "3EB0R1", "type": "retry"},
+			Content: []waBinary.Node{{Tag: "retry", Attrs: waBinary.Attrs{"count": "1", "id": "3EB0R1", "t": "1700000100", "v": "1"}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sent.nodes[len(sent.nodes)-1].GetChildByTag("enc")
+	}
+	text := &waE2E.Message{Conversation: new("text")}
+	for name, send := range map[string]func(*testing.T, *sendSessionTest, context.Context) waBinary.Node{
+		"peer message": func(t *testing.T, st *sendSessionTest, ctx context.Context) waBinary.Node {
+			node, err := st.cli.preparePeerMessageNode(ctx, st.warm, "3EB0P1", text, &MessageDebugTimings{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return node.GetChildByTag("enc")
+		},
+		"retry": func(t *testing.T, st *sendSessionTest, ctx context.Context) waBinary.Node {
+			return retry(t, st, ctx, text, nil)
+		},
+		"Messenger retry": func(t *testing.T, st *sendSessionTest, ctx context.Context) waBinary.Node {
+			return retry(t, st, ctx, nil, &waMsgApplication.MessageApplication{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			st := newSendSessionTest(t, types.HiddenUserServer)
+			_, cached, err := st.cli.Store.WithCachedSessions(ctx, []string{st.warm.SignalAddress().String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, sendCtx := range []context.Context{cached, ctx, cached, ctx} {
+				if _, err := st.open(send(t, st, sendCtx)); err != nil {
+					t.Fatalf("peer could not read message %d: %v", i, err)
+				}
+			}
+			if err = st.cli.Store.PutCachedSessions(cached); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.open(send(t, st, ctx)); err != nil {
+				t.Fatalf("peer could not read a message after the cache was stored: %v", err)
+			}
+		})
+	}
 }
 
 // After another use of the sessions the fanout reads them again. A PQ session

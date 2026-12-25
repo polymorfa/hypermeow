@@ -350,6 +350,16 @@ func (device *Device) withCachedSessions(ctx context.Context, addresses []string
 	return existingSessions, context.WithValue(ctx, contextKeySessionCache, cache), nil
 }
 
+// WithoutCachedSessions returns a context that reads and stores sessions
+// directly, also when ctx comes from WithCachedSessions. A message that is sent
+// right after it was encrypted needs it: its session must be stored first.
+func WithoutCachedSessions(ctx context.Context) context.Context {
+	if ctx.Value(contextKeySessionCache) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, contextKeySessionCache, nil)
+}
+
 // PutCachedSessions stores every session changed in the cache of ctx. It stores
 // none and returns ErrSessionCacheInvalidated if one of them was overtaken.
 func (device *Device) PutCachedSessions(ctx context.Context) error {
