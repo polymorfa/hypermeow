@@ -1472,6 +1472,7 @@ func encryptMessageForFanout(
 			device.identity, err = hostedSignalIdentity(cli, ctx, jid)
 		} else if jid.Server == types.DefaultUserServer {
 			if lidForPN, ok := lidMappings[jid]; ok && !lidForPN.IsEmpty() {
+				lidForPN.RawAgent = 0 // answers of the server do not have it
 				device.identity = lidForPN
 				err = moveSessionsToLID(cli, ctx, jid, lidForPN)
 			}

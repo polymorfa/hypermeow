@@ -168,6 +168,12 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, exclu
 		if lid.IsEmpty() {
 			withoutLID++
 		} else if _, ok := skip[lid]; !ok {
+			if jid != lid {
+				// The fanout only sees the LID, so it can not find these sessions.
+				if err = moveSessionsToLID(cli, ctx, jid, lid); err != nil {
+					return nil, fmt.Errorf("failed to prepare sessions of %s: %w", jid, err)
+				}
+			}
 			skip[lid] = struct{}{}
 			recipients = append(recipients, lid)
 		}
