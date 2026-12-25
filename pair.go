@@ -37,8 +37,14 @@ var (
 )
 
 func (cli *Client) handleIQ(ctx context.Context, node *waBinary.Node) {
+	if node.Attrs["from"] != types.ServerJID {
+		return
+	} else if node.Attrs["xmlns"] == "urn:xmpp:ping" && node.Attrs["type"] == "get" {
+		cli.handleServerPing(ctx, node)
+		return
+	}
 	children := node.GetChildren()
-	if len(children) != 1 || node.Attrs["from"] != types.ServerJID {
+	if len(children) != 1 {
 		return
 	}
 	switch children[0].Tag {

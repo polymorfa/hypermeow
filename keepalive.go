@@ -95,3 +95,17 @@ func (cli *Client) isKeepAliveNode(node *waBinary.Node) bool {
 	id := cli.lastKeepAliveID.Load()
 	return id != nil && node.Attrs["id"] == *id
 }
+
+func (cli *Client) handleServerPing(ctx context.Context, node *waBinary.Node) {
+	err := cli.sendNode(ctx, waBinary.Node{
+		Tag: "iq",
+		Attrs: waBinary.Attrs{
+			"to":   node.Attrs["from"],
+			"id":   node.Attrs["id"],
+			"type": "result",
+		},
+	})
+	if err != nil {
+		cli.Log.Warnf("Failed to respond to server ping: %v", err)
+	}
+}

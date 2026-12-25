@@ -307,6 +307,10 @@ func (int *DangerousInternalClient) IsKeepAliveNode(node *waBinary.Node) bool {
 	return int.c.isKeepAliveNode(node)
 }
 
+func (int *DangerousInternalClient) HandleServerPing(ctx context.Context, node *waBinary.Node) {
+	int.c.handleServerPing(ctx, node)
+}
+
 func (int *DangerousInternalClient) RefreshMediaConn(ctx context.Context, force bool) (*MediaConn, error) {
 	return int.c.refreshMediaConn(ctx, force)
 }
