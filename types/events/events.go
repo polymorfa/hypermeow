@@ -585,8 +585,10 @@ type GroupInfo struct {
 
 	Delete *types.GroupDelete
 
-	Link   *types.GroupLinkChange
-	Unlink *types.GroupLinkChange
+	Link          *types.GroupLinkChange // First linked group.
+	Unlink        *types.GroupLinkChange // First unlinked group.
+	LinkTargets   []types.GroupLinkTarget
+	UnlinkTargets []types.GroupLinkTarget
 
 	RevokedInvites []types.GroupRevokedInvite
 	LinkedRole     *types.GroupLinkedRoleChange

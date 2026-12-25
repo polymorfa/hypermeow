@@ -89,13 +89,17 @@ func parseGroupJoin(resp *waBinary.Node, target types.JID) (GroupJoinResult, err
 	// Private and linked invites can return an empty result IQ. Link joins
 	// must identify the group in either result variant.
 	children := resp.GetChildren()
-	if len(children) == 0 && resp.Content == nil && !target.IsEmpty() {
+	_, isList := resp.Content.([]waBinary.Node)
+	if len(children) == 0 && (resp.Content == nil || isList) && !target.IsEmpty() {
 		return GroupJoinResult{JID: target, Outcome: GroupJoined}, nil
 	}
 	if len(children) != 1 {
 		return GroupJoinResult{}, fmt.Errorf("expected a single group join outcome")
 	}
 	child := children[0]
+	if _, failed := child.Attrs["error"]; failed {
+		return GroupJoinResult{}, fmt.Errorf("group join returned an error")
+	}
 	var outcome GroupJoinOutcome
 	switch child.Tag {
 	case "group":

@@ -171,7 +171,6 @@ type GroupLinkTarget struct {
 }
 
 type GroupLinkChange struct {
-	Groups       []GroupLinkTarget // All targets in wire order. Group holds the first target.
 	Type         GroupLinkChangeType
 	UnlinkReason GroupUnlinkReason
 	Group        GroupLinkTarget

@@ -44,7 +44,8 @@ func parseMembershipRequest(node, child *waBinary.Node) (*events.GroupMembership
 	tag := "participant"
 	if evt.Action == events.GroupRequestCreated {
 		tag = "requested_user"
-		if child.Content == nil && isGroupUser(evt.Sender) {
+		_, isList := child.Content.([]waBinary.Node)
+		if (child.Content == nil || (isList && len(child.GetChildren()) == 0)) && isGroupUser(evt.Sender) {
 			applicant := types.GroupParticipant{JID: evt.Sender, PhoneNumber: evt.SenderPN}
 			if evt.Sender.Server == types.HiddenUserServer {
 				applicant.LID = evt.Sender
@@ -79,7 +80,8 @@ func parseMembershipRequest(node, child *waBinary.Node) (*events.GroupMembership
 
 func parseGroupsDirty(node, child *waBinary.Node) (*events.GroupsDirty, error) {
 	groups := child.GetChildren()
-	if node.Attrs["from"] != types.GroupServerJID || len(groups) == 0 || len(groups) > 10000 {
+	ag := node.AttrGetter()
+	if ag.String("id") == "" || ag.UnixTime("t").Unix() <= 0 || node.Attrs["from"] != types.GroupServerJID || len(groups) == 0 || len(groups) > 10000 {
 		return nil, fmt.Errorf("invalid groups_dirty notification")
 	}
 	evt := &events.GroupsDirty{JIDs: make([]types.JID, 0, len(groups))}

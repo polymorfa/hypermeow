@@ -102,7 +102,28 @@ func TestGroupLinkedChanges(t *testing.T) {
 		waBinary.Node{Tag: "linked_group_promote", Attrs: waBinary.Attrs{"jid": g1}, Content: participants},
 		waBinary.Node{Tag: "revoke", Content: participants},
 	))
-	if err != nil || evt.Link.Group.JID != g1 || len(evt.Link.Groups) != 2 || !evt.Link.Groups[1].HiddenGroup || evt.Unlink.UnlinkReason != "future" || len(evt.Unlink.Groups) != 2 || evt.LinkedRole.Group != g1 || !evt.LinkedRole.Promoted || evt.LinkedRole.Participants[0] != user || evt.RevokedInvites[0].Expiration.Unix() != 1234 {
+	if err != nil || evt.Link.Group.JID != g1 || len(evt.LinkTargets) != 2 || !evt.LinkTargets[1].HiddenGroup || evt.Unlink.UnlinkReason != "future" || len(evt.UnlinkTargets) != 2 || evt.LinkedRole.Group != g1 || !evt.LinkedRole.Promoted || evt.LinkedRole.Participants[0] != user || evt.RevokedInvites[0].Expiration.Unix() != 1234 {
 		t.Fatal(evt, err)
+	}
+}
+
+func TestGroupMetadataRejectsMalformedState(t *testing.T) {
+	cli := groupTestClient(t, nil)
+	for _, bad := range []waBinary.Node{
+		{Tag: "membership_approval_mode", Attrs: waBinary.Attrs{"state": "on"}},
+		{Tag: "membership_approval_request", Attrs: waBinary.Attrs{"error": ""}},
+		{Tag: "linked_parent", Attrs: waBinary.Attrs{"jid": types.ServerJID}},
+		{Tag: "appeal_update_time", Attrs: waBinary.Attrs{"value": "-1"}},
+		{Tag: "member_add_mode", Content: "invalid"},
+	} {
+		if _, err := cli.parseGroupNode(&waBinary.Node{Tag: "group", Attrs: waBinary.Attrs{"id": "111"}, Content: []waBinary.Node{bad}}); err == nil {
+			t.Errorf("accepted malformed %s", bad.Tag)
+		}
+	}
+	if _, err := parseGroupJoin(&waBinary.Node{Content: []waBinary.Node{{Tag: "membership_approval_request", Attrs: waBinary.Attrs{"error": "403"}}}}, types.NewJID("111", types.GroupServer)); err == nil {
+		t.Fatal("accepted unsuccessful approval request")
+	}
+	if _, err := parseGroupJoin(&waBinary.Node{Content: []waBinary.Node{}}, types.NewJID("111", types.GroupServer)); err != nil {
+		t.Fatal(err)
 	}
 }
