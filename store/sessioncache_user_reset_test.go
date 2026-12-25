@@ -23,6 +23,7 @@ type userResetStore struct {
 	identities     map[string][32]byte
 	failSessions   error
 	failIdentities error
+	reads          int
 }
 
 type userResetIdentities struct {
@@ -35,6 +36,11 @@ func (s *userResetStore) DeleteAllSessions(ctx context.Context, user string) err
 		return s.failSessions
 	}
 	return s.resetSessionStore.DeleteAllSessions(ctx, user)
+}
+
+func (s *userResetStore) GetSession(ctx context.Context, address string) ([]byte, error) {
+	s.reads++
+	return s.resetSessionStore.GetSession(ctx, address)
 }
 
 func (s *userResetStore) HasSession(ctx context.Context, address string) (bool, error) {
@@ -185,5 +191,82 @@ func TestMigrationSettlesPendingDeletions(t *testing.T) {
 				t.Fatalf("%d sessions under the LID, want %d; stored: %v", found, test.moved, slices.Collect(maps.Keys(backend.rows)))
 			}
 		})
+	}
+}
+
+// A session that changed is read again once, and counts as missing when it can
+// not be read.
+func TestChangedSessionIsReadAgainOnce(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1", 1)
+	for name, readable := range map[string]bool{"readable": true, "unreadable": false} {
+		t.Run(name, func(t *testing.T) {
+			device, backend := newUserResetDevice()
+			_, cached, err := device.WithCachedSessions(ctx, []string{address.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = device.StoreSession(ctx, address, cacheTestSession()); err != nil {
+				t.Fatal(err)
+			}
+			if !readable {
+				backend.rows[address.String()] = []byte{0xff}
+			}
+			for range 2 {
+				if found, err := device.ContainsSession(cached, address); err != nil || found != readable {
+					t.Fatalf("session found = %v, %v", found, err)
+				}
+				if sess, err := device.LoadSession(cached, address); err != nil || sess.IsFresh() == readable {
+					t.Fatalf("loaded %v, %v", sess, err)
+				}
+			}
+			if backend.reads != 1 {
+				t.Fatalf("%d reads, want 1", backend.reads)
+			}
+			// The copy that was read again is dropped by the next change too.
+			if err = device.StoreSession(ctx, address, overtakenTestSession(9)); err != nil {
+				t.Fatal(err)
+			}
+			if sess, err := device.LoadSession(cached, address); err != nil || sess.SessionState().PreviousCounter() != 9 {
+				t.Fatalf("cache kept an old copy: %v", err)
+			}
+		})
+	}
+}
+
+type failingBatchStore struct {
+	countingSessionStore
+	err error
+}
+
+func (s *failingBatchStore) GetManySessions(context.Context, []string) (map[string][]byte, error) {
+	return nil, s.err
+}
+
+type failingPutStore struct{ failingBatchStore }
+
+func (s *failingPutStore) GetManySessions(context.Context, []string) (map[string][]byte, error) {
+	return nil, nil
+}
+func (s *failingPutStore) PutManySessions(context.Context, map[string][]byte) error { return s.err }
+func (s *failingPutStore) DeleteSession(context.Context, string) error              { return s.err }
+
+func TestSignalStorageErrorsOfBatches(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1", 1)
+	broken := errors.New("database is closed")
+	_, _, prefetchErr := (&Device{Sessions: &failingBatchStore{err: broken}}).WithCachedSessions(ctx, []string{address.String()})
+	device := &Device{Sessions: &failingPutStore{failingBatchStore{err: broken}}}
+	_, cached, err := device.WithCachedSessions(ctx, []string{address.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = device.StoreSession(cached, address, cacheTestSession()); err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{"prefetch": prefetchErr, "save": device.PutCachedSessions(cached), "delete": device.DeleteSession(ctx, address)} {
+		if !errors.Is(err, ErrSignalStorage) || !errors.Is(err, broken) {
+			t.Errorf("%s error = %v", name, err)
+		}
 	}
 }

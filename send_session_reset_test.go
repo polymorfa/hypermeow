@@ -7,6 +7,8 @@ package whatsmeow
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +39,63 @@ var fanouts = map[string]fanoutFunc{
 		payload := &waMsgTransport.MessageTransport_Payload{ApplicationPayload: &waCommon.SubProtocol{Payload: []byte("v3")}}
 		return cli.encryptMessageForDevicesV3(ctx, devices, cli.getOwnLID(), "3EB0S1", payload, nil, nil, waBinary.Attrs{})
 	},
+}
+
+// After another use of the sessions the fanout reads them again. A PQ session
+// that can not be read does not hide the classic one then either.
+func TestFanoutReadsUnreadableSessionAgain(t *testing.T) {
+	warm, cold := lidDevice("200000000000000", 2), lidDevice("300000000000000", 3)
+	for name, classic := range map[string]bool{"with a classic session": true, "without a session": false} {
+		t.Run(name, func(t *testing.T) {
+			cli, mem, _ := newPQChatClient(t, true)
+			peer := newPQPeer(t, warm, true)
+			if classic {
+				peer.startSession(t, cli, context.Background())
+			}
+			mem.sessions[store.PQSessionAddress(warm.SignalAddress().String())] = []byte{0xff, 0xff, 0xff}
+			var requested []types.JID
+			var once sync.Once
+			installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+				requested = append(requested, requestedPreKeys(node)...)
+				once.Do(func() { cli.migrateSessionStore(context.Background(), pnDevice("15550000002", 2), warm) })
+				return answerBundles(t, node, peer)
+			})
+			nodes, err := fanouts["v2"](withPQFanout(context.Background()), cli, warm, cold)
+			if err != nil {
+				t.Fatal(err)
+			}
+			enc := encFor(t, nodes, warm)
+			if got, err := decryptAs(peer.device, cli.getOwnLID(), enc); err != nil || got != "sent" {
+				t.Fatalf("peer read %q, %v", got, err)
+			}
+			if isPQ := enc.Attrs["session_type"] == "pq"; isPQ == classic || slices.Contains(requested, warm) == classic {
+				t.Fatalf("enc attrs = %v after requests for %v", enc.Attrs, requested)
+			}
+		})
+	}
+}
+
+// The same for the only session of a device: it is replaced.
+func TestFanoutReplacesSessionThatBecameUnreadable(t *testing.T) {
+	for name, fanout := range fanouts {
+		t.Run(name, func(t *testing.T) {
+			warm, cold := lidDevice("200000000000000", 2), lidDevice("300000000000000", 3)
+			cli, mem, _ := newPQChatClient(t, false)
+			newPQPeer(t, warm, true).startSession(t, cli, context.Background())
+			peer := newPQPeer(t, warm, true)
+			runDuring(t, cli, false, cold, func() {
+				mem.sessions[warm.SignalAddress().String()] = []byte{0xff, 0xff, 0xff}
+				cli.migrateSessionStore(context.Background(), pnDevice("15550000002", 2), warm)
+			}, peer)
+			nodes, err := fanout(context.Background(), cli, warm, cold)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = decryptAs(peer.device, cli.getOwnLID(), encFor(t, nodes, warm)); err != nil {
+				t.Fatalf("peer could not read the message: %v", err)
+			}
+		})
+	}
 }
 
 type failingDeletionStore struct {

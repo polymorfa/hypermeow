@@ -204,25 +204,45 @@ func getSessionCache(ctx context.Context, device *Device) *sessionCache {
 	return nil
 }
 
-func getCachedSession(ctx context.Context, device *Device, addr string) *record.Session {
-	cache := getSessionCache(ctx, device)
-	if cache == nil {
-		return nil
+// newCacheEntry returns the entry for a stored session, or for none if raw is
+// nil. One that can not be read counts as missing, and a new session replaces it.
+func newCacheEntry(ctx context.Context, addr string, raw []byte, generation uint64) sessionCacheEntry {
+	if raw != nil {
+		sess, err := record.NewSessionFromBytes(raw, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
+		if err == nil {
+			return sessionCacheEntry{Generation: generation, Found: true, Record: sess}
+		}
+		zerolog.Ctx(ctx).Err(err).
+			Str("address", addr).
+			Msg("Failed to deserialize session")
 	}
-	sess, ok := cache.Get(addr)
-	if !ok {
-		return nil
+	return sessionCacheEntry{
+		Generation: generation,
+		Record:     record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State),
 	}
-	return sess.Record
 }
 
-func hasCachedSession(ctx context.Context, device *Device, addr string) (found, cached bool) {
-	cache := getSessionCache(ctx, device)
-	if cache == nil {
-		return false, false
+// cachedSession returns the entry of cache at addr. It reads the session from
+// the store if the cache does not have it, or not anymore after another use.
+func (device *Device) cachedSession(ctx context.Context, cache *sessionCache, addr string) (sessionCacheEntry, error) {
+	previous, ok := cache.Get(addr)
+	if previous.Record != nil {
+		return previous, nil
+	} else if !ok {
+		previous.Generation = cache.epoch
 	}
-	sess, _ := cache.Get(addr)
-	return sess.Found, sess.Record != nil
+	item := newCacheEntry(ctx, addr, nil, previous.Generation)
+	err := device.readSession(ctx, addr, func(raw []byte) error {
+		item = newCacheEntry(ctx, addr, raw, previous.Generation)
+		return nil
+	})
+	if err != nil {
+		return sessionCacheEntry{}, err
+	}
+	item.Overtaken = previous.Overtaken
+	device.openSessionCache(cache)
+	cache.Set(addr, item)
+	return item, nil
 }
 
 func putCachedSession(ctx context.Context, device *Device, addr string, record *record.Session) bool {
@@ -301,29 +321,22 @@ func (device *Device) withCachedSessions(ctx context.Context, addresses []string
 	wrapped := make(map[string]sessionCacheEntry, len(addresses))
 	existingSessions := make(map[string]bool, len(addresses))
 	for _, addr := range addresses {
-		wrapped[addr] = sessionCacheEntry{Generation: device.sessionResetEpoch, Record: record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State)}
+		wrapped[addr] = newCacheEntry(ctx, addr, nil, device.sessionResetEpoch)
 		existingSessions[addr] = false
 	}
 	loadSession := func(addr string, rawSess []byte) error {
-		sessionRecord, err := record.NewSessionFromBytes(rawSess, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).
-				Str("address", addr).
-				Msg("Failed to deserialize session")
-			return nil // a new session replaces it
-		}
-		existingSessions[addr] = true
-		wrapped[addr] = sessionCacheEntry{Generation: device.sessionResetEpoch, Record: sessionRecord, Found: true}
+		item := newCacheEntry(ctx, addr, rawSess, device.sessionResetEpoch)
+		wrapped[addr], existingSessions[addr] = item, item.Found
 		return nil
 	}
 	if iterator, ok := device.Sessions.(sessionIterator); ok {
 		if err := iterator.IterateSessions(ctx, addresses, loadSession); err != nil {
-			return nil, ctx, fmt.Errorf("failed to prefetch sessions: %w", err)
+			return nil, ctx, fmt.Errorf("%w: failed to prefetch sessions: %w", ErrSignalStorage, err)
 		}
 	} else {
 		sessions, err := device.Sessions.GetManySessions(ctx, addresses)
 		if err != nil {
-			return nil, ctx, fmt.Errorf("failed to prefetch sessions: %w", err)
+			return nil, ctx, fmt.Errorf("%w: failed to prefetch sessions: %w", ErrSignalStorage, err)
 		}
 		for addr, rawSess := range sessions {
 			if rawSess != nil {
@@ -390,7 +403,7 @@ func (device *Device) putCachedSessions(ctx context.Context, partial bool) (over
 		}
 		err = device.Sessions.PutManySessions(ctx, dirtySessions)
 		if err != nil {
-			return nil, fmt.Errorf("failed to store cached sessions: %w", err)
+			return nil, fmt.Errorf("%w: failed to store cached sessions: %w", ErrSignalStorage, err)
 		}
 	}
 	cache.Clear()

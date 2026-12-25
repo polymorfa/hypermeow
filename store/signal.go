@@ -118,39 +118,41 @@ func (device *Device) loadSession(ctx context.Context, address *protocol.SignalA
 	if err := device.checkCachedSession(ctx, addrString); err != nil {
 		return nil, err
 	}
-	if sess := getCachedSession(ctx, device, addrString); sess != nil {
-		return sess, nil
+	if cache := getSessionCache(ctx, device); cache != nil {
+		item, err := device.cachedSession(ctx, cache, addrString)
+		return item.Record, err
 	}
 
 	var sess *record.Session
 	var invalid error
-	load := func(rawSess []byte) error {
+	err := device.readSession(ctx, addrString, func(rawSess []byte) error {
 		sess, invalid = record.NewSessionFromBytes(rawSess, SignalProtobufSerializer.Session, SignalProtobufSerializer.State)
-		return invalid
-	}
-	if loader, ok := device.Sessions.(sessionLoader); ok {
-		found, err := loader.IterateSession(ctx, addrString, load)
-		if invalid != nil {
-			return nil, fmt.Errorf("failed to deserialize session with %s: %w", addrString, invalid)
-		} else if err != nil {
-			return nil, fmt.Errorf("%w: failed to load session with %s: %w", ErrSignalStorage, addrString, err)
-		}
-		if !found {
-			return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
-		}
-	} else {
-		rawSess, err := device.Sessions.GetSession(ctx, addrString)
-		if err != nil {
-			return nil, fmt.Errorf("%w: failed to load session with %s: %w", ErrSignalStorage, addrString, err)
-		}
-		if rawSess == nil {
-			return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
-		}
-		if err = load(rawSess); err != nil {
-			return nil, fmt.Errorf("failed to deserialize session with %s: %w", addrString, err)
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	} else if invalid != nil {
+		return nil, fmt.Errorf("failed to deserialize session with %s: %w", addrString, invalid)
+	} else if sess == nil {
+		return record.NewSession(SignalProtobufSerializer.Session, SignalProtobufSerializer.State), nil
 	}
 	return sess, nil
+}
+
+// readSession calls load with the session stored at address, if there is one.
+func (device *Device) readSession(ctx context.Context, address string, load func([]byte) error) (err error) {
+	if loader, ok := device.Sessions.(sessionLoader); ok {
+		_, err = loader.IterateSession(ctx, address, load)
+	} else {
+		var rawSess []byte
+		if rawSess, err = device.Sessions.GetSession(ctx, address); err == nil && rawSess != nil {
+			err = load(rawSess)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: failed to load session with %s: %w", ErrSignalStorage, address, err)
+	}
+	return nil
 }
 
 func (device *Device) GetSubDeviceSessions(ctx context.Context, name string) ([]uint32, error) {
@@ -194,8 +196,9 @@ func (device *Device) containsSession(ctx context.Context, remoteAddress *protoc
 	if err := device.checkCachedSession(ctx, addrString); err != nil {
 		return false, err
 	}
-	if found, cached := hasCachedSession(ctx, device, addrString); cached {
-		return found, nil
+	if cache := getSessionCache(ctx, device); cache != nil {
+		item, err := device.cachedSession(ctx, cache, addrString)
+		return item.Found, err
 	}
 	hasSession, err := device.Sessions.HasSession(ctx, addrString)
 	if err != nil {
@@ -215,7 +218,7 @@ func (device *Device) DeleteSession(ctx context.Context, remoteAddress *protocol
 		}
 		device.sessionChanging(ctx, addrString)
 		if err := device.Sessions.DeleteSession(ctx, addrString); err != nil {
-			return fmt.Errorf("failed to delete session with %s: %w", addrString, err)
+			return fmt.Errorf("%w: failed to delete session with %s: %w", ErrSignalStorage, addrString, err)
 		}
 		if cache := getSessionCache(ctx, device); cache != nil {
 			if item, ok := cache.Get(addrString); ok {
