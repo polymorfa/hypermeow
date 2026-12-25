@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/store"
@@ -68,11 +69,44 @@ func (cli *Client) getStatusBroadcastRecipients(ctx context.Context) ([]types.JI
 	return resolveStatusAudience(cli, ctx, contactsArray, excluded)
 }
 
+// statusUser returns the account behind any form of a user JID as a phone
+// number or LID without device, and whether jid is such a form.
+func statusUser(jid types.JID) (types.JID, bool) {
+	jid, err := types.ParseJID(jid.String()) // the user part may contain a device
+	if err != nil || jid.User == "" || strings.Trim(jid.User, "0123456789") != "" {
+		return jid, false
+	}
+	switch jid.Server {
+	case types.DefaultUserServer, types.LegacyUserServer, types.HostedServer:
+		return types.NewJID(jid.User, types.DefaultUserServer), true
+	case types.HiddenUserServer, types.HostedLIDServer:
+		return types.NewJID(jid.User, types.HiddenUserServer), true
+	default:
+		return jid, false
+	}
+}
+
 // resolveStatusAudience returns the LIDs of audience without the own account
 // and the excluded people. An exclusion matches both the LID and the phone
 // number (WAWebUserPrefsStatus.getStatusList). Contacts without a LID are left
 // out (WAWebEncryptAndSendStatusMsg).
-func resolveStatusAudience(cli *Client, ctx context.Context, audience, excluded []types.JID) ([]types.JID, error) {
+func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, excludedList []types.JID) ([]types.JID, error) {
+	excluded := make([]types.JID, len(excludedList))
+	for i, jid := range excludedList {
+		var ok bool
+		if excluded[i], ok = statusUser(jid); !ok {
+			return nil, fmt.Errorf("unsupported JID %q in the list of people excluded from the status", jid)
+		}
+	}
+	audience := make([]types.JID, 0, len(audienceList))
+	for _, jid := range audienceList {
+		if user, ok := statusUser(jid); ok {
+			audience = append(audience, user)
+		}
+	}
+	if unsupported := len(audienceList) - len(audience); unsupported > 0 {
+		cli.Log.Warnf("Leaving %d contacts out of the status audience: unsupported JID", unsupported)
+	}
 	skip := map[types.JID]struct{}{
 		cli.getOwnID().ToNonAD():  {},
 		cli.getOwnLID().ToNonAD(): {},
@@ -83,7 +117,6 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audience, excluded 
 	}
 	excludedWithoutLID := false
 	for _, jid := range excluded {
-		jid = jid.ToNonAD()
 		if jid.Server == types.DefaultUserServer {
 			if lid := lids[jid]; !lid.IsEmpty() {
 				skip[lid] = struct{}{}
@@ -103,14 +136,13 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audience, excluded 
 	recipients := make([]types.JID, 0, len(audience)+1)
 	withoutLID, maybeExcluded := 0, 0
 	for _, jid := range audience {
-		jid = jid.ToNonAD()
 		if _, ok := skip[jid]; ok {
 			continue
 		}
 		lid := jid
 		if jid.Server == types.DefaultUserServer {
 			lid = lids[jid]
-		} else if jid.Server == types.HiddenUserServer && excludedWithoutLID {
+		} else if excludedWithoutLID {
 			if pn := pns[jid]; pn.IsEmpty() {
 				// This may be the person behind an excluded phone number.
 				maybeExcluded++
@@ -119,7 +151,7 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audience, excluded 
 				continue
 			}
 		}
-		if lid.Server != types.HiddenUserServer {
+		if lid.IsEmpty() {
 			withoutLID++
 		} else if _, ok := skip[lid]; !ok {
 			skip[lid] = struct{}{}
@@ -140,7 +172,6 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audience, excluded 
 func findStatusLIDs(cli *Client, ctx context.Context, jids []types.JID, skip map[types.JID]struct{}) (map[types.JID]types.JID, error) {
 	var pns []types.JID
 	for _, jid := range jids {
-		jid = jid.ToNonAD()
 		if _, ok := skip[jid]; !ok && jid.Server == types.DefaultUserServer {
 			pns = append(pns, jid)
 		}
@@ -169,7 +200,7 @@ func findStatusPhoneNumbers(cli *Client, ctx context.Context, jids []types.JID) 
 	var lids []types.JID
 	for _, jid := range jids {
 		if jid.Server == types.HiddenUserServer {
-			lids = append(lids, jid.ToNonAD())
+			lids = append(lids, jid)
 		}
 	}
 	if batch, ok := cli.Store.LIDs.(store.LIDBatchReverseStore); ok {
@@ -225,9 +256,13 @@ func (cli *Client) GetStatusPrivacy(ctx context.Context) ([]types.StatusPrivacy,
 		if len(children) > 0 {
 			out.List = make([]types.JID, 0, len(children))
 			for _, child := range children {
-				jid, ok := child.Attrs["jid"].(types.JID)
-				if child.Tag == "user" && ok {
-					out.List = append(out.List, jid)
+				if child.Tag != "user" {
+					continue
+				}
+				userAttrs := child.AttrGetter()
+				out.List = append(out.List, userAttrs.JID("jid"))
+				if !userAttrs.OK() {
+					return nil, fmt.Errorf("unexpected user in %s status privacy list: %w", out.Type, userAttrs.Error())
 				}
 			}
 		}

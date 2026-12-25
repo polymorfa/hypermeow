@@ -1508,9 +1508,11 @@ func encryptMessageForFanout(
 	}
 	if len(withoutLID) > 0 {
 		if lookUpLIDs {
-			if found, err := lookUpMissingLIDs(cli, ctx, withoutLID); err != nil {
+			found, err := lookUpMissingLIDs(cli, ctx, withoutLID)
+			if err != nil {
 				cli.Log.Warnf("Failed to look up LIDs to send %s: %v", id, err)
-			} else if found {
+			}
+			if found {
 				return encryptMessageForFanout(cli, ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, false)
 			}
 		}
@@ -1582,7 +1584,8 @@ func needsLID(jid types.JID) bool {
 }
 
 // lookUpMissingLIDs asks the server for the LIDs of devices known by phone
-// number, like WAWebManagePhoneNumberMappingJob, and returns whether it stored any.
+// number, like WAWebManagePhoneNumberMappingJob, and returns whether it stored
+// any. It also returns an error if the server failed to look up some of them.
 func lookUpMissingLIDs(cli *Client, ctx context.Context, devices []types.JID) (bool, error) {
 	users := make([]types.JID, 0, len(devices))
 	seen := make(map[string]struct{}, len(devices))
@@ -1592,15 +1595,31 @@ func lookUpMissingLIDs(cli *Client, ctx context.Context, devices []types.JID) (b
 			users = append(users, types.NewJID(device.User, types.DefaultUserServer))
 		}
 	}
-	list, err := cli.usync(ctx, users, "query", "background", []waBinary.Node{{Tag: "lid"}})
+	usync, err := cli.usyncResponse(ctx, users, "query", "background", []waBinary.Node{{Tag: "lid"}})
 	if err != nil {
 		return false, err
+	}
+	// The error is for the whole query (WAWebUSync) or for one user (WAWebUsyncLid).
+	var lookupErr error
+	failed := func(lidNode *waBinary.Node) bool {
+		_, hasError := lidNode.GetOptionalChildByTag("error")
+		if hasError && lookupErr == nil {
+			lookupErr = fmt.Errorf("server failed to look up LIDs: %w", parseIQError(lidNode))
+		}
+		return hasError
+	}
+	if result, ok := usync.GetOptionalChildByTag("result", "lid"); ok {
+		failed(&result)
+	}
+	list, ok := usync.GetOptionalChildByTag("list")
+	if !ok && lookupErr == nil {
+		return false, &ElementMissingError{Tag: "list", In: "response to usync query"}
 	}
 	var mappings []store.LIDMapping
 	for _, user := range list.GetChildren() {
 		pn := user.AttrGetter().OptionalJIDOrEmpty("jid").ToNonAD()
 		lidNode, ok := user.GetOptionalChildByTag("lid")
-		if _, requested := seen[pn.User]; !ok || !requested || pn.Server != types.DefaultUserServer {
+		if _, requested := seen[pn.User]; !ok || !requested || pn.Server != types.DefaultUserServer || failed(&lidNode) {
 			continue
 		}
 		if lid := lidNode.AttrGetter().OptionalJIDOrEmpty("val").ToNonAD(); lid.Server == types.HiddenUserServer {
@@ -1608,9 +1627,11 @@ func lookUpMissingLIDs(cli *Client, ctx context.Context, devices []types.JID) (b
 		}
 	}
 	if len(mappings) == 0 {
-		return false, nil
+		return false, lookupErr
+	} else if err = cli.Store.LIDs.PutManyLIDMappings(ctx, mappings); err != nil {
+		return false, err
 	}
-	return true, cli.Store.LIDs.PutManyLIDMappings(ctx, mappings)
+	return true, lookupErr
 }
 
 // dropOvertakenNodes removes the <to> nodes encrypted with an overtaken session

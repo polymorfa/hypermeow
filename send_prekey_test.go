@@ -7,6 +7,7 @@ package whatsmeow
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -121,6 +122,17 @@ func usyncResult(node *waBinary.Node, users ...waBinary.Node) *waBinary.Node {
 	return iqResult(node, waBinary.Node{Tag: "usync", Content: []waBinary.Node{{Tag: "list", Content: users}}})
 }
 
+func lidErrorNode() waBinary.Node {
+	return waBinary.Node{Tag: "lid", Content: []waBinary.Node{{Tag: "error", Attrs: waBinary.Attrs{"code": "500", "text": "internal-server-error"}}}}
+}
+
+// usyncLIDError answers a usync query with an error for the lid protocol.
+func usyncLIDError(node *waBinary.Node) *waBinary.Node {
+	return iqResult(node, waBinary.Node{Tag: "usync", Content: []waBinary.Node{
+		{Tag: "result", Content: []waBinary.Node{lidErrorNode()}}, {Tag: "list"},
+	}})
+}
+
 func recipientJIDs(nodes []waBinary.Node) (jids []types.JID) {
 	for _, node := range nodes {
 		jids = append(jids, node.Attrs["jid"].(types.JID))
@@ -204,6 +216,8 @@ func TestFanoutLeavesOutPhoneNumberWithoutLID(t *testing.T) {
 		"no user":      func(node *waBinary.Node) *waBinary.Node { return usyncResult(node) },
 		"no list":      func(node *waBinary.Node) *waBinary.Node { return iqResult(node) },
 		"server error": iqError,
+		"lid error":    func(node *waBinary.Node) *waBinary.Node { return usyncResult(node, user(lidErrorNode())) },
+		"query error":  usyncLIDError,
 		"text lid": func(node *waBinary.Node) *waBinary.Node {
 			return usyncResult(node, user(waBinary.Node{Tag: "lid", Attrs: waBinary.Attrs{"val": "200000000000009"}}))
 		},
@@ -246,6 +260,32 @@ func TestFanoutLeavesOutPhoneNumberWithoutLID(t *testing.T) {
 				t.Fatalf("requested prekeys of %v", got)
 			}
 		})
+	}
+}
+
+// An error for one phone number is logged, and the LIDs of the others are used.
+func TestFanoutUsesLIDsOfPartialAnswer(t *testing.T) {
+	known, failed := pnDevice("15550000003", 0), pnDevice("15550000009", 0)
+	cli, _ := newPreKeyFetchClient(t, map[string]string{})
+	log := &warnRecorder{Logger: waLog.Noop}
+	cli.Log = log
+	installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+		if node.AttrGetter().String("xmlns") != "usync" {
+			return answerPreKeys(t, node)
+		}
+		return usyncResult(node,
+			waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": failed}, Content: []waBinary.Node{lidErrorNode()}},
+			waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": known}, Content: []waBinary.Node{
+				{Tag: "lid", Attrs: waBinary.Attrs{"val": lidDevice("200000000000003", 0)}},
+			}},
+		)
+	})
+	nodes, _, err := cli.encryptMessageForDevices(context.Background(), []types.JID{failed, known}, "PK4", marshalText(t, "hi"), nil, waBinary.Attrs{})
+	if err != nil || !slices.Equal(recipientJIDs(nodes), []types.JID{known}) {
+		t.Fatalf("recipients = %v, %v", recipientJIDs(nodes), err)
+	}
+	if len(log.lines) == 0 || !strings.Contains(log.lines[0], "500") {
+		t.Fatalf("warnings = %q, want the error of the server first", log.lines)
 	}
 }
 
