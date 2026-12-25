@@ -643,9 +643,6 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 	var sessionsUpdated, identityKeysUpdated, senderKeysUpdated int64
 	lidSignal := lid.SignalAddressUser()
 	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
-		if err := s.keepReplacedStates(ctx, pnSignal, lidSignal, lower, upper); err != nil {
-			return err
-		}
 		res, err := s.db.Exec(ctx, migratePNToLIDSessionsQuery, s.JID, pnSignal, lidSignal, lower, upper)
 		if err != nil {
 			return fmt.Errorf("failed to migrate sessions: %w", err)
