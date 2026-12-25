@@ -648,6 +648,35 @@ type PrivacySettings struct {
 	StickersChanged     bool
 }
 
+// DefaultDisappearingTimer is emitted when the user changes the disappearing message timer for new chats on another device.
+//
+// Notifications can arrive out of order: ignore an event with a SetAt before the one that's already known.
+type DefaultDisappearingTimer struct {
+	types.DefaultDisappearingTimer
+}
+
+// ContactNumberChange is emitted when a contact changes their phone number.
+//
+// The library doesn't move anything from the old number to the new one.
+type ContactNumberChange struct {
+	Timestamp time.Time
+
+	OldJID types.JID // The previous phone number.
+	NewJID types.JID // The new phone number.
+	OldLID types.JID // The LID the user had with the old phone number. May be empty.
+	NewLID types.JID // The LID the user has with the new phone number. May be empty.
+}
+
+// LIDChange is emitted when the server says that the LID of a user has changed.
+//
+// It doesn't say anything about the phone number. The library doesn't move anything from the old LID to the new one.
+type LIDChange struct {
+	Mex MexNotificationData `json:"-"`
+
+	Old types.JID `json:"old"`
+	New types.JID `json:"new"`
+}
+
 // OfflineSyncPreview is emitted right after connecting if the server is going to send events that the client missed during downtime.
 type OfflineSyncPreview struct {
 	Total int
@@ -754,4 +783,34 @@ type NotifyAccountReachoutTimelock struct {
 	EnforcementType     string              `json:"enforcement_type,omitempty"`
 	IsActive            bool                `json:"is_active,omitzero"`
 	TimeEnforcementEnds jsontime.UnixString `json:"time_enforcement_ends,omitzero"`
+}
+
+// NewChatQuotaUpdate is emitted when the server changes the account's limit of new individual chats.
+//
+// It's only informational. Compare ServerSentAt to ignore updates that arrive late.
+type NewChatQuotaUpdate struct {
+	Mex MexNotificationData
+	types.NewChatQuota
+}
+
+// AccountNotice is emitted when the state of a policy notice changes on another device.
+//
+// Use Client.GetAccountDisclosures to get all notices.
+type AccountNotice struct {
+	ID        string
+	Stage     string // "5" means accepted. Empty if the server didn't send it.
+	Version   string // Empty if the server didn't send it.
+	Timestamp time.Time
+}
+
+// AccountTOS is emitted when the user accepts or declines terms of service on another device.
+type AccountTOS struct {
+	Timestamp time.Time
+	Notices   []AccountTOSNotice
+}
+
+// AccountTOSNotice is the state of one notice in AccountTOS.
+type AccountTOSNotice struct {
+	ID    string
+	State string // "false" means not accepted. WhatsApp Web treats everything else, including no state, as accepted.
 }
