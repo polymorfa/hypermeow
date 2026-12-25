@@ -822,11 +822,11 @@ func TestPQChatFanoutKeepsPNDevicesClassic(t *testing.T) {
 	ctx := context.Background()
 	cli, mem, _ := newPQChatClient(t, true)
 	peer := newPQPeer(t, types.JID{User: "15551234567", Device: 2, Server: types.DefaultUserServer}, false)
-	installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
-		return iqResult(node, waBinary.Node{Tag: "list", Content: []waBinary.Node{
-			peerBundleNode(peer.jid, peer.device, peer.preKey, mustKyberNode(t, "pqkey", peer.key)),
-		}})
-	})
+	installIQResponder(t, cli, nil)
+	builder := session.NewBuilderFromSignal(cli.Store, peer.jid.SignalAddress(), pbSerializer)
+	if err := builder.ProcessBundle(ctx, signalTestBundle(t, peer.device, uint32(peer.jid.Device))); err != nil {
+		t.Fatal(err)
+	}
 	participants, _, err := cli.encryptMessageForDevices(withPQFanout(ctx), []types.JID{peer.jid}, "PN1", marshalText(t, "pn"), nil, waBinary.Attrs{})
 	if err != nil {
 		t.Fatal(err)

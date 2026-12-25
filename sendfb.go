@@ -550,7 +550,7 @@ func (cli *Client) encryptMessageForDevicesV3(
 		sessionAddresses = append(sessionAddresses, addr)
 		sessionAddressToJID[addr] = jid
 	}
-	existingSessions, ctx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
+	existingSessions, cachedCtx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prefetch sessions: %w", err)
 	}
@@ -561,6 +561,7 @@ func (cli *Client) encryptMessageForDevicesV3(
 		}
 	}
 	bundles := cli.fetchPreKeysNoError(ctx, retryDevices)
+	nodeSessions := sessionAddresses[:0] // no longer needed for the prefetch
 
 	for _, jid := range allDevices {
 		if jid == ownID {
@@ -570,7 +571,7 @@ func (cli *Client) encryptMessageForDevicesV3(
 		if jid.User == ownID.User {
 			dsmForDevice = dsm
 		}
-		encrypted, err := cli.encryptMessageForDeviceAndWrapV3(ctx, payload, skdm, dsmForDevice, jid, bundles[jid], encAttrs)
+		encrypted, err := cli.encryptMessageForDeviceAndWrapV3(cachedCtx, payload, skdm, dsmForDevice, jid, bundles[jid], encAttrs)
 		if err != nil {
 			// TODO return these errors if it's a fatal one (like context cancellation or database)
 			cli.Log.Warnf("Failed to encrypt %s for %s: %v", id, jid, err)
@@ -580,12 +581,25 @@ func (cli *Client) encryptMessageForDevicesV3(
 			continue
 		}
 		participantNodes = append(participantNodes, *encrypted)
+		nodeSessions = append(nodeSessions, jid.SignalAddress().String())
 	}
-	err = cli.Store.PutCachedSessions(ctx)
+	overtaken, err := cli.Store.SaveCachedSessions(cachedCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save cached sessions: %w", err)
 	}
-	return participantNodes, nil
+	if len(overtaken) == 0 {
+		return participantNodes, nil
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	participantNodes, again := dropOvertakenNodes(participantNodes, nodeSessions, overtaken)
+	cli.Log.Debugf("Encrypting %s again for %d devices whose session changed", id, len(again))
+	more, err := cli.encryptMessageForDevicesV3(ctx, again, ownID, id, payload, skdm, dsm, encAttrs)
+	if err != nil {
+		return nil, err
+	}
+	return append(participantNodes, more...), nil
 }
 
 func (cli *Client) encryptMessageForDeviceAndWrapV3(
@@ -620,6 +634,24 @@ func (cli *Client) encryptMessageForDeviceV3(
 	if cli.isShadow() {
 		return nil, ErrShadowV3Unsupported
 	}
+	var node *waBinary.Node
+	err := cli.Store.WithSessionStateLock(ctx, func(ctx context.Context) (err error) {
+		node, err = encryptMessageForDeviceV3Locked(cli, ctx, payload, skdm, dsm, to, bundle, extraAttrs)
+		return
+	})
+	return node, err
+}
+
+func encryptMessageForDeviceV3Locked(
+	cli *Client,
+	ctx context.Context,
+	payload *waMsgTransport.MessageTransport_Payload,
+	skdm *waMsgTransport.MessageTransport_Protocol_Ancillary_SenderKeyDistributionMessage,
+	dsm *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage,
+	to types.JID,
+	bundle *prekey.Bundle,
+	extraAttrs waBinary.Attrs,
+) (*waBinary.Node, error) {
 	builder := session.NewBuilderFromSignal(cli.Store, to.SignalAddress(), pbSerializer)
 	if bundle != nil {
 		cli.Log.Debugf("Processing prekey bundle for %s", to)

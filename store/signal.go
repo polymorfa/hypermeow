@@ -163,6 +163,7 @@ func (device *Device) storeSession(ctx context.Context, address *protocol.Signal
 		return nil
 	}
 
+	device.sessionChanging(ctx, addrString)
 	err := device.Sessions.PutSession(ctx, addrString, record.Serialize())
 	if err != nil {
 		return fmt.Errorf("failed to store session with %s: %w", addrString, err)
@@ -203,6 +204,7 @@ func (device *Device) DeleteSession(ctx context.Context, remoteAddress *protocol
 			}
 			return nil
 		}
+		device.sessionChanging(ctx, addrString)
 		if err := device.Sessions.DeleteSession(ctx, addrString); err != nil {
 			return fmt.Errorf("failed to delete session with %s: %w", addrString, err)
 		}
