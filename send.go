@@ -995,7 +995,7 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return "reaction"
 	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil:
 		return "poll"
-	case getMediaTypeFromMessage(msg) != "":
+	case msg.LiveLocationMessage != nil, getMediaTypeFromMessage(msg) != "":
 		return "media"
 	case msg.Conversation != nil, msg.ExtendedTextMessage != nil, msg.ProtocolMessage != nil:
 		return "text"
@@ -1044,6 +1044,15 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		} else {
 			return "video"
 		}
+	case msg.PtvMessage != nil:
+		return "ptv"
+	case msg.LocationMessage != nil:
+		if msg.LocationMessage.GetIsLive() {
+			return "livelocation"
+		}
+		return "location"
+	case msg.GroupInviteMessage != nil:
+		return "url"
 	case msg.ContactMessage != nil:
 		return "vcard"
 	case msg.ContactsArrayMessage != nil:
