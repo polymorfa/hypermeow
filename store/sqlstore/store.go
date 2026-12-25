@@ -364,13 +364,12 @@ const (
 	deleteAllSessionsQuery = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
 	deleteSessionQuery     = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
 
-	// Rows that exist under the LID too were merged before, see pn_migration.go.
 	migratePNToLIDSessionsQuery = `
 		INSERT INTO whatsmeow_sessions (our_jid, their_id, session)
 		SELECT our_jid, replace(their_id, $2, $3), session
 		FROM whatsmeow_sessions
 		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5
-		ON CONFLICT (our_jid, their_id) DO NOTHING
+		ON CONFLICT (our_jid, their_id) DO UPDATE SET session=excluded.session
 	`
 	deleteAllIdentityKeysQuery      = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
 	migratePNToLIDIdentityKeysQuery = `
@@ -378,7 +377,7 @@ const (
 		SELECT our_jid, replace(their_id, $2, $3), identity
 		FROM whatsmeow_identity_keys
 		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5
-		ON CONFLICT (our_jid, their_id) DO NOTHING
+		ON CONFLICT (our_jid, their_id) DO UPDATE SET identity=excluded.identity
 	`
 	deleteAllSenderKeysQuery      = `DELETE FROM whatsmeow_sender_keys WHERE our_jid=$1 AND sender_id >= $2 AND sender_id < $3`
 	migratePNToLIDSenderKeysQuery = `
@@ -386,7 +385,7 @@ const (
 		SELECT our_jid, chat_id, replace(sender_id, $2, $3), sender_key
 		FROM whatsmeow_sender_keys
 		WHERE our_jid=$1 AND sender_id >= $4 AND sender_id < $5
-		ON CONFLICT (our_jid, chat_id, sender_id) DO NOTHING
+		ON CONFLICT (our_jid, chat_id, sender_id) DO UPDATE SET sender_key=excluded.sender_key
 	`
 	hasPNRowsToMigrateQuery = `
 		SELECT EXISTS(SELECT 1 FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3)
@@ -644,7 +643,7 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 	var sessionsUpdated, identityKeysUpdated, senderKeysUpdated int64
 	lidSignal := lid.SignalAddressUser()
 	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
-		if err := s.mergeMigrationConflicts(ctx, pnSignal, lidSignal, lower, upper); err != nil {
+		if err := s.keepReplacedStates(ctx, pnSignal, lidSignal, lower, upper); err != nil {
 			return err
 		}
 		res, err := s.db.Exec(ctx, migratePNToLIDSessionsQuery, s.JID, pnSignal, lidSignal, lower, upper)

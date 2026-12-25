@@ -148,6 +148,7 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, exclu
 	}
 
 	recipients := make([]types.JID, 0, len(audience)+1)
+	added := make(map[types.JID]struct{}, len(audience))
 	withoutLID, maybeExcluded := 0, 0
 	for _, jid := range audience {
 		if _, ok := skip[jid]; ok {
@@ -168,6 +169,8 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, exclu
 		if lid.IsEmpty() {
 			withoutLID++
 			continue
+		} else if _, ok := skip[lid]; ok {
+			continue
 		} else if jid != lid {
 			// The fanout only sees the LID, so it can not find these sessions. They
 			// may exist also if the contact is saved by LID too.
@@ -175,8 +178,8 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, exclu
 				return nil, fmt.Errorf("failed to prepare sessions of %s: %w", jid, err)
 			}
 		}
-		if _, ok := skip[lid]; !ok {
-			skip[lid] = struct{}{}
+		if _, ok := added[lid]; !ok {
+			added[lid] = struct{}{}
 			recipients = append(recipients, lid)
 		}
 	}
