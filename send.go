@@ -365,6 +365,9 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 				err = fmt.Errorf("failed to get broadcast list members: %w", err)
 				return
 			}
+			if ownLID := cli.getOwnLID(); !ownLID.IsEmpty() {
+				ownID = ownLID
+			}
 		}
 		resp.DebugTimings.GetParticipants = time.Since(start)
 	} else if to.Server == types.HiddenUserServer {

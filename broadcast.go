@@ -10,49 +10,47 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 )
 
 func (cli *Client) getBroadcastListParticipants(ctx context.Context, jid types.JID) ([]types.JID, error) {
-	var list []types.JID
-	var err error
-	if jid == types.StatusBroadcastJID {
-		list, err = cli.getStatusBroadcastRecipients(ctx)
-	} else {
+	if jid != types.StatusBroadcastJID {
 		return nil, ErrBroadcastListUnsupported
 	}
+	list, err := cli.getStatusBroadcastRecipients(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ownID := cli.getOwnID().ToNonAD()
+	ownID := cli.getOwnLID().ToNonAD()
+	if ownID.IsEmpty() {
+		ownID = cli.getOwnID().ToNonAD()
+	}
 	if ownID.IsEmpty() {
 		return nil, ErrNotLoggedIn
 	}
-
-	selfIndex := -1
-	for i, participant := range list {
-		if participant.User == ownID.User {
-			selfIndex = i
-			break
-		}
-	}
-	if selfIndex < 0 {
-		list = append(list, ownID)
-	}
-	return list, nil
+	return append(list, ownID), nil
 }
 
+// getStatusBroadcastRecipients returns the LIDs of the status audience without the own account.
 func (cli *Client) getStatusBroadcastRecipients(ctx context.Context) ([]types.JID, error) {
 	statusPrivacyOptions, err := cli.GetStatusPrivacy(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get status privacy: %w", err)
 	}
 	statusPrivacy := statusPrivacyOptions[0]
-	if statusPrivacy.Type == types.StatusPrivacyTypeWhitelist {
-		// Whitelist mode, just return the list
-		return statusPrivacy.List, nil
+	var excluded []types.JID
+	switch statusPrivacy.Type {
+	case types.StatusPrivacyTypeWhitelist:
+		return resolveStatusAudience(cli, ctx, statusPrivacy.List, nil)
+	case types.StatusPrivacyTypeBlacklist:
+		excluded = statusPrivacy.List
+	case types.StatusPrivacyTypeContacts:
+	default:
+		return nil, fmt.Errorf("unsupported status privacy type %q", statusPrivacy.Type)
 	}
 
 	// Blacklist or all contacts mode. Find all contacts from database, then filter them appropriately.
@@ -60,26 +58,133 @@ func (cli *Client) getStatusBroadcastRecipients(ctx context.Context) ([]types.JI
 	if err != nil {
 		return nil, fmt.Errorf("failed to get contact list from db: %w", err)
 	}
-
-	blacklist := make(map[types.JID]struct{})
-	if statusPrivacy.Type == types.StatusPrivacyTypeBlacklist {
-		for _, jid := range statusPrivacy.List {
-			blacklist[jid] = struct{}{}
-		}
-	}
-
-	var contactsArray []types.JID
+	contactsArray := make([]types.JID, 0, len(contacts))
 	for jid, contact := range contacts {
-		_, isBlacklisted := blacklist[jid]
-		if isBlacklisted {
-			continue
-		}
 		// TODO should there be a better way to separate contacts and found push names in the db?
 		if len(contact.FullName) > 0 {
 			contactsArray = append(contactsArray, jid)
 		}
 	}
-	return contactsArray, nil
+	return resolveStatusAudience(cli, ctx, contactsArray, excluded)
+}
+
+// resolveStatusAudience returns the LIDs of audience without the own account
+// and the excluded people. An exclusion matches both the LID and the phone
+// number (WAWebUserPrefsStatus.getStatusList). Contacts without a LID are left
+// out (WAWebEncryptAndSendStatusMsg).
+func resolveStatusAudience(cli *Client, ctx context.Context, audience, excluded []types.JID) ([]types.JID, error) {
+	skip := map[types.JID]struct{}{
+		cli.getOwnID().ToNonAD():  {},
+		cli.getOwnLID().ToNonAD(): {},
+	}
+	lids, err := findStatusLIDs(cli, ctx, slices.Concat(audience, excluded), skip)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get LIDs of status audience: %w", err)
+	}
+	excludedWithoutLID := false
+	for _, jid := range excluded {
+		jid = jid.ToNonAD()
+		if jid.Server == types.DefaultUserServer {
+			if lid := lids[jid]; !lid.IsEmpty() {
+				skip[lid] = struct{}{}
+			} else if _, ok := skip[jid]; !ok {
+				excludedWithoutLID = true
+			}
+		}
+		skip[jid] = struct{}{}
+	}
+	var pns map[types.JID]types.JID
+	if excludedWithoutLID {
+		if pns, err = findStatusPhoneNumbers(cli, ctx, audience); err != nil {
+			return nil, fmt.Errorf("failed to get phone numbers of status audience: %w", err)
+		}
+	}
+
+	recipients := make([]types.JID, 0, len(audience)+1)
+	withoutLID, maybeExcluded := 0, 0
+	for _, jid := range audience {
+		jid = jid.ToNonAD()
+		if _, ok := skip[jid]; ok {
+			continue
+		}
+		lid := jid
+		if jid.Server == types.DefaultUserServer {
+			lid = lids[jid]
+		} else if jid.Server == types.HiddenUserServer && excludedWithoutLID {
+			if pn := pns[jid]; pn.IsEmpty() {
+				// This may be the person behind an excluded phone number.
+				maybeExcluded++
+				continue
+			} else if _, ok := skip[pn]; ok {
+				continue
+			}
+		}
+		if lid.Server != types.HiddenUserServer {
+			withoutLID++
+		} else if _, ok := skip[lid]; !ok {
+			skip[lid] = struct{}{}
+			recipients = append(recipients, lid)
+		}
+	}
+	if withoutLID > 0 {
+		cli.Log.Warnf("Leaving %d contacts out of the status audience: no LID is known for them", withoutLID)
+	}
+	if maybeExcluded > 0 {
+		cli.Log.Warnf("Leaving %d contacts out of the status audience: their phone number is not known and no LID is known for an excluded phone number", maybeExcluded)
+	}
+	return recipients, nil
+}
+
+// findStatusLIDs returns the LIDs of the phone numbers in jids that are not in
+// skip. It asks the server for the ones that are not stored.
+func findStatusLIDs(cli *Client, ctx context.Context, jids []types.JID, skip map[types.JID]struct{}) (map[types.JID]types.JID, error) {
+	var pns []types.JID
+	for _, jid := range jids {
+		jid = jid.ToNonAD()
+		if _, ok := skip[jid]; !ok && jid.Server == types.DefaultUserServer {
+			pns = append(pns, jid)
+		}
+	}
+	lids, err := cli.Store.LIDs.GetManyLIDsForPNs(ctx, pns)
+	if err != nil {
+		return nil, err
+	}
+	var missing []types.JID
+	for _, pn := range pns {
+		if lids[pn].IsEmpty() && needsLID(pn) {
+			missing = append(missing, pn)
+		}
+	}
+	if len(missing) == 0 {
+		return lids, nil
+	}
+	if found, err := lookUpMissingLIDs(cli, ctx, missing); err != nil || !found {
+		return lids, err
+	}
+	return cli.Store.LIDs.GetManyLIDsForPNs(ctx, pns)
+}
+
+// findStatusPhoneNumbers returns the known phone numbers of the LIDs in jids.
+func findStatusPhoneNumbers(cli *Client, ctx context.Context, jids []types.JID) (map[types.JID]types.JID, error) {
+	var lids []types.JID
+	for _, jid := range jids {
+		if jid.Server == types.HiddenUserServer {
+			lids = append(lids, jid.ToNonAD())
+		}
+	}
+	if batch, ok := cli.Store.LIDs.(store.LIDBatchReverseStore); ok {
+		return batch.GetManyPNsForLIDs(ctx, lids)
+	}
+	pns := make(map[types.JID]types.JID)
+	for _, lid := range lids {
+		pn, err := cli.Store.LIDs.GetPNForLID(ctx, lid)
+		if err != nil {
+			return nil, err
+		} else if !pn.IsEmpty() {
+			pns[lid] = pn
+		}
+	}
+	return pns, nil
 }
 
 var DefaultStatusPrivacy = []types.StatusPrivacy{{
