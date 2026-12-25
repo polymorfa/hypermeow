@@ -65,8 +65,7 @@ func isServerPing(node *waBinary.Node) bool {
 	return node.Tag == "iq" && node.Attrs["xmlns"] == "urn:xmpp:ping" && node.Attrs["type"] == "get" && node.Attrs["from"] == types.ServerJID
 }
 
-// answerServerPing answers a ping from the server, which closes the stream when
-// no answer arrives.
+// answerServerPing answers a ping from the server, as WhatsApp Web does.
 func (cli *Client) answerServerPing(ctx context.Context, ping *waBinary.Node) {
 	id := ping.AttrGetter().OptionalString("id")
 	if id == "" {
