@@ -2,6 +2,10 @@ syntax = "proto2";
 package WACompanionReg;
 option go_package = "github.com/polymorfa/hypermeow/proto/waCompanionReg";
 
+enum ShortcakeSuite {
+	XWING = 1;
+}
+
 message DeviceProps {
 	enum PlatformType {
 		UNKNOWN = 0;
@@ -29,6 +33,12 @@ message DeviceProps {
 		VR = 22;
 		CLOUD_API = 23;
 		SMARTGLASSES = 24;
+		WAIL = 25;
+		WASS = 26;
+		BUSINESS_BACK_OFFICE = 27;
+		WAIL_WAI = 28;
+		WAIL_ALEXA = 29;
+		AUTOMOTIVE = 30;
 	}
 
 	message HistorySyncConfig {
@@ -56,6 +66,10 @@ message DeviceProps {
 		optional bool supportHatchHistory = 22;
 		repeated string supportedBotChannelFbids = 23;
 		optional bool supportInlineContacts = 24;
+		optional bool supportNewsletter = 25;
+		optional bool supportUniversalReachChat = 26;
+		optional bool supportOmittedConversationMetadata = 28;
+		optional bool supportDraftSync = 29;
 	}
 
 	message AppVersion {
@@ -71,12 +85,14 @@ message DeviceProps {
 	optional PlatformType platformType = 3;
 	optional bool requireFullSync = 4;
 	optional HistorySyncConfig historySyncConfig = 5;
+	optional string deviceName = 6;
 }
 
 message CompanionEphemeralIdentity {
 	optional bytes publicKey = 1;
 	optional DeviceProps.PlatformType deviceType = 2;
 	optional string ref = 3;
+	optional ShortcakeSuite offeredSuite = 4;
 }
 
 message CompanionCommitment {
@@ -86,11 +102,39 @@ message CompanionCommitment {
 message ProloguePayload {
 	optional bytes companionEphemeralIdentity = 1;
 	optional CompanionCommitment commitment = 2;
+	optional bytes shortcakeMessage1 = 3;
 }
 
 message PrimaryEphemeralIdentity {
 	optional bytes publicKey = 1;
 	optional bytes nonce = 2;
+	optional ShortcakeSuite selectedSuite = 3;
+	optional bool handoffSkip = 4;
+}
+
+message PrimaryPayload {
+	optional bytes primaryEphemeralIdentity = 16;
+	optional bytes shortcakeMessage2 = 17;
+}
+
+message CompanionRecoverySession {
+	optional bytes recoverySessionPubKey = 1;
+	optional int64 timestamp = 2;
+	optional bytes primaryRecoveryPubKey = 3;
+	optional bytes primaryIdentityPubKey = 4;
+	optional bytes originalCompanionIdentityPubKey = 5;
+}
+
+message CompanionRecoverySessionSigned {
+	optional bytes companionRecoverySession = 1;
+	optional bytes sessionSignature = 2;
+	optional bytes delegationSignature = 3;
+	optional bytes companionRecoveryPubKey = 4;
+	optional int64 companionRecoveryTimestamp = 5;
+	optional bytes companionRecoveryKeyOriginalSig = 6;
+	optional bytes companionRecoveryKeyNewSig = 7;
+	optional bytes companionIdentityPubKey = 8;
+	optional bytes companionKemCiphertext = 9;
 }
 
 message PairingRequest {
@@ -110,4 +154,8 @@ message ClientPairingProps {
 	optional bool isSyncdSnapshotRecoveryEnabled = 3;
 	optional bool isHsThumbnailSyncEnabled = 4;
 	optional bytes subscriptionSyncPayload = 5;
+	optional bool isBotJidDbMigrated = 6;
+	optional bytes companionAddPeerPayload = 7;
+	optional bool isCompanionRegistrationFgsEnabled = 8;
+	optional bool isCompanionPairingProgressUiEnabled = 10;
 }
