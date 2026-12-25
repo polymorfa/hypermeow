@@ -178,8 +178,13 @@ type GroupLinkChange struct {
 }
 
 type GroupParticipantRequest struct {
-	JID         JID
-	RequestedAt time.Time
+	JID             JID
+	RequestedAt     time.Time
+	Username        string
+	AddedBy         JID // The applicant when they requested membership themselves.
+	AddedByUsername string
+	Method          string
+	ParentGroup     JID
 }
 
 // GroupGrowthLock describes a temporary restriction on group growth.

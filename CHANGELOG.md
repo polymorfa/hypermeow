@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Include the requester, usernames, request method and parent community in group approval queues.
 - Leave a community or remove participants across linked groups with an individual result for each member.
 - List community subgroups, participant counts and pending proposals for new groups.
 - Preview a community subgroup and fetch group pictures using a private invitation or invite link.

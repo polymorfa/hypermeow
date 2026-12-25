@@ -130,3 +130,24 @@ func BenchmarkGroupNotification(b *testing.B) {
 		handleGroupActions(b.Context(), cli, node)
 	}
 }
+
+func TestGroupMembershipQueue(t *testing.T) {
+	group, parent := types.NewJID("111", types.GroupServer), types.NewJID("222", types.GroupServer)
+	user, admin := types.NewJID("1", types.HiddenUserServer), types.NewJID("2", types.HiddenUserServer)
+	items := []waBinary.Node{
+		{Tag: "membership_approval_request", Attrs: waBinary.Attrs{"jid": user, "request_time": "123", "request_method": "future", "requestor": admin, "requestor_username": "example", "parent_group_jid": parent}},
+		{Tag: "membership_approval_request", Attrs: waBinary.Attrs{"jid": admin, "request_time": "234", "request_method": "invite_link"}},
+	}
+	cli := groupTestClient(t, func(n *waBinary.Node) *waBinary.Node {
+		checkGroupIQ(t, n, "get", group, waBinary.Node{Tag: "membership_approval_requests"})
+		return iqResult(n, waBinary.Node{Tag: "membership_approval_requests", Content: items})
+	})
+	got, err := cli.GetGroupRequestParticipants(t.Context(), group)
+	if err != nil || len(got) != 2 || got[0].JID != user || got[0].AddedBy != admin || got[0].AddedByUsername != "example" || got[0].Method != "future" || got[0].ParentGroup != parent || got[1].AddedBy != admin {
+		t.Fatal(got, err)
+	}
+	items[1].Attrs["requestor"] = "invalid"
+	if got, err = cli.GetGroupRequestParticipants(t.Context(), group); err == nil || got != nil {
+		t.Fatal("accepted invalid requestor", got)
+	}
+}

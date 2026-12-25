@@ -267,25 +267,44 @@ func (cli *Client) GetGroupRequestParticipants(ctx context.Context, jid types.JI
 	if !ok {
 		return nil, &ElementMissingError{Tag: "membership_approval_requests", In: "response to group request participants query"}
 	}
-	requestParticipants := request.GetChildrenByTag("membership_approval_request")
-	participants, usernames := parseGroupParticipantRequests(requestParticipants)
+	requestParticipants, valid := request.Content.([]waBinary.Node)
+	if (!valid && request.Content != nil) || len(requestParticipants) > 19999 {
+		return nil, fmt.Errorf("invalid membership approval request list")
+	}
+	participants, usernames, err := parseGroupParticipantRequests(requestParticipants)
+	if err != nil {
+		return nil, err
+	}
 	cli.storeContactUsernamesBestEffort(ctx, usernames)
 	return participants, nil
 }
 
-func parseGroupParticipantRequests(nodes []waBinary.Node) ([]types.GroupParticipantRequest, []store.ContactUsernameEntry) {
+func parseGroupParticipantRequests(nodes []waBinary.Node) ([]types.GroupParticipantRequest, []store.ContactUsernameEntry, error) {
 	participants := make([]types.GroupParticipantRequest, len(nodes))
 	usernames := make([]store.ContactUsernameEntry, 0, len(nodes))
 	for i := range nodes {
 		ag := nodes[i].AttrGetter()
 		participant := parseParticipant(ag, &nodes[i])
-		participants[i] = types.GroupParticipantRequest{
-			JID:         participant.JID,
-			RequestedAt: ag.UnixTime("request_time"),
+		request := types.GroupParticipantRequest{
+			JID:             participant.JID,
+			RequestedAt:     ag.UnixTime("request_time"),
+			Username:        participant.Username,
+			AddedBy:         ag.OptionalJIDOrEmpty("requestor"),
+			AddedByUsername: ag.OptionalString("requestor_username"),
+			Method:          ag.OptionalString("request_method"),
+			ParentGroup:     ag.OptionalJIDOrEmpty("parent_group_jid"),
 		}
+		if _, present := nodes[i].Attrs["requestor"]; !present {
+			request.AddedBy = participant.JID
+		}
+		if nodes[i].Tag != "membership_approval_request" || !ag.OK() || !isGroupUser(request.JID) || !isGroupUser(request.AddedBy) || request.RequestedAt.Unix() <= 0 ||
+			(request.ParentGroup != types.EmptyJID && !isGroupJID(request.ParentGroup)) {
+			return nil, nil, fmt.Errorf("invalid membership approval request at index %d", i)
+		}
+		participants[i] = request
 		usernames = append(usernames, groupParticipantUsernames([]types.GroupParticipant{participant})...)
 	}
-	return participants, usernames
+	return participants, usernames, nil
 }
 
 type ParticipantRequestChange string
