@@ -1278,7 +1278,25 @@ func (cli *Client) GetBlocklist(ctx context.Context, dhash string) (*types.Block
 	return blocklist, nil
 }
 
+// blocklistIdentifier returns the attribute that tells the user's other devices who was blocked when the phone number
+// isn't known: the username, the display name the server gave for the LID, or a marker that nothing is known.
+func (cli *Client) blocklistIdentifier(ctx context.Context, lid types.JID) (name, value string) {
+	if cli.Store.Contacts != nil {
+		contact, err := cli.Store.Contacts.GetContact(ctx, lid.ToNonAD())
+		if err != nil {
+			cli.Log.Warnf("Failed to get contact info of %s for blocklist update: %v", lid, err)
+		} else if contact.Username != "" {
+			return "username", contact.Username
+		} else if contact.RedactedPhone != "" {
+			return "display_name", contact.RedactedPhone
+		}
+	}
+	return "unknown_identifier", "true"
+}
+
 // UpdateBlocklist updates the user's block list and returns the updated list.
+//
+// A LID can be blocked without knowing its phone number.
 //
 // If a dhash is provided, and it matches the server value, then an updated blocklist will not be returned.
 func (cli *Client) UpdateBlocklist(ctx context.Context, jid types.JID, action events.BlocklistChangeAction, dhash string) (*types.Blocklist, error) {
@@ -1316,8 +1334,13 @@ func (cli *Client) UpdateBlocklist(ctx context.Context, jid types.JID, action ev
 		"jid":    lidJID,
 		"action": string(action),
 	}
-	if action == events.BlocklistChangeActionBlock && !pnJID.IsEmpty() {
-		itemAttrs["pn_jid"] = pnJID
+	if action == events.BlocklistChangeActionBlock {
+		if !pnJID.IsEmpty() {
+			itemAttrs["pn_jid"] = pnJID
+		} else if lidJID.Server == types.HiddenUserServer {
+			name, value := cli.blocklistIdentifier(ctx, lidJID)
+			itemAttrs[name] = value
+		}
 	}
 	if dhash != "" {
 		itemAttrs["dhash"] = dhash
