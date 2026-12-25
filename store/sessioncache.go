@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"weak"
 
 	"github.com/polymorfa/libsignal-protocol-go/state/record"
 	"github.com/rs/zerolog"
@@ -55,19 +57,66 @@ func (device *Device) sessionTransactionActive(ctx context.Context) bool {
 	return ok && backend.SessionTransactionActive(ctx)
 }
 
-var ErrSessionCacheInvalidated = errors.New("session cache was invalidated by an identity reset")
+// ErrSessionCacheInvalidated means an identity reset or another use of a session
+// overtook the cache. Ciphertexts made with the cache must not be sent.
+var ErrSessionCacheInvalidated = errors.New("session cache was invalidated")
 
 type sessionCacheEntry struct {
 	Generation uint64
 	Dirty      bool
 	Found      bool
-	Record     *record.Session
+	// Overtaken marks a dirty entry whose stored session changed after it was used.
+	Overtaken bool
+	Record    *record.Session
 }
 
 type sessionCache struct {
 	*exsync.Map[string, sessionCacheEntry]
 	epoch uint64
 	owner *Device
+	open  bool
+}
+
+// openSessionCache lists cache in device.sessionCaches until it is stored. The
+// references are weak because a caller may drop its context without storing it.
+// The caller holds sessionStateLock.
+func (device *Device) openSessionCache(cache *sessionCache) {
+	if cache.open {
+		return
+	}
+	cache.open = true
+	device.sessionCaches = append(slices.DeleteFunc(device.sessionCaches, func(ref weak.Pointer[sessionCache]) bool {
+		return ref.Value() == nil
+	}), weak.Make(cache))
+}
+
+func (device *Device) closeSessionCache(cache *sessionCache) {
+	cache.open = false
+	device.sessionCaches = slices.DeleteFunc(device.sessionCaches, func(ref weak.Pointer[sessionCache]) bool {
+		return ref.Value() == cache
+	})
+}
+
+// sessionChanging tells the other open caches that the stored session at address
+// is about to change. They read an unused copy again; a used one is overtaken.
+// The caller holds sessionStateLock from reading the session to storing it.
+func (device *Device) sessionChanging(ctx context.Context, address string) {
+	if len(device.sessionCaches) == 0 {
+		return
+	}
+	own := getSessionCache(ctx, device)
+	for _, ref := range device.sessionCaches {
+		cache := ref.Value()
+		if cache == nil || cache == own {
+			continue
+		}
+		if item, ok := cache.Get(address); ok && item.Dirty {
+			item.Overtaken = true
+			cache.Set(address, item)
+		} else if ok {
+			cache.Delete(address)
+		}
+	}
 }
 
 type sessionStateGuard struct {
@@ -138,14 +187,16 @@ func putCachedSession(ctx context.Context, device *Device, addr string, record *
 	if cache == nil {
 		return false
 	}
-	generation := cache.epoch
+	device.openSessionCache(cache)
+	generation, overtaken := cache.epoch, false
 	if previous, ok := cache.Get(addr); ok {
-		generation = previous.Generation
+		generation, overtaken = previous.Generation, previous.Overtaken
 	}
 	cache.Set(addr, sessionCacheEntry{
 		Generation: generation,
 		Dirty:      true,
 		Found:      true,
+		Overtaken:  overtaken,
 		Record:     record,
 	})
 	return true
@@ -172,6 +223,9 @@ func (device *Device) checkCachedSession(ctx context.Context, address string) er
 	return device.reconcilePendingSession(ctx, address)
 }
 
+// WithCachedSessions loads the sessions at addresses once and returns a context
+// whose session changes stay in memory until PutCachedSessions or
+// SaveCachedSessions stores them.
 func (device *Device) WithCachedSessions(ctx context.Context, addresses []string) (map[string]bool, context.Context, error) {
 	if len(addresses) == 0 {
 		return nil, ctx, nil
@@ -237,18 +291,35 @@ func (device *Device) withCachedSessions(ctx context.Context, addresses []string
 		}
 	}
 
-	ctx = context.WithValue(ctx, contextKeySessionCache, &sessionCache{Map: exsync.NewMapWithData(wrapped), epoch: device.sessionResetEpoch, owner: device})
-	return existingSessions, ctx, nil
+	cache := &sessionCache{Map: exsync.NewMapWithData(wrapped), epoch: device.sessionResetEpoch, owner: device}
+	device.openSessionCache(cache)
+	return existingSessions, context.WithValue(ctx, contextKeySessionCache, cache), nil
 }
 
+// PutCachedSessions stores every session changed in the cache of ctx. It stores
+// none and returns ErrSessionCacheInvalidated if one of them was overtaken.
 func (device *Device) PutCachedSessions(ctx context.Context) error {
-	return device.WithSessionStateLock(ctx, device.putCachedSessions)
+	return device.WithSessionStateLock(ctx, func(ctx context.Context) error {
+		_, err := device.putCachedSessions(ctx, false)
+		return err
+	})
 }
 
-func (device *Device) putCachedSessions(ctx context.Context) error {
+// SaveCachedSessions is PutCachedSessions, but it stores the other sessions when
+// some were overtaken by another use, and returns the addresses of those. The
+// caller must drop the ciphertexts it made with them and encrypt again.
+func (device *Device) SaveCachedSessions(ctx context.Context) (overtaken []string, err error) {
+	err = device.WithSessionStateLock(ctx, func(ctx context.Context) error {
+		overtaken, err = device.putCachedSessions(ctx, true)
+		return err
+	})
+	return
+}
+
+func (device *Device) putCachedSessions(ctx context.Context, partial bool) (overtaken []string, err error) {
 	cache := getSessionCache(ctx, device)
 	if cache == nil {
-		return nil
+		return nil, nil
 	}
 	dirtySessions := make(map[string][]byte)
 	invalid := false
@@ -258,19 +329,30 @@ func (device *Device) putCachedSessions(ctx context.Context) error {
 				invalid = true
 				break
 			}
+			if item.Overtaken {
+				overtaken = append(overtaken, addr)
+				continue
+			}
 			dirtySessions[addr] = item.Record.Serialize()
 		}
 	}
-	if invalid {
+	if invalid || !partial && len(overtaken) > 0 {
 		cache.Clear()
-		return ErrSessionCacheInvalidated
+		device.closeSessionCache(cache)
+		return nil, ErrSessionCacheInvalidated
 	}
 	if len(dirtySessions) > 0 {
-		err := device.Sessions.PutManySessions(ctx, dirtySessions)
+		if len(device.sessionCaches) > 1 {
+			for addr := range dirtySessions {
+				device.sessionChanging(ctx, addr)
+			}
+		}
+		err = device.Sessions.PutManySessions(ctx, dirtySessions)
 		if err != nil {
-			return fmt.Errorf("failed to store cached sessions: %w", err)
+			return nil, fmt.Errorf("failed to store cached sessions: %w", err)
 		}
 	}
 	cache.Clear()
-	return nil
+	device.closeSessionCache(cache)
+	return overtaken, nil
 }

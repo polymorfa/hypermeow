@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Keep every session change made while a send is being encrypted. A message received from a device, or a retry encrypted for it, between the moment a send loaded that device's session and the moment it stored it was overwritten, so a later message in either direction could not be decrypted. The send now encrypts again for the devices whose session changed. Decryption does not wait for a send or its prekey request. `store.Device.SaveCachedSessions` returns the addresses that changed; `PutCachedSessions` stores nothing and returns `ErrSessionCacheInvalidated` in that case.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 

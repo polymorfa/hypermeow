@@ -12,6 +12,7 @@ import (
 	"errors"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/google/uuid"
 
@@ -315,6 +316,7 @@ type Device struct {
 	sessionResetAddresses map[string]uint64
 	sessionResetFloor     uint64
 	sessionResetPending   map[string]pendingSessionReset
+	sessionCaches         []weak.Pointer[sessionCache]
 
 	saveDeleteLockInit sync.Once
 	saveDeleteLock     chan struct{}

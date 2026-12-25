@@ -188,7 +188,7 @@ func newSignalTestDevice(id types.JID, lids store.LIDStore) (*store.Device, *mem
 	return device, mem
 }
 
-func signalTestBundle(t *testing.T, device *store.Device, deviceID uint32) *prekey.Bundle {
+func signalTestBundle(t testing.TB, device *store.Device, deviceID uint32) *prekey.Bundle {
 	t.Helper()
 	preKey, err := device.PreKeys.GenOnePreKey(context.Background())
 	if err != nil {
