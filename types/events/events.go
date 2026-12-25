@@ -792,3 +792,25 @@ type NewChatQuotaUpdate struct {
 	Mex MexNotificationData
 	types.NewChatQuota
 }
+
+// AccountNotice is emitted when the state of a policy notice changes on another device.
+//
+// Use Client.GetAccountDisclosures to get all notices.
+type AccountNotice struct {
+	ID        string
+	Stage     string // "5" means accepted. Empty if the server didn't send it.
+	Version   string // Empty if the server didn't send it.
+	Timestamp time.Time
+}
+
+// AccountTOS is emitted when the user accepts or declines terms of service on another device.
+type AccountTOS struct {
+	Timestamp time.Time
+	Notices   []AccountTOSNotice
+}
+
+// AccountTOSNotice is the state of one notice in AccountTOS.
+type AccountTOSNotice struct {
+	ID    string
+	State string // "false" means not accepted. WhatsApp Web treats everything else, including no state, as accepted.
+}

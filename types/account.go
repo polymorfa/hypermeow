@@ -50,3 +50,15 @@ type AccountReachoutTimelock struct {
 	EnforcementType string
 	EndsAt          time.Time // May be the zero time if the server didn't send it.
 }
+
+// AccountDisclosureStageAccepted is the stage of a disclosure that the user has accepted.
+const AccountDisclosureStageAccepted = 5
+
+// AccountDisclosure is a policy notice that WhatsApp shows to the user.
+type AccountDisclosure struct {
+	ID        int64
+	Version   int64
+	Type      int64
+	Stage     int64
+	Timestamp time.Time
+}

@@ -345,6 +345,10 @@ func (cli *Client) handleAccountSyncNotification(ctx context.Context, node *waBi
 			cli.handleBlocklist(ctx, &child)
 		case "disappearing_mode":
 			cli.handleDisappearingModeNotification(ctx, &child)
+		case "notice":
+			cli.handleAccountNoticeNotification(&child)
+		case "tos":
+			cli.handleAccountTOSNotification(&child, node.AttrGetter().OptionalUnixTime("t"))
 		default:
 			cli.Log.Debugf("Unhandled account sync item %s", child.Tag)
 		}
