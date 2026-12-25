@@ -65,7 +65,7 @@ func (cli *Client) SetPrivacySetting(ctx context.Context, name types.PrivacySett
 	if err != nil {
 		return settings, err
 	}
-	_, err = cli.sendIQ(ctx, infoQuery{
+	resp, err := cli.sendIQ(ctx, infoQuery{
 		Namespace: "privacy",
 		Type:      iqSet,
 		To:        types.ServerJID,
@@ -83,10 +83,23 @@ func (cli *Client) SetPrivacySetting(ctx context.Context, name types.PrivacySett
 	if err != nil {
 		return settings, err
 	}
+	if _, err = parsePrivacySetResponse(resp); err != nil {
+		return settings, err
+	}
 	settings = *settingsPtr
 	applyPrivacySetting(&settings, name, value)
 	cli.privacySettingsCache.Store(&settings)
 	return
+}
+
+// parsePrivacySetResponse returns the category in the response to a privacy change. The server reports a refused change
+// as a category with the value "error" inside a successful response.
+func parsePrivacySetResponse(resp *waBinary.Node) (category waBinary.Node, err error) {
+	category, ok := resp.GetOptionalChildByTag("privacy", "category")
+	if ok && category.AttrGetter().OptionalString("value") == "error" {
+		return category, parseIQError(&category)
+	}
+	return category, nil
 }
 
 func applyPrivacySetting(settings *types.PrivacySettings, name types.PrivacySettingType, value types.PrivacySetting) {
@@ -177,12 +190,35 @@ func (cli *Client) parsePrivacySettings(privacyNode *waBinary.Node, settings *ty
 
 func (cli *Client) handlePrivacySettingsNotification(ctx context.Context, privacyNode *waBinary.Node) {
 	cli.Log.Debugf("Parsing privacy settings change notification")
-	settings, err := cli.TryFetchPrivacySettings(ctx, false)
+	cached, _ := cli.privacySettingsCache.Load().(*types.PrivacySettings)
+	_, hasChanges := privacyNode.GetOptionalChildByTag("category")
+	fetched, err := cli.TryFetchPrivacySettings(ctx, !hasChanges)
 	if err != nil {
 		cli.Log.Errorf("Failed to fetch privacy settings when handling change: %v", err)
 		return
 	}
-	evt := cli.parsePrivacySettings(privacyNode, settings)
-	cli.privacySettingsCache.Store(settings)
+	// Callers of TryFetchPrivacySettings may be reading the cached struct, so don't modify it.
+	settings := *fetched
+	evt := cli.parsePrivacySettings(privacyNode, &settings)
+	if !hasChanges && cached != nil {
+		evt = diffPrivacySettings(cached, &settings)
+	}
+	evt.NewSettings = settings
+	cli.privacySettingsCache.Store(&settings)
 	cli.dispatchEvent(evt)
+}
+
+func diffPrivacySettings(before, after *types.PrivacySettings) *events.PrivacySettings {
+	return &events.PrivacySettings{
+		GroupAddChanged:     before.GroupAdd != after.GroupAdd,
+		LastSeenChanged:     before.LastSeen != after.LastSeen,
+		StatusChanged:       before.Status != after.Status,
+		ProfileChanged:      before.Profile != after.Profile,
+		ReadReceiptsChanged: before.ReadReceipts != after.ReadReceipts,
+		OnlineChanged:       before.Online != after.Online,
+		CallAddChanged:      before.CallAdd != after.CallAdd,
+		MessagesChanged:     before.Messages != after.Messages,
+		DefenseChanged:      before.Defense != after.Defense,
+		StickersChanged:     before.Stickers != after.Stickers,
+	}
 }
