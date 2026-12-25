@@ -480,6 +480,13 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	}
 	select {
 	case respNode = <-respChan:
+		if respNode == nil {
+			err = errResponseReplaced
+			if req.GuardedSend != nil {
+				err = fmt.Errorf("%w: %w", ErrGuardedSendUncertain, err)
+			}
+			return resp, err
+		}
 	case <-timeoutChan:
 		cli.cancelResponse(req.ID, respChan)
 		err = ErrMessageTimedOut
