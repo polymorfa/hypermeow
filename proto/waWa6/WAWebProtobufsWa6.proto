@@ -2,6 +2,8 @@ syntax = "proto2";
 package WAWebProtobufsWa6;
 option go_package = "github.com/polymorfa/hypermeow/proto/waWa6";
 
+import "waCert/WACert.proto";
+
 message HandshakeMessage {
 	enum HandshakePqMode {
 		HANDSHAKE_PQ_MODE_UNKNOWN = 0;
@@ -44,6 +46,7 @@ message HandshakeMessage {
 		optional bool simulateXxkemFs = 8;
 		optional HandshakePqMode pqMode = 9;
 		optional bytes extendedEphemeral = 10;
+		optional WACert.CertChain.NoiseCertificate.Details.CertificateProfile serverAuthProfile = 12;
 	}
 
 	optional ClientHello clientHello = 2;
@@ -161,6 +164,7 @@ message ClientPayload {
 			VR = 4;
 			SMART_DISPLAY = 5;
 			SMART_SPEAKER = 6;
+			AGENT = 7;
 		}
 
 		enum DistributionChannel {
@@ -220,6 +224,9 @@ message ClientPayload {
 			WORK_ANDROID = 39;
 			WORK_IOS = 40;
 			AUTOMOTIVE = 41;
+			WAIL_ALEXA = 42;
+			WAIL_WAI = 43;
+			WAIL_WINDOWS = 44;
 		}
 
 		message AppVersion {
@@ -247,6 +254,11 @@ message ClientPayload {
 		optional DeviceType deviceType = 15;
 		optional string deviceModelType = 16;
 		optional DistributionChannel distributionChannel = 17;
+	}
+
+	message IntegrationAttestation {
+		optional string staticUnbound = 1;
+		optional string onlineSigned = 3;
 	}
 
 	message InteropData {
@@ -303,4 +315,5 @@ message ClientPayload {
 	repeated string pairedPeripherals = 47;
 	optional bytes testIsolationID = 48;
 	optional int64 messageSts = 49;
+	optional IntegrationAttestation integrationAttestation = 50;
 }

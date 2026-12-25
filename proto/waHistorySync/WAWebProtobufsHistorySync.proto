@@ -3,6 +3,7 @@ package WAWebProtobufsHistorySync;
 option go_package = "github.com/polymorfa/hypermeow/proto/waHistorySync";
 
 import "waSyncAction/WAWebProtobufSyncAction.proto";
+import "waAea/WAWebProtobufsAea.proto";
 import "waChatLockSettings/WAWebProtobufsChatLockSettings.proto";
 import "waE2E/WAWebProtobufsE2E.proto";
 import "waCommon/WACommon.proto";
@@ -58,8 +59,12 @@ message HistorySync {
 	repeated InlineContact inlineContacts = 20;
 	optional bool inlineContactsProvided = 21;
 	repeated StickerMetadata favoriteStickers = 22;
+	repeated RecoverableHistoryConversation omittedConversations = 23;
+	optional bool omittedConversationsProvided = 24;
 	optional OmittedConversationMetadata omittedConversationMetadata = 25;
 	optional string omittedConversationMetadataSnapshotID = 26;
+	optional bytes spieKey = 27;
+	repeated ChatModeFutureProofState chatModeFutureProofStates = 33;
 }
 
 message Conversation {
@@ -142,6 +147,40 @@ message Conversation {
 	optional IdentityVerificationState identityVerification = 63;
 	optional WACommon.ACP2Setting acp2Setting = 64;
 	optional bool acp2HistoryWithheld = 65;
+	repeated GroupRootKey groupRootKeys = 66;
+	optional bool isWorkGroup = 67;
+	optional int32 nonE2EeType = 68;
+	optional WAWebProtobufsAea.NonE2EEAttestation.AccountType contactAccountEncryptionAttestationType = 69;
+	optional uint32 unreadReplyToMyMessageCount = 70;
+	optional ConversationDraft draft = 71;
+}
+
+message GroupRootKey {
+	enum KeySource {
+		UNKNOWN = 0;
+		TRUSTED = 1;
+		MEMBER = 2;
+	}
+
+	optional string keyID = 1;
+	optional bytes rootKey = 2;
+	optional bool isCurrent = 3;
+	optional int64 createdTimestampMS = 4;
+	optional KeySource keySource = 5;
+}
+
+message Account {
+	enum PnLearnState {
+		UNSET = 0;
+		SHARED = 1;
+		HIDDEN = 2;
+	}
+
+	optional string lid = 1;
+	optional string username = 2;
+	optional string countryCode = 3;
+	optional bool isUsernameDeleted = 4;
+	optional PnLearnState pnLearnState = 6;
 }
 
 message GroupParticipant {
@@ -167,6 +206,22 @@ message PastParticipant {
 	optional uint64 leaveTS = 3;
 }
 
+message ChatModeFutureProofState {
+	optional string chatID = 1;
+	repeated ChatModeFutureProofRecord records = 2;
+}
+
+message ChatModeFutureProofRecord {
+	optional uint32 fpVersion = 1;
+	optional uint32 fpType = 2;
+	optional bytes fpBlob = 3;
+}
+
+message RecoverableHistoryConversation {
+	optional string historyChatID = 1;
+	optional string accountLid = 2;
+}
+
 message OmittedConversationMetadata {
 	optional string snapshotID = 1;
 	optional uint64 snapshotTimestampMS = 2;
@@ -181,6 +236,12 @@ message IdentityVerificationState {
 	optional uint64 actionSeq = 2;
 }
 
+message ConversationDraft {
+	optional WAWebProtobufsE2E.Message content = 1;
+	optional int64 editTimestampMS = 2;
+	optional uint32 editorDeviceID = 3;
+}
+
 message PhoneNumberToLIDMapping {
 	optional string pnJID = 1;
 	optional string lidJID = 2;
@@ -192,13 +253,6 @@ message InlineContact {
 	optional string fullName = 3;
 	optional string firstName = 4;
 	optional string username = 5;
-}
-
-message Account {
-	optional string lid = 1;
-	optional string username = 2;
-	optional string countryCode = 3;
-	optional bool isUsernameDeleted = 4;
 }
 
 message HistorySyncMsg {
@@ -262,6 +316,7 @@ message StickerMetadata {
 	optional bool isLottie = 12;
 	optional string imageHash = 13;
 	optional bool isAvatarSticker = 14;
+	optional WAWebProtobufSyncAction.StickerAudio audio = 15;
 }
 
 message PastParticipants {
