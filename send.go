@@ -273,7 +273,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	}
 
 	isBotMode := isInlineBotMode || to.IsBot()
-	needsMessageSecret := isBotMode || cli.shouldIncludeReportingToken(message)
+	needsMessageSecret := isBotMode || needsReportingSecret(cli, message)
 	var extraParams nodeExtraParams
 	extraParams.guardedSend = req.GuardedSend
 
@@ -937,7 +937,7 @@ func (cli *Client) sendDM(
 	}
 	phash := participantListHashV2(allDevices)
 
-	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
+	if cli.shouldIncludeReportingToken(message) && to.ToNonAD() != ownID.ToNonAD() && message.GetMessageContextInfo().GetMessageSecret() != nil {
 		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(messagePlaintext, message, ownID, to, id))
 	}
 
@@ -974,6 +974,10 @@ func (cli *Client) sendDM(
 
 func getTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg == nil || msg.Conversation != nil:
+		return "text"
+	case msg.GroupMentionedMessage != nil:
+		return getTypeFromMessage(msg.GroupMentionedMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -995,10 +999,8 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return "reaction"
 	case msg.PollCreationMessage != nil, msg.PollUpdateMessage != nil:
 		return "poll"
-	case getMediaTypeFromMessage(msg) != "":
+	case msg.LiveLocationMessage != nil, getMediaTypeFromMessage(msg) != "":
 		return "media"
-	case msg.Conversation != nil, msg.ExtendedTextMessage != nil, msg.ProtocolMessage != nil:
-		return "text"
 	default:
 		return "text"
 	}
@@ -1006,6 +1008,10 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 
 func getMediaTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg == nil || msg.Conversation != nil:
+		return ""
+	case msg.GroupMentionedMessage != nil:
+		return getMediaTypeFromMessage(msg.GroupMentionedMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getMediaTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -1044,6 +1050,15 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		} else {
 			return "video"
 		}
+	case msg.PtvMessage != nil:
+		return "ptv"
+	case msg.LocationMessage != nil:
+		if msg.LocationMessage.GetIsLive() {
+			return "livelocation"
+		}
+		return "location"
+	case msg.GroupInviteMessage != nil:
+		return "url"
 	case msg.ContactMessage != nil:
 		return "vcard"
 	case msg.ContactsArrayMessage != nil:
