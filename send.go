@@ -974,6 +974,10 @@ func (cli *Client) sendDM(
 
 func getTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg == nil || msg.Conversation != nil:
+		return "text"
+	case msg.GroupMentionedMessage != nil:
+		return getTypeFromMessage(msg.GroupMentionedMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
@@ -997,8 +1001,6 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 		return "poll"
 	case msg.LiveLocationMessage != nil, getMediaTypeFromMessage(msg) != "":
 		return "media"
-	case msg.Conversation != nil, msg.ExtendedTextMessage != nil, msg.ProtocolMessage != nil:
-		return "text"
 	default:
 		return "text"
 	}
@@ -1006,6 +1008,10 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 
 func getMediaTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg == nil || msg.Conversation != nil:
+		return ""
+	case msg.GroupMentionedMessage != nil:
+		return getMediaTypeFromMessage(msg.GroupMentionedMessage.Message)
 	case msg.ViewOnceMessage != nil:
 		return getMediaTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:
