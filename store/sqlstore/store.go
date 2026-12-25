@@ -941,13 +941,44 @@ func (s *SQLStore) putAppStateMutationMACs(ctx context.Context, name string, ver
 
 const mutationBatchSize = 400
 
+// latestMutationMACs returns mutations with only the last entry of each index.
+func latestMutationMACs(mutations []store.AppStateMutationMAC) []store.AppStateMutationMAC {
+	positions := make(map[string]int, len(mutations))
+	for i, mutation := range mutations {
+		positions[string(mutation.IndexMAC)] = i
+	}
+	if len(positions) == len(mutations) {
+		return mutations
+	}
+	latest := make([]store.AppStateMutationMAC, 0, len(positions))
+	for i, mutation := range mutations {
+		if positions[string(mutation.IndexMAC)] == i {
+			latest = append(latest, mutation)
+		}
+	}
+	return latest
+}
+
+// PutAppStateMutationMACs replaces the stored value MACs of the given indexes.
+// If an index is repeated, the last value wins.
 func (s *SQLStore) PutAppStateMutationMACs(ctx context.Context, name string, version uint64, mutations []store.AppStateMutationMAC) error {
 	if len(mutations) == 0 {
 		return nil
 	}
+	mutations = latestMutationMACs(mutations)
+	indexMACs := make([][]byte, len(mutations))
+	for i, mutation := range mutations {
+		indexMACs[i] = mutation.IndexMAC
+	}
 	return s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
-		for slice := range slices.Chunk(mutations, mutationBatchSize) {
-			err := s.putAppStateMutationMACs(ctx, name, version, slice)
+		for start := 0; start < len(mutations); start += mutationBatchSize {
+			end := min(start+mutationBatchSize, len(mutations))
+			// The primary key includes the version, so older rows have to be removed explicitly.
+			err := s.DeleteAppStateMutationMACs(ctx, name, indexMACs[start:end])
+			if err != nil {
+				return err
+			}
+			err = s.putAppStateMutationMACs(ctx, name, version, mutations[start:end])
 			if err != nil {
 				return err
 			}

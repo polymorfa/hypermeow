@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Keep one row per app state index in the SQL store. Every change to the same setting used to add a row to `whatsmeow_app_state_mutation_macs` and leave the old one. Old rows of a setting are now removed when it next changes, in the same transaction. This also stops an error when one patch sets the same index twice or a patch is stored again. No schema change.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 
