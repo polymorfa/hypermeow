@@ -366,14 +366,18 @@ func (cli *Client) handlePlaintextMessage(ctx context.Context, info *types.Messa
 }
 
 func (cli *Client) migrateSessionStore(ctx context.Context, pn, lid types.JID) {
-	if cli.isRemoteSignal() {
-		cli.migrateRemoteSessions(ctx, pn, lid)
-		return
-	}
-	err := cli.Store.MigratePNToLID(ctx, pn, lid)
-	if err != nil {
+	if err := moveSessionsToLID(cli, ctx, pn, lid); err != nil {
 		cli.Log.Errorf("Failed to migrate signal store from %s to %s: %v", pn, lid, err)
 	}
+}
+
+// moveSessionsToLID is migrateSessionStore for callers that need the sessions.
+func moveSessionsToLID(cli *Client, ctx context.Context, pn, lid types.JID) error {
+	if cli.isRemoteSignal() {
+		cli.migrateRemoteSessions(ctx, pn, lid)
+		return nil
+	}
+	return cli.Store.MigratePNToLID(ctx, pn, lid)
 }
 
 func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo, node *waBinary.Node) {

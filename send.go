@@ -1469,12 +1469,15 @@ func encryptMessageForFanout(
 		}
 		device := fanoutDevice{jid: jid, identity: jid}
 		if isHostedJID(jid) {
-			device.identity = cli.hostedSignalJID(ctx, jid)
+			device.identity, err = hostedSignalIdentity(cli, ctx, jid)
 		} else if jid.Server == types.DefaultUserServer {
 			if lidForPN, ok := lidMappings[jid]; ok && !lidForPN.IsEmpty() {
-				cli.migrateSessionStore(ctx, jid, lidForPN)
 				device.identity = lidForPN
+				err = moveSessionsToLID(cli, ctx, jid, lidForPN)
 			}
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to prepare sessions of %s: %w", jid, err)
 		}
 		device.address = device.identity.SignalAddress().String() + scope
 		sessionAddresses = append(sessionAddresses, device.address)

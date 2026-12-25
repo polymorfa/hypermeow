@@ -295,6 +295,57 @@ func TestFanoutAfterFailedIdentityChange(t *testing.T) {
 	}
 }
 
+type failingMigrationStore struct {
+	*memSignalStore
+	err error
+}
+
+func (s failingMigrationStore) MigratePNToLID(context.Context, types.JID, types.JID) error {
+	return s.err
+}
+
+// A fanout does not go on without the sessions it could not move to the LID.
+// Everything else does.
+func TestFanoutReturnsMigrationErrors(t *testing.T) {
+	ctx := context.Background()
+	broken := errors.New("database is closed")
+	lid := lidDevice("200000000000002", 0)
+	setup := func(t *testing.T) *Client {
+		t.Helper()
+		cli, mem := newPreKeyFetchClient(t, map[string]string{"15550000002": lid.User})
+		cli.Store.Sessions = failingMigrationStore{mem, broken}
+		cli.SynchronousAck = true
+		installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node { return iqError(node) })
+		return cli
+	}
+	hosted := types.JID{User: "15550000002", Device: HostedDeviceID, Server: types.HostedServer}
+	hostedLID := types.JID{User: lid.User, Device: HostedDeviceID, Server: types.HostedLIDServer}
+	for name, device := range map[string]types.JID{"phone number": pnDevice("15550000002", 2), "hosted": hosted, "hosted LID": hostedLID} {
+		t.Run(name, func(t *testing.T) {
+			if nodes, err := fanouts["v2"](ctx, setup(t), device); !errors.Is(err, broken) || !errors.Is(err, store.ErrSignalStorage) {
+				t.Fatalf("%d nodes, %v; want the store error", len(nodes), err)
+			}
+		})
+	}
+	t.Run("receiving", func(t *testing.T) {
+		cli := setup(t)
+		var received []string
+		cli.AddEventHandler(func(evt any) {
+			if msg, ok := evt.(*events.Message); ok {
+				received = append(received, msg.Message.GetConversation())
+			}
+		})
+		encType, content := newSignalTestPeer(t, cli.Store, lid).encrypt(t, "hello")
+		deliverSignalTestMessage(t, cli, pnDevice("15550000002", 0), "3EB0A1", encType, content)
+		if !slices.Equal(received, []string{"hello"}) {
+			t.Fatalf("received %v", received)
+		}
+		if got := cli.hostedSignalJID(ctx, hosted); got != hostedLID {
+			t.Fatalf("hosted identity = %v", got)
+		}
+	})
+}
+
 // A transaction holds the identity cache of the store, which session work under
 // the session lock may wait for. Changing the sessions of a user in a
 // transaction returns an error instead of waiting for the session lock.
