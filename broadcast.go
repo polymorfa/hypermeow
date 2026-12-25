@@ -86,10 +86,23 @@ func statusUser(jid types.JID) (types.JID, bool) {
 	}
 }
 
+// statusUsers returns a mapping of the LID store to users of server with every
+// JID as statusUser returns it. The store may use other forms.
+func statusUsers(mapping map[types.JID]types.JID, server string) map[types.JID]types.JID {
+	users := make(map[types.JID]types.JID, len(mapping))
+	for from, to := range mapping {
+		from, _ = statusUser(from)
+		if user, ok := statusUser(to); ok && user.Server == server {
+			users[from] = user
+		}
+	}
+	return users
+}
+
 // resolveStatusAudience returns the LIDs of audience without the own account
 // and the excluded people. An exclusion matches both the LID and the phone
 // number (WAWebUserPrefsStatus.getStatusList). Contacts without a LID are left
-// out (WAWebEncryptAndSendStatusMsg).
+// out (WAWebEncryptAndSendStatusMsg). It returns an error if that leaves nobody.
 func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, excludedList []types.JID) ([]types.JID, error) {
 	excluded := make([]types.JID, len(excludedList))
 	for i, jid := range excludedList {
@@ -104,7 +117,8 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, exclu
 			audience = append(audience, user)
 		}
 	}
-	if unsupported := len(audienceList) - len(audience); unsupported > 0 {
+	unsupported := len(audienceList) - len(audience)
+	if unsupported > 0 {
 		cli.Log.Warnf("Leaving %d contacts out of the status audience: unsupported JID", unsupported)
 	}
 	skip := map[types.JID]struct{}{
@@ -164,6 +178,9 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, exclu
 	if maybeExcluded > 0 {
 		cli.Log.Warnf("Leaving %d contacts out of the status audience: their phone number is not known and no LID is known for an excluded phone number", maybeExcluded)
 	}
+	if unresolved := unsupported + withoutLID + maybeExcluded; unresolved > 0 && len(recipients) == 0 {
+		return nil, fmt.Errorf("none of the %d people in the status audience can receive it: no LID is known for them, or they may be an excluded person", unresolved)
+	}
 	return recipients, nil
 }
 
@@ -180,6 +197,7 @@ func findStatusLIDs(cli *Client, ctx context.Context, jids []types.JID, skip map
 	if err != nil {
 		return nil, err
 	}
+	lids = statusUsers(lids, types.HiddenUserServer)
 	var missing []types.JID
 	for _, pn := range pns {
 		if lids[pn].IsEmpty() && needsLID(pn) {
@@ -192,7 +210,8 @@ func findStatusLIDs(cli *Client, ctx context.Context, jids []types.JID, skip map
 	if found, err := lookUpMissingLIDs(cli, ctx, missing); err != nil || !found {
 		return lids, err
 	}
-	return cli.Store.LIDs.GetManyLIDsForPNs(ctx, pns)
+	lids, err = cli.Store.LIDs.GetManyLIDsForPNs(ctx, pns)
+	return statusUsers(lids, types.HiddenUserServer), err
 }
 
 // findStatusPhoneNumbers returns the known phone numbers of the LIDs in jids.
@@ -204,7 +223,8 @@ func findStatusPhoneNumbers(cli *Client, ctx context.Context, jids []types.JID) 
 		}
 	}
 	if batch, ok := cli.Store.LIDs.(store.LIDBatchReverseStore); ok {
-		return batch.GetManyPNsForLIDs(ctx, lids)
+		pns, err := batch.GetManyPNsForLIDs(ctx, lids)
+		return statusUsers(pns, types.DefaultUserServer), err
 	}
 	pns := make(map[types.JID]types.JID)
 	for _, lid := range lids {
@@ -215,7 +235,7 @@ func findStatusPhoneNumbers(cli *Client, ctx context.Context, jids []types.JID) 
 			pns[lid] = pn
 		}
 	}
-	return pns, nil
+	return statusUsers(pns, types.DefaultUserServer), nil
 }
 
 var DefaultStatusPrivacy = []types.StatusPrivacy{{

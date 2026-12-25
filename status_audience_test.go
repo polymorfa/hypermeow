@@ -319,6 +319,97 @@ func TestStatusExclusionMatchesOtherForms(t *testing.T) {
 	}
 }
 
+// formLIDs returns the JIDs of a LID store in another form. With oneWay it has
+// no LID for the phone number of alice.
+type formLIDs struct {
+	*lidMapStub
+	form   func(types.JID) types.JID
+	oneWay bool
+}
+
+func (f formLIDs) GetManyLIDsForPNs(ctx context.Context, pns []types.JID) (map[types.JID]types.JID, error) {
+	found, err := f.lidMapStub.GetManyLIDsForPNs(ctx, pns)
+	for pn, lid := range found {
+		found[pn] = f.form(lid)
+	}
+	if f.oneWay {
+		delete(found, alicePN)
+	}
+	return found, err
+}
+
+func (f formLIDs) GetManyPNsForLIDs(ctx context.Context, lids []types.JID) (map[types.JID]types.JID, error) {
+	found, err := f.lidMapStub.GetManyPNsForLIDs(ctx, lids)
+	for lid, pn := range found {
+		found[lid] = f.form(pn)
+	}
+	return found, err
+}
+
+// A LID store may return its JIDs in any form.
+func TestStatusExclusionMatchesOtherFormsOfTheStore(t *testing.T) {
+	hosted := map[string]string{types.HiddenUserServer: types.HostedLIDServer, types.DefaultUserServer: types.HostedServer}
+	for name, form := range map[string]func(types.JID) types.JID{
+		"agent":  func(jid types.JID) types.JID { jid.RawAgent = 1; return jid },
+		"device": func(jid types.JID) types.JID { jid.Device = 3; return jid },
+		"hosted": func(jid types.JID) types.JID { jid.Server = hosted[jid.Server]; return jid },
+		"hosted device": func(jid types.JID) types.JID {
+			return types.JID{User: jid.User, Device: HostedDeviceID, Server: hosted[jid.Server]}
+		},
+		"device in the user": func(jid types.JID) types.JID { jid.User += ":3"; return jid },
+	} {
+		for _, excluded := range []types.JID{alicePN, aliceLID} {
+			for _, contact := range []types.JID{alicePN, aliceLID} {
+				for _, oneWay := range []bool{false, true} {
+					test := statusAudienceTest{
+						privacy: "blacklist", list: []types.JID{excluded}, contacts: []types.JID{contact, bobPN, bobLID},
+						mapped: map[string]string{alicePN.User: aliceLID.User, bobPN.User: bobLID.User},
+					}
+					cli, _ := test.client(t, waLog.Noop)
+					cli.Store.LIDs = formLIDs{newLIDMapStub(test.mapped), form, oneWay}
+					got, err := cli.getBroadcastListParticipants(context.Background(), types.StatusBroadcastJID)
+					if err != nil || !sameJIDs(got, bobLID, statusOwnLID) {
+						t.Errorf("%s, excluded %v, contact %v, one way %v: audience = %v, %v", name, excluded, contact, oneWay, got, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+// A status that would reach none of the people it is meant for is not sent. One
+// that is meant for nobody is.
+func TestStatusForUnresolvedAudience(t *testing.T) {
+	bot := types.NewJID("200000000000002", types.BotServer)
+	for name, test := range map[string]struct {
+		statusAudienceTest
+		fails bool
+	}{
+		"contacts without LID":  {statusAudienceTest{privacy: "contacts", contacts: []types.JID{alicePN, bobPN}}, true},
+		"whitelist without LID": {statusAudienceTest{privacy: "whitelist", list: []types.JID{alicePN}}, true},
+		"unsupported whitelist": {statusAudienceTest{privacy: "whitelist", list: []types.JID{bot}}, true},
+		"contacts who may be excluded": {
+			statusAudienceTest{privacy: "blacklist", list: []types.JID{alicePN}, contacts: []types.JID{bobLID, carolLID}}, true,
+		},
+		"one excluded, the other without LID": {
+			statusAudienceTest{privacy: "blacklist", list: []types.JID{aliceLID}, contacts: []types.JID{aliceLID, bobPN}}, true,
+		},
+		"no contacts":                           {statusAudienceTest{privacy: "contacts"}, false},
+		"no contacts, one excluded without LID": {statusAudienceTest{privacy: "blacklist", list: []types.JID{alicePN}}, false},
+		"everybody excluded":                    {statusAudienceTest{privacy: "blacklist", list: []types.JID{alicePN, bobLID}, contacts: []types.JID{alicePN, bobLID}}, false},
+		"empty whitelist":                       {statusAudienceTest{privacy: "whitelist", contacts: []types.JID{alicePN}}, false},
+		"only myself":                           {statusAudienceTest{privacy: "whitelist", list: []types.JID{statusOwnPN}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli, _ := test.client(t, waLog.Noop)
+			got, err := cli.getBroadcastListParticipants(context.Background(), types.StatusBroadcastJID)
+			if (err != nil) != test.fails || !test.fails && !sameJIDs(got, statusOwnLID) {
+				t.Fatalf("audience = %v, %v", got, err)
+			}
+		})
+	}
+}
+
 // An exclusion that names nobody known fails the send; a contact is left out.
 func TestStatusWithUnknownJIDForm(t *testing.T) {
 	for name, jid := range map[string]any{
@@ -365,12 +456,13 @@ func (l *warnRecorder) Warnf(msg string, args ...any) {
 
 func TestStatusAudienceLogsHowManyWereLeftOut(t *testing.T) {
 	test := statusAudienceTest{
-		privacy: "blacklist", list: []types.JID{pnDevice("15550000009", 0)}, contacts: []types.JID{alicePN, bobPN, carolLID},
+		privacy: "blacklist", list: []types.JID{pnDevice("15550000009", 0)}, contacts: []types.JID{alicePN, bobPN, carolLID, pnDevice("15550000005", 0)},
+		mapped: map[string]string{"15550000005": "200000000000005"},
 	}
 	log := &warnRecorder{Logger: waLog.Noop}
 	cli, _ := test.client(t, log)
 	got, err := cli.getBroadcastListParticipants(context.Background(), types.StatusBroadcastJID)
-	if err != nil || !slices.Equal(got, []types.JID{statusOwnLID}) {
+	if err != nil || !sameJIDs(got, lidDevice("200000000000005", 0), statusOwnLID) {
 		t.Fatalf("audience = %v, %v", got, err)
 	}
 	text := strings.Join(log.lines, "\n")
