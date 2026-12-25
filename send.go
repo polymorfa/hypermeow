@@ -273,7 +273,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 	}
 
 	isBotMode := isInlineBotMode || to.IsBot()
-	needsMessageSecret := isBotMode || cli.shouldIncludeReportingToken(message)
+	needsMessageSecret := isBotMode || needsReportingSecret(cli, message)
 	var extraParams nodeExtraParams
 	extraParams.guardedSend = req.GuardedSend
 
@@ -937,7 +937,7 @@ func (cli *Client) sendDM(
 	}
 	phash := participantListHashV2(allDevices)
 
-	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
+	if cli.shouldIncludeReportingToken(message) && to.ToNonAD() != ownID.ToNonAD() && message.GetMessageContextInfo().GetMessageSecret() != nil {
 		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(messagePlaintext, message, ownID, to, id))
 	}
 

@@ -31,6 +31,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Omit reporting tokens for self chats, pins, sender and admin revocations, and member label changes while retaining message secrets.
 - Classify round videos, locations, live locations and group invitations as media in outgoing message stanzas.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
