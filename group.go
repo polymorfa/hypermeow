@@ -486,14 +486,7 @@ func (cli *Client) GetGroupInfoFromInvite(ctx context.Context, jid, inviter type
 //
 // Note that this is specifically for invite messages, not invite links. Use JoinGroupWithLink for joining with chat.whatsapp.com links.
 func (cli *Client) JoinGroupWithInvite(ctx context.Context, jid, inviter types.JID, code string, expiration int64) error {
-	_, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{
-		Tag: "accept",
-		Attrs: waBinary.Attrs{
-			"code":       code,
-			"expiration": expiration,
-			"admin":      inviter,
-		},
-	})
+	_, err := cli.JoinGroupWithInviteResult(ctx, jid, inviter, code, expiration)
 	return err
 }
 
@@ -522,28 +515,8 @@ func (cli *Client) GetGroupInfoFromLink(ctx context.Context, code string) (*type
 
 // JoinGroupWithLink joins the group using the given invite link.
 func (cli *Client) JoinGroupWithLink(ctx context.Context, code string) (types.JID, error) {
-	resp, err := cli.sendGroupIQ(ctx, iqSet, types.GroupServerJID, waBinary.Node{
-		Tag: "invite",
-		Attrs: waBinary.Attrs{
-			"code": stripURLPrefix(code, InviteLinkPrefix),
-		},
-	})
-	if errors.Is(err, ErrIQGone) {
-		return types.EmptyJID, wrapIQError(ErrInviteLinkRevoked, err)
-	} else if errors.Is(err, ErrIQNotAcceptable) {
-		return types.EmptyJID, wrapIQError(ErrInviteLinkInvalid, err)
-	} else if err != nil {
-		return types.EmptyJID, err
-	}
-	membershipApprovalModeNode, ok := resp.GetOptionalChildByTag("membership_approval_request")
-	if ok {
-		return membershipApprovalModeNode.AttrGetter().JID("jid"), nil
-	}
-	groupNode, ok := resp.GetOptionalChildByTag("group")
-	if !ok {
-		return types.EmptyJID, &ElementMissingError{Tag: "group", In: "response to group link join query"}
-	}
-	return groupNode.AttrGetter().JID("jid"), nil
+	result, err := cli.JoinGroupWithLinkResult(ctx, code)
+	return result.JID, err
 }
 
 // GetJoinedGroups returns the list of groups the user is participating in.
