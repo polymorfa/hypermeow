@@ -1223,7 +1223,7 @@ func (cli *Client) preparePeerMessageNode(
 	encrypted, isPreKey, err := cli.encryptMessageForDevice(store.WithoutCachedSessions(ctx), plaintext, encryptionIdentity, nil, nil, nil)
 	timings.PeerEncrypt = time.Since(start)
 	if err != nil {
-		return nil, fmt.Errorf("failed to encrypt peer message for %s: %v", to, err)
+		return nil, fmt.Errorf("failed to encrypt peer message for %s: %w", to, err)
 	}
 	content := []waBinary.Node{{
 		Tag: "meta",
