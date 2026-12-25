@@ -11,14 +11,13 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
-- Report subgroup proposals, revocations and changes to the proposer’s number.
-- Include the requester, usernames, request method and parent community in group approval queues.
-- Leave a community or remove participants across linked groups with an individual result for each member.
-- List community subgroups, participant counts and pending proposals for new groups.
-- Preview a community subgroup and fetch group pictures using a private invitation or invite link.
-- Expose group settings, link and role changes, revoked invitations, suspension appeal state and property notifications. Add `SetGroupNoFrequentlyForwarded`.
-- Report group changes in order, including all applicants in membership requests and revocations. Invalidate named dirty groups before their next use.
-- Group join results for links, private invitations and community subgroups distinguish admission from pending approval.
+- `JoinGroupWithLinkResult`, `JoinGroupWithInviteResult` and `JoinSubGroup` say whether the user joined or is waiting for approval.
+- `events.GroupMembershipRequest` reports join requests that were made, cancelled or rejected. `GetGroupRequestParticipants` also returns the usernames, who made the request, how, and the community it came from.
+- `events.GroupInfo` reports more changes: member add, link and history sharing modes, forwarding limits, growth locks, suspension appeals, revoked invitations, roles in linked groups and every linked or unlinked group. `types.GroupInfo` has the matching settings, and `SetGroupNoFrequentlyForwarded` changes the forwarding limit.
+- `GetCommunitySubGroups`, `GetSubGroupParticipantCounts`, `GetSubGroupInfo` and `GetSubGroupSuggestions` read the groups of a community. `events.SubGroupSuggestionChange` reports suggestions that were made, withdrawn or moved to a new number.
+- `LeaveCommunity` leaves a community, and `RemoveCommunityParticipants` removes members from all of its groups with a result for each member.
+- `GetGroupPictureFromInvite` and `GetGroupPictureFromLink` get a group's picture before joining.
+- `events.GroupsDirty` reports groups that WhatsApp says are out of date. They are fetched again the next time they are needed.
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.
 - Add `Client.UploadStream` and `Client.UploadEncryptedStream`, which upload media from an `UploadSource` without holding the file in memory. `UploadStream` reads the source twice, to hash and then to upload, and refuses a source that changed in between. Documents whose encrypted length is above 50 MiB go up in WhatsApp Web's chunked form: one request per byte range, then a finalize request with `final_hash`. Only the current chunk is held in memory. Other media go up in one streamed request. On js/wasm, Go's Fetch transport reads each request body into memory before sending it, so there a single request holds the whole encrypted file and only the chunked form bounds memory. Each request has a timeout and a stall watchdog. Failed requests are retried as WhatsApp Web retries them, including its move to the fallback upload host. `FormatUploadURL` and `NewUploadMediaID` build upload URLs and media IDs as WhatsApp Web does. `MediaConnHost` now carries the host's fallback marker, fallback hostname and accepted upload types.
 - Add post-quantum (PQXDH) Signal for 1:1 chats, matching WhatsApp Web. `Client.GetPQSignalGates` supplies the served `pq_keys_upload`, `pq_1on1_message_enabled`, `pq_batch_upload_size` and `pq_max_keys_on_server` values; without it, nothing changes on the wire. When enabled, the client uploads signed ML-KEM-1024 prekeys and a last-resort key, replenishes them on `<pq_count>`, requests PQ bundles for 1:1 chat fanouts to LID devices, keeps PQ sessions beside classic ones (`store.WithPQSession`), marks PQ ciphertexts with `session_type="pq"` and adds `<pqkey>` to 1:1 retry receipts. Groups, sender keys, status, peer and bot messages stay classic. Incoming PQ messages decrypt whenever a matching Kyber key exists. `Client.EnsurePQPreKeys` runs the upload on demand. Shadow, remote-key and Messenger clients stay classic. SQL-backed stores upgrade to schema version 22, which adds `whatsmeow_kyber_pre_keys` and `whatsmeow_kyber_state`; custom stores opt in by implementing `store.KyberPreKeyStore`.
@@ -34,7 +33,8 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
-- Reject malformed group settings and failed join replies before reporting success or caching incomplete group metadata.
+- Handle every action in a group notification, in order, as its own event. One action that can't be read no longer hides the others.
+- Return an error when the server's answer to a group join is not a success, instead of reporting that the user joined.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 

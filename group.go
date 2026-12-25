@@ -823,6 +823,7 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 	group.ParticipantCount = ag.OptionalInt("size")
 	group.AddressingMode = types.AddressingMode(ag.OptionalString("addressing_mode"))
 
+	// Sending needs the participants, so a setting that can't be read must not fail the whole group.
 	for _, child := range groupNode.GetChildren() {
 		childAG := child.AttrGetter()
 		switch child.Tag {
@@ -846,16 +847,10 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 			group.IsEphemeral = true
 			group.DisappearingTimer = uint32(childAG.Uint64("expiration"))
 		case "member_add_mode":
-			modeBytes, ok := child.Content.([]byte)
-			if !ok || len(modeBytes) == 0 {
-				return &group, fmt.Errorf("invalid member add mode")
-			}
+			modeBytes, _ := child.Content.([]byte)
 			group.MemberAddMode = types.GroupMemberAddMode(modeBytes)
 		case "member_share_group_history_mode":
-			mode, ok := child.Content.([]byte)
-			if !ok || len(mode) == 0 {
-				return &group, fmt.Errorf("invalid history sharing mode")
-			}
+			mode, _ := child.Content.([]byte)
 			group.MemberShareGroupHistoryMode = string(mode)
 		case "no_frequently_forwarded":
 			group.NoFrequentlyForwarded = true
@@ -874,31 +869,20 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 		case "growth_locked":
 			lock, err := parseGrowthLock(childAG)
 			if err != nil {
-				return &group, err
+				cli.Log.Warnf("Ignoring growth lock of %s: %v", group.JID, err)
+				continue
 			}
 			group.GrowthLock = lock
 		case "appeal_status":
 			group.Appeal.Status = childAG.String("type")
-			if group.Appeal.Status == "" {
-				return &group, fmt.Errorf("invalid group appeal status")
-			}
 		case "appeal_update_time":
 			group.Appeal.UpdateTime = childAG.Int64("value")
-			if !childAG.OK() || group.Appeal.UpdateTime < 0 {
-				return &group, fmt.Errorf("invalid group appeal time")
-			}
 		case "membership_approval_request":
-			code, present := childAG.GetString("error", false)
-			if !childAG.OK() || (present && code != "304") {
-				return &group, fmt.Errorf("invalid membership approval request status")
-			}
-			group.MembershipApprovalRequest = !present
+			_, failed := child.Attrs["error"]
+			group.MembershipApprovalRequest = !failed
 		case "linked_parent":
 			group.LinkedParentName = childAG.OptionalString("subject")
 			group.LinkedParentJID = childAG.JID("jid")
-			if !childAG.OK() || !isGroupJID(group.LinkedParentJID) {
-				return &group, fmt.Errorf("invalid linked parent")
-			}
 		case "default_sub_group":
 			group.IsDefaultSubGroup = true
 		case "parent":
@@ -907,11 +891,8 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 		case "incognito":
 			group.IsIncognito = true
 		case "membership_approval_mode":
-			groupJoin, ok := child.GetOptionalChildByTag("group_join")
-			if !ok || (groupJoin.Attrs["state"] != "on" && groupJoin.Attrs["state"] != "off") {
-				return &group, fmt.Errorf("invalid membership approval mode")
-			}
-			group.IsJoinApprovalRequired = groupJoin.Attrs["state"] == "on"
+			groupJoin := child.GetChildByTag("group_join")
+			group.IsJoinApprovalRequired = groupJoin.AttrGetter().OptionalString("state") != "off"
 		case "suspended":
 			group.Suspended = true
 		default:

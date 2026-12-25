@@ -107,17 +107,20 @@ func TestGroupLinkedChanges(t *testing.T) {
 	}
 }
 
-func TestGroupMetadataRejectsMalformedState(t *testing.T) {
+func TestGroupMetadataKeepsParticipantsWithMalformedSettings(t *testing.T) {
 	cli := groupTestClient(t, nil)
+	member := waBinary.Node{Tag: "participant", Attrs: waBinary.Attrs{"jid": types.NewJID("1", types.HiddenUserServer)}}
 	for _, bad := range []waBinary.Node{
+		{Tag: "growth_locked", Attrs: waBinary.Attrs{"type": "invite"}},
 		{Tag: "membership_approval_mode", Attrs: waBinary.Attrs{"state": "on"}},
 		{Tag: "membership_approval_request", Attrs: waBinary.Attrs{"error": ""}},
 		{Tag: "linked_parent", Attrs: waBinary.Attrs{"jid": types.ServerJID}},
 		{Tag: "appeal_update_time", Attrs: waBinary.Attrs{"value": "-1"}},
 		{Tag: "member_add_mode", Content: "invalid"},
 	} {
-		if _, err := cli.parseGroupNode(&waBinary.Node{Tag: "group", Attrs: waBinary.Attrs{"id": "111"}, Content: []waBinary.Node{bad}}); err == nil {
-			t.Errorf("accepted malformed %s", bad.Tag)
+		group, err := cli.parseGroupNode(&waBinary.Node{Tag: "group", Attrs: waBinary.Attrs{"id": "111"}, Content: []waBinary.Node{bad, member}})
+		if err != nil || len(group.Participants) != 1 {
+			t.Errorf("malformed %s broke the group: %v, %v", bad.Tag, group, err)
 		}
 	}
 	if _, err := parseGroupJoin(&waBinary.Node{Content: []waBinary.Node{{Tag: "membership_approval_request", Attrs: waBinary.Attrs{"error": "403"}}}}, types.NewJID("111", types.GroupServer)); err == nil {
