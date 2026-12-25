@@ -61,12 +61,15 @@ func (cli *Client) keepAliveLoop(ctx, connCtx context.Context) {
 }
 
 func (cli *Client) sendKeepAlive(ctx context.Context) (isSuccess, shouldContinue bool) {
+	id := cli.generateRequestID()
 	respCh, err := cli.sendIQAsync(ctx, infoQuery{
+		ID:        id,
 		Namespace: "w:p",
 		Type:      "get",
 		To:        types.ServerJID,
 	})
 	if ctx.Err() != nil {
+		cancelResponseWaiter(cli, id, respCh)
 		return false, false
 	} else if err != nil {
 		cli.Log.Warnf("Failed to send keepalive: %v", err)
@@ -77,9 +80,11 @@ func (cli *Client) sendKeepAlive(ctx context.Context) (isSuccess, shouldContinue
 		// All good
 		return true, true
 	case <-time.After(KeepAliveResponseDeadline):
+		cancelResponseWaiter(cli, id, respCh)
 		cli.Log.Warnf("Keepalive timed out")
 		return false, true
 	case <-ctx.Done():
+		cancelResponseWaiter(cli, id, respCh)
 		return false, false
 	}
 }
