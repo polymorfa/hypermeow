@@ -464,6 +464,12 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Action:       mutation.Action.GetUserStatusMuteAction(),
 			FromFullSync: fullSync,
 		}
+	case appstate.IndexStatusPrivacy:
+		act := mutation.Action.GetStatusPrivacy()
+		if act == nil || act.Mode == nil {
+			return
+		}
+		eventToDispatch = &events.StatusAudience{Timestamp: ts, Action: act, FromFullSync: fullSync}
 	case appstate.IndexLabelEdit:
 		act := mutation.Action.GetLabelEditAction()
 		eventToDispatch = &events.LabelEdit{

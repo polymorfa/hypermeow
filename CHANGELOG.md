@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- `SetStatusMuted` and `appstate.BuildStatusMute` mute the status updates of a contact. `events.StatusAudience` reports changes to who can see the status updates of the user.
 - `GetAccountDisclosures` reads the policy notices of the account. `events.AccountNotice` and `events.AccountTOS` report notices that were answered on another device. Nothing is accepted automatically.
 - Add `Client.GetNewChatQuota` and `events.NewChatQuotaUpdate` for the limit of new chats that WhatsApp gives some accounts, with the counts as sent (-1 is no limit) and the subscription. Add `Client.GetAccountReachoutTimelock` to read the restriction that `events.NotifyAccountReachoutTimelock` reports. Both are informational and do not affect sending.
 - Report account notifications that were ignored before: `events.DefaultDisappearingTimer` when the timer for new chats changes on another device (fetched when the notification only says that it changed), `events.ContactNumberChange` when a contact changes their number, and `events.LIDChange` when a LID changes. The library does not move sessions or merge contacts for them. `Client.GetDefaultDisappearingTimer` reads the setting.
