@@ -22,20 +22,29 @@ func Prepare(secretKey []byte) (gcm cipher.AEAD, err error) {
 	return
 }
 
-func Decrypt(secretKey, iv, ciphertext, additionalData []byte) ([]byte, error) {
-	if gcm, err := Prepare(secretKey); err != nil {
+func prepareWithIV(secretKey, iv []byte) (cipher.AEAD, error) {
+	gcm, err := Prepare(secretKey)
+	if err != nil {
 		return nil, err
-	} else if plaintext, decryptErr := gcm.Open(nil, iv, ciphertext, additionalData); decryptErr != nil {
-		return nil, decryptErr
-	} else {
-		return plaintext, nil
 	}
+	if len(iv) != gcm.NonceSize() {
+		return nil, fmt.Errorf("invalid GCM IV length: got %d, want %d", len(iv), gcm.NonceSize())
+	}
+	return gcm, nil
+}
+
+func Decrypt(secretKey, iv, ciphertext, additionalData []byte) ([]byte, error) {
+	gcm, err := prepareWithIV(secretKey, iv)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Open(nil, iv, ciphertext, additionalData)
 }
 
 func Encrypt(secretKey, iv, plaintext, additionalData []byte) ([]byte, error) {
-	if gcm, err := Prepare(secretKey); err != nil {
+	gcm, err := prepareWithIV(secretKey, iv)
+	if err != nil {
 		return nil, err
-	} else {
-		return gcm.Seal(nil, iv, plaintext, additionalData), nil
 	}
+	return gcm.Seal(nil, iv, plaintext, additionalData), nil
 }

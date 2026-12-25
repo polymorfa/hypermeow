@@ -291,6 +291,9 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 	}
 	logEvt.Msg("Received app state mutation")
 
+	if len(mutation.Index) == 0 {
+		return
+	}
 	if len(mutation.Index) == 1 && mutation.Index[0] == appstate.IndexNCTSaltSync {
 		var err error
 		if mutation.Operation == waServerSync.SyncdMutation_SET {
@@ -465,6 +468,9 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			FromFullSync: fullSync,
 		}
 	case appstate.IndexLabelEdit:
+		if len(mutation.Index) < 2 || mutation.Index[1] == "" {
+			return
+		}
 		act := mutation.Action.GetLabelEditAction()
 		eventToDispatch = &events.LabelEdit{
 			Timestamp:    ts,
@@ -473,7 +479,7 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			FromFullSync: fullSync,
 		}
 	case appstate.IndexLabelAssociationChat:
-		if len(mutation.Index) < 3 {
+		if len(mutation.Index) < 3 || mutation.Index[1] == "" {
 			return
 		}
 		jid, _ = types.ParseJID(mutation.Index[2])
@@ -486,7 +492,7 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			FromFullSync: fullSync,
 		}
 	case appstate.IndexLabelAssociationMessage:
-		if len(mutation.Index) < 6 {
+		if len(mutation.Index) < 6 || mutation.Index[1] == "" {
 			return
 		}
 		jid, _ = types.ParseJID(mutation.Index[2])

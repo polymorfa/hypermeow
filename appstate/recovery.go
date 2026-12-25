@@ -61,6 +61,9 @@ func (proc *Processor) ProcessRecovery(ctx context.Context, recovery *waSyncdSna
 		if err != nil {
 			return nil, fmt.Errorf("failed to get key %x for mutation #%d: %w", mutation.GetKeyID(), i+1, err)
 		}
+		if len(mutation.GetMac()) != valueMACSize {
+			return nil, fmt.Errorf("invalid MAC length for mutation #%d: %d", i+1, len(mutation.GetMac()))
+		}
 		var parsedIndex []string
 		err = json.Unmarshal(mutation.GetValue().GetIndex(), &parsedIndex)
 		if err != nil {

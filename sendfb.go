@@ -183,6 +183,9 @@ func (cli *Client) SendFBMessage(
 	}
 	select {
 	case respNode = <-respChan:
+		if respNode == nil {
+			return resp, errResponseReplaced
+		}
 	case <-timeoutChan:
 		cli.cancelResponse(req.ID, respChan)
 		err = ErrMessageTimedOut
