@@ -334,4 +334,14 @@ func TestUserDeletionWithoutRoomForPending(t *testing.T) {
 	if len(backend.rows) != 0 || len(backend.identities) != 0 {
 		t.Fatalf("%d sessions and %d identities left", len(backend.rows), len(backend.identities))
 	}
+	// A deletion that fails now is not forgotten either.
+	backend.rows[address.String()] = cacheTestSession().Serialize()
+	backend.failSessions = errors.New("database is locked")
+	if err := device.DeleteUserIdentitiesAndSessions(ctx, address.Name()); !errors.Is(err, backend.failSessions) {
+		t.Fatalf("deletion returned %v", err)
+	}
+	backend.failSessions = nil
+	if found, err := device.ContainsSession(ctx, address); err != nil || found {
+		t.Fatalf("deleted session found = %v, %v", found, err)
+	}
 }

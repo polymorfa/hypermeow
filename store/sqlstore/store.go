@@ -364,22 +364,12 @@ const (
 	deleteAllSessionsQuery = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
 	deleteSessionQuery     = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
 
-	// What is already stored under the LID is newer than what is left under the
-	// phone number, so it stays. A session of a device that has another identity
-	// under the LID, in any scope, is not moved.
+	// Rows that exist under the LID too were merged before, see pn_migration.go.
 	migratePNToLIDSessionsQuery = `
 		INSERT INTO whatsmeow_sessions (our_jid, their_id, session)
 		SELECT our_jid, replace(their_id, $2, $3), session
-		FROM whatsmeow_sessions AS moved
-		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5 AND NOT EXISTS(
-			SELECT 1
-			FROM whatsmeow_identity_keys AS pn_key
-			INNER JOIN whatsmeow_identity_keys AS lid_key
-				ON lid_key.our_jid=pn_key.our_jid AND lid_key.their_id=replace(pn_key.their_id, $2, $3)
-			WHERE pn_key.our_jid=$1
-				AND pn_key.their_id=replace(replace(moved.their_id, '_status', ''), '_pq', '')
-				AND pn_key.identity<>lid_key.identity
-		)
+		FROM whatsmeow_sessions
+		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5
 		ON CONFLICT (our_jid, their_id) DO NOTHING
 	`
 	deleteAllIdentityKeysQuery      = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
@@ -654,6 +644,9 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 	var sessionsUpdated, identityKeysUpdated, senderKeysUpdated int64
 	lidSignal := lid.SignalAddressUser()
 	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		if err := s.mergeMigrationConflicts(ctx, pnSignal, lidSignal, lower, upper); err != nil {
+			return err
+		}
 		res, err := s.db.Exec(ctx, migratePNToLIDSessionsQuery, s.JID, pnSignal, lidSignal, lower, upper)
 		if err != nil {
 			return fmt.Errorf("failed to migrate sessions: %w", err)
