@@ -61,6 +61,17 @@ func TestFanoutKeepsLIDSessionStartedDuringLookup(t *testing.T) {
 // A contact saved by phone number has a session there. Its status goes to the
 // LID with that session, without a prekey request.
 func TestStatusUsesSessionOfPhoneNumber(t *testing.T) {
+	for name, list := range map[string][]types.JID{
+		"contact":                {},
+		"listed by phone number": {alicePN},
+		"listed by LID first":    {aliceLID, alicePN},
+	} {
+		t.Run(name, func(t *testing.T) { testStatusUsesSessionOfPhoneNumber(t, list) })
+	}
+}
+
+func testStatusUsesSessionOfPhoneNumber(t *testing.T, list []types.JID) {
+	t.Helper()
 	ctx := context.Background()
 	cli := NewClient(newSQLTestDevice(t, pnDevice("15550000001", 7), lidDevice("100000000000001", 7)), waLog.Noop)
 	peer := newPQPeer(t, alicePN, true)
@@ -74,11 +85,17 @@ func TestStatusUsesSessionOfPhoneNumber(t *testing.T) {
 	for _, jid := range []types.JID{aliceLID, cli.getOwnLID().ToNonAD()} {
 		putBoundedCache(ensureMap(&cli.userDevicesCache), jid, deviceCache{devices: []types.JID{jid}}, maxUserDeviceCacheEntries)
 	}
+	privacy := waBinary.Node{Tag: "list", Attrs: waBinary.Attrs{"type": "contacts", "default": "true"}}
+	if len(list) > 0 {
+		var users []waBinary.Node
+		for _, jid := range list {
+			users = append(users, waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": jid}})
+		}
+		privacy.Attrs["type"], privacy.Content = "whitelist", users
+	}
 	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
 		if node.AttrGetter().String("xmlns") == "status" {
-			return iqResult(node, waBinary.Node{Tag: "privacy", Content: []waBinary.Node{
-				{Tag: "list", Attrs: waBinary.Attrs{"type": "contacts", "default": "true"}},
-			}})
+			return iqResult(node, waBinary.Node{Tag: "privacy", Content: []waBinary.Node{privacy}})
 		}
 		return iqError(node)
 	})
@@ -131,5 +148,67 @@ func TestFanoutWithoutMigrationSupport(t *testing.T) {
 	nodes, err := fanouts["v2"](context.Background(), cli, pn)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("%d nodes, %v", len(nodes), err)
+	}
+}
+
+// Sessions with the same device exist under its phone number and its LID. After
+// the move the client reads the peer's newest session and then sends with it,
+// whichever address that was, also if the peer was reinstalled in between.
+func TestMigrationKeepsNewestSession(t *testing.T) {
+	ctx := context.Background()
+	pn, lid := pnDevice("15550000002", 2), lidDevice("200000000000002", 2)
+	for name, test := range map[string]struct {
+		older, newer types.JID
+		reinstalled  bool
+	}{
+		"phone number is newer": {lid, pn, false},
+		"LID is newer":          {pn, lid, false},
+		"phone number is newer, after a reinstallation": {lid, pn, true},
+		"LID is newer, after a reinstallation":          {pn, lid, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli := NewClient(newSQLTestDevice(t, pnDevice("15550000001", 7), lidDevice("100000000000001", 7)), waLog.Noop)
+			peer := newPQPeer(t, test.older, true)
+			start := func(jid types.JID) {
+				t.Helper()
+				peer.jid = jid
+				peer.startSession(t, cli, ctx)
+				node, _, err := cli.encryptMessageForDevice(ctx, []byte("start"), jid, nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = decryptAs(peer.device, cli.getOwnLID(), *node); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start(test.older)
+			if test.reinstalled {
+				peer = newPQPeer(t, test.newer, true)
+			} else {
+				var err error
+				if peer.preKey, err = peer.device.PreKeys.GenOnePreKey(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start(test.newer)
+			ciphertext, err := peer.cipher(cli.getOwnLID()).Encrypt(ctx, padMessage([]byte("hello")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = cli.Store.MigratePNToLID(ctx, pn, lid); err != nil {
+				t.Fatal(err)
+			}
+			enc := waBinary.Node{Tag: "enc", Attrs: waBinary.Attrs{"type": "msg"}, Content: ciphertext.Serialize()}
+			if got, err := decryptAs(cli.Store, lid, enc); err != nil || got != "hello" {
+				t.Fatalf("client read %q, %v", got, err)
+			}
+			node, _, err := cli.encryptMessageForDevice(ctx, []byte("answer"), lid, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := decryptAs(peer.device, cli.getOwnLID(), *node); err != nil {
+				t.Fatalf("peer read %q, %v", got, err)
+			}
+		})
 	}
 }

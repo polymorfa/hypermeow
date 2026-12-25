@@ -167,13 +167,15 @@ func resolveStatusAudience(cli *Client, ctx context.Context, audienceList, exclu
 		}
 		if lid.IsEmpty() {
 			withoutLID++
-		} else if _, ok := skip[lid]; !ok {
-			if jid != lid {
-				// The fanout only sees the LID, so it can not find these sessions.
-				if err = moveSessionsToLID(cli, ctx, jid, lid); err != nil {
-					return nil, fmt.Errorf("failed to prepare sessions of %s: %w", jid, err)
-				}
+			continue
+		} else if jid != lid {
+			// The fanout only sees the LID, so it can not find these sessions. They
+			// may exist also if the contact is saved by LID too.
+			if err = moveSessionsToLID(cli, ctx, jid, lid); err != nil {
+				return nil, fmt.Errorf("failed to prepare sessions of %s: %w", jid, err)
 			}
+		}
+		if _, ok := skip[lid]; !ok {
 			skip[lid] = struct{}{}
 			recipients = append(recipients, lid)
 		}

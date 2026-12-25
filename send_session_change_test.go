@@ -10,6 +10,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -156,7 +157,9 @@ func newSQLTestDevice(t *testing.T, pn, lid types.JID) *store.Device {
 	t.Helper()
 	ctx := context.Background()
 	container, err := sqlstore.New(ctx, "sqlite3", "file:"+t.TempDir()+"/test.db?_foreign_keys=on", waLog.Noop)
-	if err != nil {
+	if err != nil && strings.Contains(err.Error(), "requires cgo") {
+		t.Skip(err)
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = container.Close() })
