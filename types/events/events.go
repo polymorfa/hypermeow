@@ -648,6 +648,35 @@ type PrivacySettings struct {
 	StickersChanged     bool
 }
 
+// DefaultDisappearingTimer is emitted when the user changes the disappearing message timer for new chats on another device.
+//
+// Notifications can arrive out of order: ignore an event with a SetAt before the one that's already known.
+type DefaultDisappearingTimer struct {
+	types.DefaultDisappearingTimer
+}
+
+// ContactNumberChange is emitted when a contact changes their phone number.
+//
+// The library doesn't move anything from the old number to the new one.
+type ContactNumberChange struct {
+	Timestamp time.Time
+
+	OldJID types.JID // The previous phone number.
+	NewJID types.JID // The new phone number.
+	OldLID types.JID // The LID the user had with the old phone number. May be empty.
+	NewLID types.JID // The LID the user has with the new phone number. May be empty.
+}
+
+// LIDChange is emitted when the server says that the LID of a user has changed.
+//
+// It doesn't say anything about the phone number. The library doesn't move anything from the old LID to the new one.
+type LIDChange struct {
+	Mex MexNotificationData `json:"-"`
+
+	Old types.JID `json:"old"`
+	New types.JID `json:"new"`
+}
+
 // OfflineSyncPreview is emitted right after connecting if the server is going to send events that the client missed during downtime.
 type OfflineSyncPreview struct {
 	Total int
