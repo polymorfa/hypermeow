@@ -205,3 +205,22 @@ type GroupRevokedInvite struct {
 	JID        JID
 	Expiration time.Time
 }
+
+// CommunitySubGroup describes a group listed in a community.
+type CommunitySubGroup struct {
+	GroupLinkTarget
+	GeneralChat               bool
+	IsJoinApprovalRequired    bool
+	MembershipApprovalRequest bool
+}
+
+// CommunitySubGroupSuggestion is a pending proposal for a new subgroup.
+type CommunitySubGroupSuggestion struct {
+	JID              JID
+	Creator          JID
+	Subject          string
+	Description      string
+	CreatedAt        time.Time
+	HiddenGroup      bool
+	ParticipantCount *int
+}

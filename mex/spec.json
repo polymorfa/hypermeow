@@ -41,6 +41,21 @@
       "documentId": "9546992575408789",
       "kind": "query",
       "responseDiscriminator": "xwa_product_catalog_get_single_collection"
+    },
+    "FetchAllSubgroups": {
+      "documentId": "9935467776504344",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_group_query_by_id"
+    },
+    "QuerySubgroupParticipantCount": {
+      "documentId": "24079399904996141",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_group_query_by_id"
+    },
+    "FetchSubgroupSuggestions": {
+      "documentId": "23972005349071865",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_group_query_by_id"
     }
   }
 }
