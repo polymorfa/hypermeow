@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add `Client.BuildCaptionEdit` and `ApplyMessageEdit` for caption and text edits ordered by the sender’s millisecond timestamp.
 - Add `CanForwardMessage` and `BuildForward` with forwarding scores and destination timers. `WithDisappearingSetting` carries the setting time and initiator.
 - Add `Client.BuildQuoteContext` and `WrapMessage` for replies, group mentions, view-once voice notes and captioned documents.
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.
