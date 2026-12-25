@@ -862,7 +862,10 @@ func TestParseGroupParticipantRequestsReturnsUsernamesByStableLID(t *testing.T) 
 		}},
 	}
 
-	requests, usernames := parseGroupParticipantRequests(nodes)
+	requests, usernames, err := parseGroupParticipantRequests(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(requests) != 2 || requests[0].JID != lid || requests[1].JID != pn {
 		t.Fatalf("participant requests = %#v", requests)
 	}
