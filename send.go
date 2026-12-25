@@ -1594,7 +1594,8 @@ func needsLID(jid types.JID) bool {
 
 // lookUpMissingLIDs asks the server for the LIDs of devices known by phone
 // number, like WAWebManagePhoneNumberMappingJob, and returns whether it stored
-// any. It also returns an error if the server failed to look up some of them.
+// any. Users the server has no LID for, or answers with an error, are left out
+// (WAWebUsyncLid).
 func lookUpMissingLIDs(cli *Client, ctx context.Context, devices []types.JID) (bool, error) {
 	users := make([]types.JID, 0, len(devices))
 	seen := make(map[string]struct{}, len(devices))
@@ -1608,39 +1609,42 @@ func lookUpMissingLIDs(cli *Client, ctx context.Context, devices []types.JID) (b
 	if err != nil {
 		return false, err
 	}
-	// The error is for the whole query (WAWebUSync) or for one user (WAWebUsyncLid).
-	var lookupErr error
-	failed := func(lidNode *waBinary.Node) bool {
-		_, hasError := lidNode.GetOptionalChildByTag("error")
-		if hasError && lookupErr == nil {
-			lookupErr = fmt.Errorf("server failed to look up LIDs: %w", parseIQError(lidNode))
-		}
-		return hasError
-	}
 	if result, ok := usync.GetOptionalChildByTag("result", "lid"); ok {
-		failed(&result)
+		// The error is for the whole query (WAWebUSync).
+		if _, failed := result.GetOptionalChildByTag("error"); failed {
+			return false, fmt.Errorf("server failed to look up LIDs: %w", parseIQError(&result))
+		}
 	}
 	list, ok := usync.GetOptionalChildByTag("list")
-	if !ok && lookupErr == nil {
+	if !ok {
 		return false, &ElementMissingError{Tag: "list", In: "response to usync query"}
 	}
 	var mappings []store.LIDMapping
+	var firstError error
+	failures := 0
 	for _, user := range list.GetChildren() {
 		pn := user.AttrGetter().OptionalJIDOrEmpty("jid").ToNonAD()
-		lidNode, ok := user.GetOptionalChildByTag("lid")
-		if _, requested := seen[pn.User]; !ok || !requested || pn.Server != types.DefaultUserServer || failed(&lidNode) {
+		lidNode := user.GetChildByTag("lid")
+		if _, requested := seen[pn.User]; !requested || pn.Server != types.DefaultUserServer {
+			continue
+		} else if _, failed := lidNode.GetOptionalChildByTag("error"); failed {
+			if failures++; firstError == nil {
+				firstError = parseIQError(&lidNode)
+			}
 			continue
 		}
 		if lid := lidNode.AttrGetter().OptionalJIDOrEmpty("val").ToNonAD(); lid.Server == types.HiddenUserServer {
 			mappings = append(mappings, store.LIDMapping{PN: pn, LID: lid})
 		}
 	}
-	if len(mappings) == 0 {
-		return false, lookupErr
-	} else if err = cli.Store.LIDs.PutManyLIDMappings(ctx, mappings); err != nil {
-		return false, err
+	if failures > 0 {
+		cli.Log.Warnf("Server failed to look up the LIDs of %d phone numbers, first error: %v", failures, firstError)
 	}
-	return true, lookupErr
+	if len(mappings) == 0 {
+		return false, nil
+	}
+	err = cli.Store.LIDs.PutManyLIDMappings(ctx, mappings)
+	return err == nil, err
 }
 
 // dropOvertakenNodes removes the <to> nodes encrypted with an overtaken session

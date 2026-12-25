@@ -59,6 +59,7 @@ type statusAudienceTest struct {
 	onServer   map[string]types.JID // LIDs the server returns
 	serverFail bool
 	lidErr     string // user whose LID the server answers with an error, or "all"
+	noPrivacy  bool   // the server answers without <privacy>
 	storeErr   error
 	reverseErr bool
 }
@@ -101,6 +102,9 @@ func (st *statusAudienceTest) client(t *testing.T, log waLog.Logger) (*Client, *
 	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
 		switch node.AttrGetter().String("xmlns") {
 		case "status":
+			if st.noPrivacy {
+				return iqResult(node)
+			}
 			var users []waBinary.Node
 			for _, jid := range st.list {
 				users = append(users, waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": jid}})
@@ -197,6 +201,20 @@ func TestStatusAudience(t *testing.T) {
 			},
 			[]types.JID{bobLID},
 		},
+		"server error for the LID of one contact": {
+			statusAudienceTest{
+				privacy: "contacts", contacts: []types.JID{alicePN, bobPN, carolLID},
+				onServer: map[string]types.JID{bobPN.User: bobLID}, lidErr: alicePN.User,
+			},
+			[]types.JID{bobLID, carolLID},
+		},
+		"server error for the LID of an excluded phone number": {
+			statusAudienceTest{
+				privacy: "blacklist", list: []types.JID{alicePN}, contacts: []types.JID{alicePN, aliceLID, bobPN},
+				onServer: map[string]types.JID{bobPN.User: bobLID}, lidErr: alicePN.User,
+			},
+			[]types.JID{bobLID},
+		},
 		"excluded LID without phone number": {
 			statusAudienceTest{
 				privacy: "blacklist", list: []types.JID{aliceLID}, contacts: []types.JID{alicePN, bobPN, carolLID},
@@ -240,8 +258,8 @@ func TestStatusAudienceErrorsFailTheSend(t *testing.T) {
 		"LID query answered with an error": {
 			privacy: "blacklist", list: []types.JID{alicePN}, contacts: []types.JID{bobLID}, mapped: map[string]string{bobPN.User: bobLID.User}, lidErr: "all",
 		},
-		"LID of one user answered with an error": {
-			privacy: "blacklist", list: []types.JID{alicePN}, contacts: []types.JID{bobPN}, onServer: map[string]types.JID{bobPN.User: bobLID}, lidErr: alicePN.User,
+		"no privacy settings in the answer": {
+			noPrivacy: true, contacts: []types.JID{aliceLID},
 		},
 		"unknown privacy type": {
 			privacy: "something-new", list: []types.JID{alicePN}, contacts: []types.JID{aliceLID},

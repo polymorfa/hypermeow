@@ -241,7 +241,10 @@ func (cli *Client) GetStatusPrivacy(ctx context.Context) ([]types.StatusPrivacy,
 		}
 		return nil, err
 	}
-	privacyLists := resp.GetChildByTag("privacy")
+	privacyLists, ok := resp.GetOptionalChildByTag("privacy")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "privacy", In: "response to status privacy query"}
+	}
 	var outputs []types.StatusPrivacy
 	for _, list := range privacyLists.GetChildren() {
 		if list.Tag != "list" {
