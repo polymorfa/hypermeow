@@ -58,6 +58,8 @@ type statusAudienceTest struct {
 	mapped     map[string]string    // known PN to LID users
 	onServer   map[string]types.JID // LIDs the server returns
 	serverFail bool
+	lidErr     string // user whose LID the server answers with an error, or "all"
+	noPrivacy  bool   // the server answers without <privacy>
 	storeErr   error
 	reverseErr bool
 }
@@ -100,6 +102,9 @@ func (st *statusAudienceTest) client(t *testing.T, log waLog.Logger) (*Client, *
 	sent := installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
 		switch node.AttrGetter().String("xmlns") {
 		case "status":
+			if st.noPrivacy {
+				return iqResult(node)
+			}
 			var users []waBinary.Node
 			for _, jid := range st.list {
 				users = append(users, waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": jid}})
@@ -116,14 +121,24 @@ func (st *statusAudienceTest) client(t *testing.T, log waLog.Logger) (*Client, *
 				user := waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": jid}}
 				if lid, ok := st.onServer[jid.User]; ok {
 					user.Content = []waBinary.Node{{Tag: "lid", Attrs: waBinary.Attrs{"val": lid}}}
+				} else if st.lidErr == jid.User {
+					user.Content = []waBinary.Node{lidErrorNode()}
 				}
 				users = append(users, user)
+			}
+			if st.lidErr == "all" {
+				return usyncLIDError(node)
 			}
 			return usyncResult(node, users...)
 		}
 		return iqResult(node)
 	})
 	return cli, sent
+}
+
+func sameJIDs(got []types.JID, want ...types.JID) bool {
+	byUser := func(a, b types.JID) int { return strings.Compare(a.String(), b.String()) }
+	return slices.Equal(slices.SortedFunc(slices.Values(got), byUser), slices.SortedFunc(slices.Values(want), byUser))
 }
 
 func TestStatusAudience(t *testing.T) {
@@ -186,6 +201,20 @@ func TestStatusAudience(t *testing.T) {
 			},
 			[]types.JID{bobLID},
 		},
+		"server error for the LID of one contact": {
+			statusAudienceTest{
+				privacy: "contacts", contacts: []types.JID{alicePN, bobPN, carolLID},
+				onServer: map[string]types.JID{bobPN.User: bobLID}, lidErr: alicePN.User,
+			},
+			[]types.JID{bobLID, carolLID},
+		},
+		"server error for the LID of an excluded phone number": {
+			statusAudienceTest{
+				privacy: "blacklist", list: []types.JID{alicePN}, contacts: []types.JID{alicePN, aliceLID, bobPN},
+				onServer: map[string]types.JID{bobPN.User: bobLID}, lidErr: alicePN.User,
+			},
+			[]types.JID{bobLID},
+		},
 		"excluded LID without phone number": {
 			statusAudienceTest{
 				privacy: "blacklist", list: []types.JID{aliceLID}, contacts: []types.JID{alicePN, bobPN, carolLID},
@@ -208,11 +237,7 @@ func TestStatusAudience(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			byUser := func(a, b types.JID) int { return strings.Compare(a.String(), b.String()) }
-			want := append([]types.JID{statusOwnLID}, test.want...)
-			slices.SortFunc(got, byUser)
-			slices.SortFunc(want, byUser)
-			if !slices.Equal(got, want) {
+			if want := append(test.want, statusOwnLID); !sameJIDs(got, want...) {
 				t.Fatalf("audience = %v, want %v", got, want)
 			}
 		})
@@ -230,6 +255,12 @@ func TestStatusAudienceErrorsFailTheSend(t *testing.T) {
 		"server lookup": {
 			privacy: "blacklist", list: []types.JID{alicePN}, contacts: []types.JID{aliceLID}, serverFail: true,
 		},
+		"LID query answered with an error": {
+			privacy: "blacklist", list: []types.JID{alicePN}, contacts: []types.JID{bobLID}, mapped: map[string]string{bobPN.User: bobLID.User}, lidErr: "all",
+		},
+		"no privacy settings in the answer": {
+			noPrivacy: true, contacts: []types.JID{aliceLID},
+		},
 		"unknown privacy type": {
 			privacy: "something-new", list: []types.JID{alicePN}, contacts: []types.JID{aliceLID},
 		},
@@ -244,6 +275,80 @@ func TestStatusAudienceErrorsFailTheSend(t *testing.T) {
 			}
 			if slices.ContainsFunc(sent.nodes, func(node *waBinary.Node) bool { return node.Tag == "message" }) {
 				t.Fatal("status was sent")
+			}
+		})
+	}
+}
+
+// The same person in another form of the JID, in the list and in the contacts.
+func TestStatusExclusionMatchesOtherForms(t *testing.T) {
+	forms := []types.JID{
+		alicePN, aliceLID, pnDevice(alicePN.User, 3), lidDevice(aliceLID.User, 3),
+		{User: alicePN.User, Server: types.LegacyUserServer},
+		{User: alicePN.User, Device: 3, Server: types.LegacyUserServer},
+		{User: alicePN.User + ":3", Server: types.LegacyUserServer},
+		{User: alicePN.User, RawAgent: 1, Device: 3, Server: types.DefaultUserServer},
+		{User: alicePN.User, Server: types.HostedServer},
+		{User: alicePN.User, Device: HostedDeviceID, Server: types.HostedServer},
+		{User: aliceLID.User, Server: types.HostedLIDServer},
+		{User: aliceLID.User, Device: HostedDeviceID, Server: types.HostedLIDServer},
+	}
+	for _, excluded := range forms {
+		for _, contact := range forms {
+			test := statusAudienceTest{
+				privacy: "blacklist", list: []types.JID{excluded}, contacts: []types.JID{contact, bobPN},
+				mapped: map[string]string{alicePN.User: aliceLID.User, bobPN.User: bobLID.User},
+			}
+			cli, _ := test.client(t, waLog.Noop)
+			got, err := cli.getBroadcastListParticipants(context.Background(), types.StatusBroadcastJID)
+			if err != nil || !sameJIDs(got, bobLID, statusOwnLID) {
+				t.Errorf("excluded %#v, contact %#v: audience = %v, %v", excluded, contact, got, err)
+			}
+		}
+		for privacy, test := range map[string]statusAudienceTest{
+			"contacts":  {contacts: []types.JID{excluded}},
+			"whitelist": {list: []types.JID{excluded}},
+		} {
+			test.privacy, test.mapped = privacy, map[string]string{alicePN.User: aliceLID.User}
+			cli, _ := test.client(t, waLog.Noop)
+			got, err := cli.getBroadcastListParticipants(context.Background(), types.StatusBroadcastJID)
+			if err != nil || !sameJIDs(got, aliceLID, statusOwnLID) {
+				t.Errorf("%s with %#v: audience = %v, %v", privacy, excluded, got, err)
+			}
+		}
+	}
+}
+
+// An exclusion that names nobody known fails the send; a contact is left out.
+func TestStatusWithUnknownJIDForm(t *testing.T) {
+	for name, jid := range map[string]any{
+		"bot": types.NewJID("200000000000002", types.BotServer), "interop": types.NewJID("200000000000002", types.InteropServer),
+		"group": types.NewJID("120363000000000000", types.GroupServer), "no user": types.NewJID("", types.DefaultUserServer),
+		"not a number": types.NewJID("+15550000002", types.DefaultUserServer), "two devices": types.NewJID("15550000002:3:4", types.DefaultUserServer),
+		"text": "15550000002", "missing": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			test := statusAudienceTest{privacy: "blacklist", contacts: []types.JID{aliceLID, bobLID}}
+			cli, _ := test.client(t, waLog.Noop)
+			user := waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{}}
+			if jid != nil {
+				user.Attrs["jid"] = jid
+			}
+			installIQResponder(t, cli, func(node *waBinary.Node) *waBinary.Node {
+				return iqResult(node, waBinary.Node{Tag: "privacy", Content: []waBinary.Node{
+					{Tag: "list", Attrs: waBinary.Attrs{"type": test.privacy, "default": "true"}, Content: []waBinary.Node{user}},
+				}})
+			})
+			if got, err := cli.getBroadcastListParticipants(context.Background(), types.StatusBroadcastJID); err == nil {
+				t.Fatalf("no error, audience = %v", got)
+			}
+			if jid, ok := jid.(types.JID); ok {
+				test = statusAudienceTest{privacy: "contacts", contacts: []types.JID{jid, bobLID}}
+				cli, _ = test.client(t, waLog.Noop)
+				got, err := cli.getBroadcastListParticipants(context.Background(), types.StatusBroadcastJID)
+				if err != nil || !sameJIDs(got, bobLID, statusOwnLID) {
+					t.Fatalf("audience = %v, %v", got, err)
+				}
 			}
 		})
 	}

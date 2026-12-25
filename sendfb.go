@@ -542,13 +542,17 @@ func (cli *Client) encryptMessageForDevicesV3(
 
 	sessionAddressToJID := make(map[string]types.JID, len(allDevices))
 	sessionAddresses := make([]string, 0, len(allDevices))
+	scope := store.SignalSessionAddress(ctx, "")
 	for _, jid := range allDevices {
 		if jid == ownID {
 			continue
 		}
-		addr := jid.SignalAddress().String()
+		addr := jid.SignalAddress().String() + scope
 		sessionAddresses = append(sessionAddresses, addr)
 		sessionAddressToJID[addr] = jid
+	}
+	if len(sessionAddresses) == 0 {
+		return participantNodes, nil
 	}
 	existingSessions, cachedCtx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
 	if err != nil {
@@ -562,6 +566,7 @@ func (cli *Client) encryptMessageForDevicesV3(
 	}
 	bundles := cli.fetchPreKeysNoError(ctx, retryDevices)
 	nodeSessions := sessionAddresses[:0] // no longer needed for the prefetch
+	var again []types.JID
 
 	for _, jid := range allDevices {
 		if jid == ownID {
@@ -571,35 +576,66 @@ func (cli *Client) encryptMessageForDevicesV3(
 		if jid.User == ownID.User {
 			dsmForDevice = dsm
 		}
-		encrypted, err := cli.encryptMessageForDeviceAndWrapV3(cachedCtx, payload, skdm, dsmForDevice, jid, bundles[jid], encAttrs)
+		sessionAddress := jid.SignalAddress().String() + scope
+		encrypted, err := encryptMessageForFanoutDeviceV3(cli, cachedCtx, payload, skdm, dsmForDevice, jid, bundles[jid], encAttrs)
 		if err != nil {
-			// TODO return these errors if it's a fatal one (like context cancellation or database)
+			if existingSessions[sessionAddress] && sessionIsGone(err) {
+				again = append(again, jid)
+				continue
+			}
 			cli.Log.Warnf("Failed to encrypt %s for %s: %v", id, jid, err)
-			if ctx.Err() != nil || errors.Is(err, store.ErrSessionCacheInvalidated) {
+			if failsFanout(ctx, err) {
 				return nil, err
 			}
 			continue
 		}
 		participantNodes = append(participantNodes, *encrypted)
-		nodeSessions = append(nodeSessions, jid.SignalAddress().String())
+		nodeSessions = append(nodeSessions, sessionAddress)
 	}
 	overtaken, err := cli.Store.SaveCachedSessions(cachedCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save cached sessions: %w", err)
 	}
-	if len(overtaken) == 0 {
+	if len(overtaken) == 0 && len(again) == 0 {
 		return participantNodes, nil
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	participantNodes, again := dropOvertakenNodes(participantNodes, nodeSessions, overtaken)
+	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
 	cli.Log.Debugf("Encrypting %s again for %d devices whose session changed", id, len(again))
 	more, err := cli.encryptMessageForDevicesV3(ctx, again, ownID, id, payload, skdm, dsm, encAttrs)
 	if err != nil {
 		return nil, err
 	}
 	return append(participantNodes, more...), nil
+}
+
+// encryptMessageForFanoutDeviceV3 does not use the bundle if a session exists by
+// now: the peer started one meanwhile, or the device is listed twice.
+func encryptMessageForFanoutDeviceV3(
+	cli *Client,
+	ctx context.Context,
+	payload *waMsgTransport.MessageTransport_Payload,
+	skdm *waMsgTransport.MessageTransport_Protocol_Ancillary_SenderKeyDistributionMessage,
+	dsm *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage,
+	to types.JID,
+	bundle *prekey.Bundle,
+	encAttrs waBinary.Attrs,
+) (node *waBinary.Node, err error) {
+	if bundle == nil {
+		return cli.encryptMessageForDeviceAndWrapV3(ctx, payload, skdm, dsm, to, nil, encAttrs)
+	}
+	err = cli.Store.WithSessionStateLock(ctx, func(ctx context.Context) error {
+		if exists, err := cli.Store.ContainsSession(ctx, to.SignalAddress()); err != nil {
+			return err
+		} else if exists {
+			bundle = nil
+		}
+		node, err = cli.encryptMessageForDeviceAndWrapV3(ctx, payload, skdm, dsm, to, bundle, encAttrs)
+		return err
+	})
+	return
 }
 
 func (cli *Client) encryptMessageForDeviceAndWrapV3(

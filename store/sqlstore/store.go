@@ -592,6 +592,16 @@ func (s *SQLStore) DeleteSession(ctx context.Context, address string) error {
 	return err
 }
 
+// NeedsPNMigration returns false when MigratePNToLID has nothing to do for pn,
+// because it already ran or recently found nothing. It does no query.
+func (s *SQLStore) NeedsPNMigration(pn types.JID) bool {
+	pnSignal := pn.SignalAddressUser()
+	s.migratedPNSessionsCacheLock.Lock()
+	defer s.migratedPNSessionsCacheLock.Unlock()
+	_, migrated := s.migratedPNSessionsCache[pnSignal]
+	return !migrated && !time.Now().Before(s.emptyPNMigrationCache[pnSignal])
+}
+
 func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error {
 	// Migration also owns its commit boundary and completion cache. It cannot
 	// report completion from a nested callback before the outer commit occurs.

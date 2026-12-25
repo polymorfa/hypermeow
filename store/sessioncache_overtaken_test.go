@@ -7,12 +7,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/polymorfa/libsignal-protocol-go/protocol"
 	"github.com/polymorfa/libsignal-protocol-go/state/record"
+
+	"github.com/polymorfa/hypermeow/types"
 )
 
 func (s *resetSessionStore) PutSession(_ context.Context, address string, data []byte) error {
@@ -26,6 +30,29 @@ func (s *resetSessionStore) GetSession(_ context.Context, address string) ([]byt
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return bytes.Clone(s.rows[address]), nil
+}
+
+func (s *resetSessionStore) deletePrefix(user string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.rows, func(address string, _ []byte) bool { return strings.HasPrefix(address, user+":") })
+}
+
+func (s *resetSessionStore) DeleteAllSessions(_ context.Context, user string) error {
+	s.deletePrefix(user)
+	return nil
+}
+
+func (s *resetSessionStore) MigratePNToLID(_ context.Context, pn, lid types.JID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for address, row := range maps.Clone(s.rows) {
+		if device, ok := strings.CutPrefix(address, pn.SignalAddressUser()+":"); ok {
+			s.rows[lid.SignalAddressUser()+":"+device] = row
+			delete(s.rows, address)
+		}
+	}
+	return nil
 }
 
 func overtakenTestSession(counter uint32) *record.Session {
@@ -145,3 +172,152 @@ func TestAbandonedSessionCachesAreForgotten(t *testing.T) {
 		t.Fatalf("stored cache still listed: %v", err)
 	}
 }
+
+// Deleting or moving all sessions of a user reaches every scope of every open cache.
+func TestCachedSessionsOfChangedUser(t *testing.T) {
+	ctx := context.Background()
+	pn := types.JID{User: "15550000002", Device: 1, Server: types.DefaultUserServer}
+	lid := types.JID{User: "200000000000002", Device: 1, Server: types.HiddenUserServer}
+	scopes := []string{"", statusSessionSuffix, pqSessionSuffix}
+	other := protocol.NewSignalAddress("155500000022", 1)
+	for name, change := range map[string]func(*Device) error{
+		"deleted": func(device *Device) error {
+			return device.DeleteUserIdentitiesAndSessions(ctx, pn.SignalAddressUser(), lid.SignalAddressUser())
+		},
+		"moved": func(device *Device) error { return device.MigratePNToLID(ctx, pn, lid) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend := &resetSessionStore{rows: make(map[string][]byte)}
+			device := &Device{Sessions: backend, Identities: &NoopStore{}}
+			addresses := []string{other.String()}
+			for _, scope := range scopes {
+				addresses = append(addresses, pn.SignalAddress().String()+scope, lid.SignalAddress().String()+scope)
+			}
+			for _, address := range addresses {
+				backend.rows[address] = overtakenTestSession(1).Serialize()
+			}
+			_, unused, err := device.WithCachedSessions(ctx, addresses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, used, err := device.WithCachedSessions(ctx, addresses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, address := range addresses {
+				if !putCachedSession(used, device, address, overtakenTestSession(2)) {
+					t.Fatal("session was not cached")
+				}
+			}
+			if err = change(device); err != nil {
+				t.Fatal(err)
+			}
+			after := maps.Clone(backend.rows)
+			for _, cached := range []context.Context{unused, used} {
+				for _, address := range addresses {
+					if found, known := hasCachedSession(cached, device, address); known != (address == other.String()) {
+						t.Fatalf("%s is still cached (found: %v)", address, found)
+					}
+				}
+			}
+			if overtaken, err := device.SaveCachedSessions(unused); err != nil || len(overtaken) != 0 {
+				t.Fatalf("overtaken = %v, %v", overtaken, err)
+			}
+			overtaken, err := device.SaveCachedSessions(used)
+			slices.Sort(overtaken)
+			want := slices.Sorted(slices.Values(addresses[1:]))
+			if err != nil || !slices.Equal(overtaken, want) {
+				t.Fatalf("overtaken = %v, %v; want %v", overtaken, err, want)
+			}
+			after[other.String()] = overtakenTestSession(2).Serialize()
+			if !maps.EqualFunc(backend.rows, after, bytes.Equal) {
+				t.Fatalf("stored %v, want %v", slices.Collect(maps.Keys(backend.rows)), slices.Collect(maps.Keys(after)))
+			}
+		})
+	}
+}
+
+// A session deleted through its own cache is not stored again.
+func TestDeleteSessionInOwnCache(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1", 1)
+	for name, overtaken := range map[string]bool{"alone": false, "after another use": true} {
+		t.Run(name, func(t *testing.T) {
+			backend := &resetSessionStore{rows: map[string][]byte{address.String(): overtakenTestSession(1).Serialize()}}
+			device := &Device{Sessions: backend}
+			_, cached, err := device.WithCachedSessions(ctx, []string{address.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = device.StoreSession(cached, address, overtakenTestSession(2)); err != nil {
+				t.Fatal(err)
+			}
+			if overtaken {
+				if err = device.StoreSession(ctx, address, overtakenTestSession(3)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = device.DeleteSession(cached, address); err != nil {
+				t.Fatal(err)
+			}
+			if found, err := device.ContainsSession(cached, address); err != nil || found {
+				t.Fatalf("deleted session found = %v, %v", found, err)
+			}
+			// What was encrypted before the other use still has to be dropped.
+			if err = device.PutCachedSessions(cached); errors.Is(err, ErrSessionCacheInvalidated) != overtaken {
+				t.Fatalf("stored cache: %v", err)
+			}
+			if len(backend.rows) != 0 {
+				t.Fatal("the deleted session came back")
+			}
+		})
+	}
+}
+
+// A stored session that can not be read counts as missing, and can be replaced.
+func TestUnreadableSessionIsNotPrefetched(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1", 1)
+	device := &Device{Sessions: &resetSessionStore{rows: map[string][]byte{address.String(): {0xff}}}}
+	existing, cached, err := device.WithCachedSessions(ctx, []string{address.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists, known := existing[address.String()]; exists || !known {
+		t.Fatalf("existing = %v", existing)
+	}
+	if found, err := device.ContainsSession(cached, address); err != nil || found {
+		t.Fatalf("found = %v, %v", found, err)
+	}
+	if _, err = device.LoadSession(cached, address); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only failures of the store are ErrSignalStorage.
+func TestSignalStorageErrors(t *testing.T) {
+	ctx := context.Background()
+	address := protocol.NewSignalAddress("1", 1)
+	broken := errors.New("database is closed")
+	device := &Device{Sessions: &failingSessionStore{err: broken}}
+	_, loadErr := device.LoadSession(ctx, address)
+	_, containsErr := device.ContainsSession(ctx, address)
+	for _, err := range []error{loadErr, containsErr, device.StoreSession(ctx, address, cacheTestSession())} {
+		if !errors.Is(err, ErrSignalStorage) || !errors.Is(err, broken) {
+			t.Fatalf("store error = %v", err)
+		}
+	}
+	device.Sessions = &resetSessionStore{rows: map[string][]byte{address.String(): {0xff}}}
+	if _, err := device.LoadSession(ctx, address); err == nil || errors.Is(err, ErrSignalStorage) {
+		t.Fatalf("unreadable session = %v", err)
+	}
+}
+
+type failingSessionStore struct {
+	countingSessionStore
+	err error
+}
+
+func (s *failingSessionStore) GetSession(context.Context, string) ([]byte, error) { return nil, s.err }
+func (s *failingSessionStore) HasSession(context.Context, string) (bool, error)   { return false, s.err }
+func (s *failingSessionStore) PutSession(context.Context, string, []byte) error   { return s.err }
