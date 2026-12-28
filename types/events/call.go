@@ -41,6 +41,14 @@ type CallTransport struct {
 	Data *waBinary.Node
 }
 
+// CallTransfer is emitted when a call transfer signalling stanza is received on WhatsApp.
+type CallTransfer struct {
+	types.BasicCallMeta
+	types.CallRemoteMeta
+
+	Data *waBinary.Node
+}
+
 // CallOfferNotice is emitted when the user receives a notice of a call on WhatsApp.
 // This seems to be primarily for group calls (whereas CallOffer is for 1:1 calls).
 type CallOfferNotice struct {

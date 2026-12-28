@@ -37,6 +37,16 @@ func (cli *Client) handleCallEvent(ctx context.Context, node *waBinary.Node) {
 		// This may not actually exist
 		basicMeta.CallCreatorAlt = cag.OptionalJIDOrEmpty("caller_lid")
 	}
+	if child.Tag != "terminate" && cag.OptionalString("is_call_ended") == "1" {
+		basicMeta.IsCallEnded = true
+		if hint, ok := child.GetOptionalChildByTag("terminate_hint"); ok {
+			hag := hint.AttrGetter()
+			basicMeta.TerminateReason = hag.OptionalString("terminate_reason")
+			basicMeta.TerminateTransactionID = hag.OptionalString("terminate_transaction_id")
+		} else {
+			basicMeta.TerminateReason = cag.OptionalString("terminate_reason")
+		}
+	}
 	switch child.Tag {
 	case "offer":
 		cli.dispatchEvent(&events.CallOffer{
@@ -83,6 +93,15 @@ func (cli *Client) handleCallEvent(ctx context.Context, node *waBinary.Node) {
 			CallRemoteMeta: types.CallRemoteMeta{
 				RemotePlatform: ag.String("platform"),
 				RemoteVersion:  ag.String("version"),
+			},
+			Data: &child,
+		})
+	case "transfer":
+		cli.dispatchEvent(&events.CallTransfer{
+			BasicCallMeta: basicMeta,
+			CallRemoteMeta: types.CallRemoteMeta{
+				RemotePlatform: ag.OptionalString("platform"),
+				RemoteVersion:  ag.OptionalString("version"),
 			},
 			Data: &child,
 		})
