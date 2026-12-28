@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Start a new session when a device keeps asking for a resend and the session has not changed since the second retry, as WhatsApp Web does. Before, that could take an hour.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 

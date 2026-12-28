@@ -84,7 +84,7 @@ func TestNewClientDefersSparseState(t *testing.T) {
 	if client.messageRetries != nil || client.incomingRetryRequestCounter != nil || client.appStateKeyRequests != nil {
 		t.Fatal("retry or app-state maps allocated before use")
 	}
-	if client.groupCache != nil || client.userDevicesCache != nil || client.sessionRecreateHistory != nil {
+	if client.groupCache != nil || client.userDevicesCache != nil || client.sessionRecreateHistory != nil || client.retryBaseKeys != nil {
 		t.Fatal("routing caches allocated before use")
 	}
 	if client.pendingPhoneRerequests != nil || client.responseWaiters != nil || client.tcTokenSenderTS != nil {
