@@ -749,6 +749,95 @@ type NewsletterLiveUpdate struct {
 	Messages []*types.NewsletterMessage
 }
 
+type NewsletterUserRef struct {
+	ID types.JID `json:"id"`
+}
+
+type NewsletterUserSettingChange struct {
+	Mex     MexNotificationData         `json:"-"`
+	ID      types.JID                   `json:"id"`
+	Setting types.NewsletterUserSetting `json:"setting"`
+}
+
+type NewsletterStateChange struct {
+	Mex         MexNotificationData          `json:"-"`
+	ID          types.JID                    `json:"id"`
+	IsRequestor bool                         `json:"is_requestor"`
+	State       types.WrappedNewsletterState `json:"state"`
+}
+
+type NewsletterMetadataUpdate struct {
+	Mex MexNotificationData `json:"-"`
+	types.NewsletterMetadata
+}
+
+type NewsletterGeoState struct {
+	CountryCode string                       `json:"country_code"`
+	State       types.WrappedNewsletterState `json:"state"`
+}
+
+type NewsletterMessageDeliveryIssue struct {
+	Code string `json:"code"`
+}
+
+type NewsletterMessageDeliveryUpdate struct {
+	ServerID types.MessageServerID          `json:"server_id"`
+	Issue    NewsletterMessageDeliveryIssue `json:"issue"`
+}
+
+type NewsletterAdminMetadataUpdate struct {
+	Mex                 MexNotificationData               `json:"-"`
+	ID                  types.JID                         `json:"id"`
+	GeoStates           []NewsletterGeoState              `json:"geo_states,omitempty"`
+	MessageUpdates      []NewsletterMessageDeliveryUpdate `json:"message_updates,omitempty"`
+	AdminSettings       *types.NewsletterAdminSettings    `json:"admin_settings,omitempty"`
+	AdminProfile        *types.NewsletterAdminProfile     `json:"admin_profile,omitempty"`
+	AdminProfilePresent bool                              `json:"-"`
+}
+
+type NewsletterOwnerMetadataUpdate struct {
+	Mex        MexNotificationData             `json:"-"`
+	ID         types.JID                       `json:"id"`
+	Actor      *NewsletterUserRef              `json:"actor,omitempty"`
+	ThreadMeta *types.NewsletterThreadMetadata `json:"thread_metadata,omitempty"`
+}
+
+type NewsletterAdminRoleChange struct {
+	Mex         MexNotificationData  `json:"-"`
+	ID          types.JID            `json:"id"`
+	User        NewsletterUserRef    `json:"user"`
+	Admin       *NewsletterUserRef   `json:"admin,omitempty"`
+	UserNewRole types.NewsletterRole `json:"user_new_role"`
+}
+
+type NewsletterAdminPromote struct {
+	NewsletterAdminRoleChange
+}
+
+type NewsletterAdminDemote struct {
+	NewsletterAdminRoleChange
+}
+
+type NewsletterAdminInviteRevoke struct {
+	Mex   MexNotificationData `json:"-"`
+	ID    types.JID           `json:"id"`
+	Actor NewsletterUserRef   `json:"actor"`
+	User  NewsletterUserRef   `json:"user"`
+}
+
+type NewsletterAdminProfileReplace struct {
+	Mex          MexNotificationData           `json:"-"`
+	ID           types.JID                     `json:"id"`
+	AdminProfile *types.NewsletterAdminProfile `json:"admin_profile"`
+}
+
+type NewsletterBlockUser struct {
+	Mex              MexNotificationData   `json:"-"`
+	ID               types.JID             `json:"newsletter_id"`
+	ServerID         types.MessageServerID `json:"server_id"`
+	ResponseServerID types.MessageServerID `json:"response_server_id"`
+}
+
 type NotifyAccountReachoutTimelock struct {
 	Mex                 MexNotificationData `json:"-"`
 	EnforcementType     string              `json:"enforcement_type,omitempty"`
