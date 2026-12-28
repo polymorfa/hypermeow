@@ -1211,13 +1211,43 @@ func (cli *Client) preparePeerMessageNode(
 	}
 	encryptionIdentity := to
 	if to.Server == types.DefaultUserServer {
-		encryptionIdentity, err = cli.Store.LIDs.GetLIDForPN(ctx, to)
+		lidForPN, err := cli.Store.LIDs.GetLIDForPN(ctx, to)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get LID for PN %s: %w", to, err)
 		}
+		if lidForPN.IsEmpty() && to.User == cli.getOwnID().User {
+			if ownLID := cli.getOwnLID(); !ownLID.IsEmpty() {
+				lidForPN = types.JID{User: ownLID.User, Device: to.Device, Server: ownLID.Server}
+			}
+		}
+		if !lidForPN.IsEmpty() {
+			cli.migrateSessionStore(ctx, to, lidForPN)
+			encryptionIdentity = lidForPN
+		}
+	}
+	var bundle *prekey.Bundle
+	if !cli.isShadow() {
+		hasSession, err := cli.Store.ContainsSession(ctx, encryptionIdentity.SignalAddress())
+		if err != nil {
+			return nil, fmt.Errorf("failed to check session for peer %s: %w", encryptionIdentity, err)
+		}
+		if !hasSession {
+			keys, err := cli.fetchPreKeys(ctx, []types.JID{to})
+			if err != nil {
+				return nil, fmt.Errorf("failed to fetch prekeys for peer %s: %w", to, err)
+			}
+			resp := keys[to]
+			if resp.err != nil {
+				return nil, fmt.Errorf("failed to fetch prekey for peer %s: %w", to, resp.err)
+			}
+			if resp.bundle == nil {
+				return nil, fmt.Errorf("didn't get prekey bundle for peer %s (response size: %d)", to, len(keys))
+			}
+			bundle = resp.bundle
+		}
 	}
 	start = time.Now()
-	encrypted, isPreKey, err := cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, nil, nil, nil)
+	encrypted, isPreKey, err := cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, bundle, nil, nil)
 	timings.PeerEncrypt = time.Since(start)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt peer message for %s: %v", to, err)
