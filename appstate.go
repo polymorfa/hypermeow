@@ -603,10 +603,19 @@ func (cli *Client) requestMissingAppStateKeys(ctx context.Context, patches *apps
 		}
 	}
 	cli.appStateKeyRequestsLock.Unlock()
-	cli.requestAppStateKeys(ctx, filteredKeyIDs)
+	if err := cli.requestAppStateKeys(ctx, filteredKeyIDs); err != nil {
+		cli.appStateKeyRequestsLock.Lock()
+		for _, keyID := range filteredKeyIDs {
+			stringKeyID := hex.EncodeToString(keyID)
+			if cli.appStateKeyRequests[stringKeyID].Equal(now) {
+				delete(cli.appStateKeyRequests, stringKeyID)
+			}
+		}
+		cli.appStateKeyRequestsLock.Unlock()
+	}
 }
 
-func (cli *Client) requestAppStateKeys(ctx context.Context, rawKeyIDs [][]byte) {
+func (cli *Client) requestAppStateKeys(ctx context.Context, rawKeyIDs [][]byte) error {
 	keyIDs := make([]*waE2E.AppStateSyncKeyId, len(rawKeyIDs))
 	debugKeyIDs := make([]string, len(rawKeyIDs))
 	for i, keyID := range rawKeyIDs {
@@ -622,13 +631,14 @@ func (cli *Client) requestAppStateKeys(ctx context.Context, rawKeyIDs [][]byte) 
 		},
 	}
 	if len(debugKeyIDs) == 0 {
-		return
+		return nil
 	}
 	cli.Log.Infof("Sending key request for app state keys %+v", debugKeyIDs)
 	_, err := cli.SendPeerMessage(ctx, msg)
 	if err != nil {
 		cli.Log.Warnf("Failed to send app state key request: %v", err)
 	}
+	return err
 }
 
 // SendAppState sends the given app state patch, then triggers a background resync of that app state type
