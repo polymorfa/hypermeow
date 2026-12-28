@@ -1172,6 +1172,8 @@ func (cli *Client) handleDecodedNode(ctx context.Context, node *waBinary.Node, q
 		// handled
 	} else if cli.hasNodeHandler(node.Tag) {
 		cli.enqueueNode(ctx, queue, node)
+	} else if isCallNackNode(node) {
+		cli.enqueueNode(ctx, queue, node)
 	} else if node.Tag != "ack" {
 		cli.Log.Debugf("Didn't handle WhatsApp node %s", node.Tag)
 	}
@@ -1291,6 +1293,8 @@ func (cli *Client) defaultNodeHandlers() map[string]nodeHandler {
 func (cli *Client) handleNode(ctx context.Context, node *waBinary.Node) {
 	if handler, ok := cli.nodeHandlers[node.Tag]; ok {
 		handler(ctx, node)
+	} else if isCallNackNode(node) {
+		cli.handleCallNack(ctx, node)
 	}
 }
 

@@ -21,3 +21,22 @@ type CallRemoteMeta struct {
 	RemotePlatform string // The platform of the caller's WhatsApp client
 	RemoteVersion  string // Version of the caller's WhatsApp client
 }
+
+// CallNackCode represents an error code returned by the server on an <ack class="call"> stanza.
+type CallNackCode int
+
+const (
+	CallNackCallerCountry                     CallNackCode = 401
+	CallNackCallerNotEnabled                  CallNackCode = 403
+	CallNackCalleeCountry                     CallNackCode = 405
+	CallNackCalleePlatform                    CallNackCode = 406
+	CallNackUnknownReason                     CallNackCode = 409
+	CallNackDuplicateLinkedGroupCall          CallNackCode = 411
+	CallNackLinkedGroupCallMembershipMismatch CallNackCode = 412
+	CallNackCalleeAppVersion                  CallNackCode = 426
+	CallNackGroupCallNotEnabled               CallNackCode = 427
+	CallNackGroupCallMaximumLimit             CallNackCode = 428
+	CallNackGroupCallCapacityFull             CallNackCode = 434
+	CallNackCalleeOSVersion                   CallNackCode = 460
+	CallNackUnavailable                       CallNackCode = 473
+)
