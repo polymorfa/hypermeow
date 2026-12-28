@@ -482,6 +482,15 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		if !ok {
 			continue
 		}
+		if mnd.OpName == "NotificationGroupLimitSharingPropertyUpdate" {
+			evt, err := parseGroupLimitSharingMexNotification(node.AttrGetter().OptionalJIDOrEmpty("from"), mnd, childData)
+			if err != nil {
+				cli.Log.Errorf("Failed to parse group limit sharing mex notification: %v", err)
+				continue
+			}
+			cli.dispatchEvent(evt)
+			continue
+		}
 		var wrapper newsLetterEventWrapper
 		err := json.Unmarshal(childData, &wrapper)
 		if err != nil {

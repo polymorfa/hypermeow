@@ -20,6 +20,7 @@ import (
 	armadillo "github.com/polymorfa/hypermeow/proto"
 	"github.com/polymorfa/hypermeow/proto/instamadilloTransportPayload"
 	"github.com/polymorfa/hypermeow/proto/waArmadilloApplication"
+	"github.com/polymorfa/hypermeow/proto/waCommon"
 	"github.com/polymorfa/hypermeow/proto/waCompanionReg"
 	"github.com/polymorfa/hypermeow/proto/waConsumerApplication"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
@@ -754,4 +755,16 @@ type NotifyAccountReachoutTimelock struct {
 	EnforcementType     string              `json:"enforcement_type,omitempty"`
 	IsActive            bool                `json:"is_active,omitzero"`
 	TimeEnforcementEnds jsontime.UnixString `json:"time_enforcement_ends,omitzero"`
+}
+
+// GroupLimitSharing is emitted when a group's limit-sharing (advanced chat
+// privacy) setting changes via NotificationGroupLimitSharingPropertyUpdate.
+type GroupLimitSharing struct {
+	Mex                     MexNotificationData
+	GroupJID                types.JID
+	UpdatedBy               types.JID
+	UpdateTime              time.Time
+	SharingLimited          bool
+	Trigger                 waCommon.LimitSharing_Trigger
+	CompanionSharingLimited *bool
 }
