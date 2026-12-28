@@ -190,6 +190,19 @@ func (cli *Client) sendAck(ctx context.Context, node *waBinary.Node, error int) 
 	}
 }
 
+func (cli *Client) isOwnUserJID(jid types.JID) bool {
+	if jid.User == "" {
+		return false
+	}
+	if ownID := cli.getOwnID(); ownID.User != "" && jid.User == ownID.User && (jid.Server == types.DefaultUserServer || jid.Server == types.HostedServer) {
+		return true
+	}
+	if ownLID := cli.getOwnLID(); ownLID.User != "" && jid.User == ownLID.User && (jid.Server == types.HiddenUserServer || jid.Server == types.HostedLIDServer) {
+		return true
+	}
+	return false
+}
+
 // MarkRead sends a read receipt for the given message IDs including the given timestamp as the read at time.
 //
 // The first JID parameter (chat) must always be set to the chat ID (user ID in DMs and group ID in group chats).
@@ -219,7 +232,11 @@ func (cli *Client) MarkRead(ctx context.Context, ids []types.MessageID, timestam
 			"t":    timestamp.Unix(),
 		},
 	}
-	if chat.Server == types.NewsletterServer || cli.GetPrivacySettings(ctx).ReadReceipts == types.PrivacySettingNone {
+	if chat == types.StatusBroadcastJID {
+		node.Attrs["class"] = "status"
+	}
+	isSelfStatus := chat == types.StatusBroadcastJID && (cli.isOwnUserJID(sender) || sender.ToNonAD() == types.PSAJID)
+	if chat.Server == types.NewsletterServer || isSelfStatus || cli.GetPrivacySettings(ctx).ReadReceipts == types.PrivacySettingNone {
 		switch receiptType {
 		case types.ReceiptTypeRead:
 			node.Attrs["type"] = string(types.ReceiptTypeReadSelf)
