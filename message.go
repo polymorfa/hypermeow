@@ -1116,6 +1116,9 @@ func (cli *Client) handlePlaceholderResendResponse(msg *waE2E.PeerDataOperationR
 		} else {
 			msgEvt.UnavailableRequestID = reqID
 			ok = !cli.dispatchEvent(msgEvt) && ok
+			if themeEvt := cli.ParseChatTheme(&msgEvt.Info, msgEvt.Message); themeEvt != nil {
+				ok = !cli.dispatchEvent(themeEvt) && ok
+			}
 		}
 	}
 	return
@@ -1131,6 +1134,11 @@ func (cli *Client) handleProtocolMessage(ctx context.Context, info *types.Messag
 func handleProtocolMessageResult(cli *Client, ctx context.Context, info *types.MessageInfo, msg *waE2E.Message) (ok, handlerFailed bool) {
 	ok = true
 	protoMsg := msg.GetProtocolMessage()
+
+	if themeEvt := cli.ParseChatTheme(info, msg); themeEvt != nil {
+		handlerFailed = cli.dispatchEvent(themeEvt)
+		return
+	}
 
 	if !info.IsFromMe {
 		return

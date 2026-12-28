@@ -118,10 +118,12 @@ var (
 	// non-hosted sender. Send an interactiveMessage with native flow buttons instead, for example
 	// with BuildBusinessNativeFlowButtonsMessage.
 	ErrButtonsMessageUnsupported = errors.New("buttonsMessage is not supported: send an interactiveMessage with native flow buttons")
-	ErrServerReturnedError       = errors.New("server returned error")
-	ErrInvalidInlineBotID        = errors.New("invalid inline bot ID")
-	ErrNoPermissionInGroup       = errors.New("no permission to send that message in the group")
-	ErrRecipientNotOnWhatsApp    = errors.New("recipient is not on WhatsApp")
+	// ErrInvalidChatTheme is returned for a chat theme that phones would ignore, or for a chat that can't have one.
+	ErrInvalidChatTheme       = errors.New("invalid chat theme")
+	ErrServerReturnedError    = errors.New("server returned error")
+	ErrInvalidInlineBotID     = errors.New("invalid inline bot ID")
+	ErrNoPermissionInGroup    = errors.New("no permission to send that message in the group")
+	ErrRecipientNotOnWhatsApp = errors.New("recipient is not on WhatsApp")
 )
 
 type DownloadHTTPError struct {
