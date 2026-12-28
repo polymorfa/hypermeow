@@ -11,11 +11,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exslices"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/polymorfa/hypermeow/appstate"
 	waBinary "github.com/polymorfa/hypermeow/binary"
@@ -457,6 +459,40 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Action:       mutation.Action.GetUnarchiveChatsSetting(),
 			FromFullSync: fullSync,
 		}
+	case appstate.IndexSettingLocale:
+		act := mutation.Action.GetLocaleSetting()
+		if len(mutation.Index) != 1 || act == nil || act.Locale == nil {
+			return
+		}
+		eventToDispatch = &events.LocaleSetting{
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexTimeFormat:
+		act := mutation.Action.GetTimeFormatAction()
+		if len(mutation.Index) != 1 || act == nil || act.IsTwentyFourHourFormatEnabled == nil {
+			return
+		}
+		eventToDispatch = &events.TimeFormat{
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexSettingDisableLinkPreviews:
+		act := mutation.Action.GetPrivacySettingDisableLinkPreviewsAction()
+		if len(mutation.Index) != 1 || act == nil || act.IsPreviewsDisabled == nil {
+			return
+		}
+		eventToDispatch = &events.DisableLinkPreviewsSetting{
+			Timestamp:    ts,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
+	case appstate.IndexSettingsSync:
+		if evt := parseSettingsSyncEvent(mutation.Index, mutation.Action.GetSettingsSyncAction(), ts, fullSync); evt != nil {
+			eventToDispatch = evt
+		}
 	case appstate.IndexUserStatusMute:
 		eventToDispatch = &events.UserStatusMute{
 			JID:          jid,
@@ -784,6 +820,51 @@ func BuildAppStateRecoveryRequest(collection appstate.WAPatchName) *waE2E.Messag
 			},
 		},
 	}
+}
+
+func parseSettingsSyncEvent(index []string, act *waSyncAction.SettingsSyncAction, ts time.Time, fullSync bool) *events.SettingsSync {
+	if len(index) != 4 || act == nil || index[3] == "" {
+		return nil
+	}
+	platformNum, err := strconv.ParseInt(index[1], 10, 32)
+	if err != nil || strconv.FormatInt(platformNum, 10) != index[1] {
+		return nil
+	}
+	platform := waSyncAction.SettingsSyncAction_SettingPlatform(platformNum)
+	if platform == waSyncAction.SettingsSyncAction_PLATFORM_UNKNOWN {
+		return nil
+	}
+	if _, ok := waSyncAction.SettingsSyncAction_SettingPlatform_name[int32(platform)]; !ok {
+		return nil
+	}
+	keyNum, err := strconv.ParseInt(index[2], 10, 32)
+	if err != nil || strconv.FormatInt(keyNum, 10) != index[2] {
+		return nil
+	}
+	key := waSyncAction.SettingsSyncAction_SettingKey(keyNum)
+	if key == waSyncAction.SettingsSyncAction_SETTING_KEY_UNKNOWN {
+		return nil
+	}
+	if _, ok := waSyncAction.SettingsSyncAction_SettingKey_name[int32(key)]; !ok {
+		return nil
+	}
+	msg := act.ProtoReflect()
+	fd := msg.Descriptor().Fields().ByNumber(protoreflect.FieldNumber(key))
+	if fd == nil || !msg.Has(fd) {
+		return nil
+	}
+	evt := &events.SettingsSync{
+		Platform:     platform,
+		Key:          key,
+		Scope:        index[3],
+		Timestamp:    ts,
+		Action:       act,
+		FromFullSync: fullSync,
+	}
+	if index[3] != appstate.SettingsSyncScopeApp {
+		evt.ChatJID, _ = types.ParseJID(index[3])
+	}
+	return evt
 }
 
 // appStateActionForLog returns the action with secret material cleared, so
