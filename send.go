@@ -1024,6 +1024,8 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		return getMediaTypeFromMessage(msg.AssociatedChildMessage.Message)
 	case msg.ExtendedTextMessage != nil && msg.ExtendedTextMessage.Title != nil:
 		return "url"
+	case msg.MusicMessage != nil:
+		return "music"
 	case msg.ImageMessage != nil:
 		return "image"
 	case msg.StickerMessage != nil:
