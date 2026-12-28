@@ -9,6 +9,7 @@ package whatsmeow
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/mex"
 	"github.com/polymorfa/hypermeow/proto/waHistorySync"
 	"github.com/polymorfa/hypermeow/proto/waVnameCert"
 	"github.com/polymorfa/hypermeow/store"
@@ -159,18 +161,39 @@ func (cli *Client) GetContactQRLink(ctx context.Context, revoke bool) (string, e
 	return ag.String("code"), ag.Error()
 }
 
-const mutationUpdateTextStatus = "9152604461510864"
-
 // SetStatusMessage updates the current user's status text, which is shown in the "About" section in the user profile.
 //
 // This is different from the ephemeral status broadcast messages. Use SendMessage to types.StatusBroadcastJID to send
 // such messages.
 func (cli *Client) SetStatusMessage(ctx context.Context, status types.SetStatusInput) error {
-	_, err := cli.sendMexIQ(ctx, mutationUpdateTextStatus, map[string]any{
-		"input": &status,
+	if cli == nil {
+		return ErrClientIsNil
+	}
+	op, ok := mex.Lookup(mex.UpdateTextStatus)
+	if !ok {
+		return fmt.Errorf("missing MEX binding for %s", mex.UpdateTextStatus)
+	}
+	normalized := normalizeSetStatusInput(status)
+	data, err := cli.sendMexIQ(ctx, op.DocumentID, map[string]any{
+		"input": &normalized,
 	})
-	// TODO check output result?
-	return err
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("%w: empty response", ErrTextStatusUpdateFailed)
+	}
+	var resp respUpdateTextStatus
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("failed to unmarshal text status update response: %w", err)
+	}
+	if resp.Update == nil {
+		return fmt.Errorf("%w: missing xwa2_update_text_status payload", ErrTextStatusUpdateFailed)
+	}
+	if resp.Update.Result != "SUCCESS" {
+		return fmt.Errorf("%w: server returned %q", ErrTextStatusUpdateFailed, resp.Update.Result)
+	}
+	return nil
 }
 
 // IsOnWhatsApp checks if the given phone numbers are registered on WhatsApp.

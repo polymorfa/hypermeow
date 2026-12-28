@@ -37,6 +37,16 @@
       "kind": "query",
       "responseDiscriminator": "xwa_product_catalog_get_product_list"
     },
+    "FetchTextStatusList": {
+      "documentId": "24072923595647473",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_text_status_list"
+    },
+    "UpdateTextStatus": {
+      "documentId": "9152604461510864",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_update_text_status"
+    },
     "QueryProductSingleCollection": {
       "documentId": "9546992575408789",
       "kind": "query",

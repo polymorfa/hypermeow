@@ -23,11 +23,13 @@ const (
 	BizCreateOrder               OperationName = "BizCreateOrder"
 	BizQueryOrder                OperationName = "BizQueryOrder"
 	DeleteNewsletter             OperationName = "DeleteNewsletter"
+	FetchTextStatusList          OperationName = "FetchTextStatusList"
 	QueryCatalog                 OperationName = "QueryCatalog"
 	QueryCatalogProduct          OperationName = "QueryCatalogProduct"
 	QueryProductCollections      OperationName = "QueryProductCollections"
 	QueryProductListCatalog      OperationName = "QueryProductListCatalog"
 	QueryProductSingleCollection OperationName = "QueryProductSingleCollection"
+	UpdateTextStatus             OperationName = "UpdateTextStatus"
 )
 
 type Operation struct {
@@ -41,11 +43,13 @@ var operations = map[OperationName]Operation{
 	BizCreateOrder:               {Name: BizCreateOrder, DocumentID: "26486627094287046", Kind: KindMutation, ResponseDiscriminator: "xwa_checkout_place_order"},
 	BizQueryOrder:                {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
 	DeleteNewsletter:             {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
+	FetchTextStatusList:          {Name: FetchTextStatusList, DocumentID: "24072923595647473", Kind: KindQuery, ResponseDiscriminator: "xwa2_text_status_list"},
 	QueryCatalog:                 {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
 	QueryCatalogProduct:          {Name: QueryCatalogProduct, DocumentID: "9660926520672123", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product"},
 	QueryProductCollections:      {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
 	QueryProductListCatalog:      {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
 	QueryProductSingleCollection: {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
+	UpdateTextStatus:             {Name: UpdateTextStatus, DocumentID: "9152604461510864", Kind: KindMutation, ResponseDiscriminator: "xwa2_update_text_status"},
 }
 
 func Lookup(name OperationName) (Operation, bool) {
