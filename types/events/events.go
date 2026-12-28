@@ -98,9 +98,21 @@ type PairPasskeyConfirmation struct {
 type QRScannedWithoutMultidevice struct{}
 
 // Connected is emitted when the client has successfully connected to the WhatsApp servers
-// and is authenticated. The user who the client is authenticated as will be in the device store
-// at this point, which is why this event doesn't contain any data.
-type Connected struct{}
+// and is authenticated. The user who the client is authenticated as is in the device store;
+// optional metadata from the <success> stanza is populated when reported by the server.
+type Connected struct {
+	Timestamp    time.Time
+	Location     string
+	DisplayName  string
+	Props        int
+	ABProps      int
+	GroupABProps int
+	ShardCount   int
+	Creation     time.Time
+	ISO          string
+	CC           string
+	MCEPVersion  int
+}
 
 // KeepAliveTimeout is emitted when the keepalive ping request to WhatsApp web servers times out.
 //
@@ -144,6 +156,23 @@ type LoggedOut struct {
 	OnConnect bool
 	// If OnConnect is true, then this field contains the reason code.
 	Reason ConnectFailureReason
+
+	Location                            string
+	LogoutMessageHeader                 string
+	LogoutMessageSubtext                string
+	LogoutMessageLocale                 string
+	LogoutIcon                          string
+	LogoutMainButtonText                string
+	LogoutMainButtonURL                 string
+	LogoutSecondaryButtonText           string
+	LogoutSecondaryButtonURL            string
+	LogoutSecondaryButtonCHEntrypointID string
+	ViolationReason                     string
+	AppealToken                         string
+	AgeCollection                       string
+	RegInfo                             string
+	Scope                               string
+	IsEU                                bool
 }
 
 // StreamReplaced is emitted when the client is disconnected by another client connecting with the same keys.
@@ -185,8 +214,11 @@ func (tbr TempBanReason) String() string {
 
 // TemporaryBan is emitted when there's a connection failure with the ConnectFailureTempBanned reason code.
 type TemporaryBan struct {
-	Code   TempBanReason
-	Expire time.Duration
+	Code     TempBanReason
+	Expire   time.Duration
+	Message  string
+	URL      string
+	Location string
 }
 
 func (tb *TemporaryBan) String() string {
@@ -257,6 +289,21 @@ type ConnectFailure struct {
 	Reason  ConnectFailureReason
 	Message string
 	Raw     *waBinary.Node
+
+	Location        string
+	Code            string
+	URL             string
+	Expire          time.Duration
+	Retry           time.Duration
+	Timestamp       time.Time
+	HasOffline      bool
+	LogoutIcon      string
+	ViolationReason string
+	AppealToken     string
+	AgeCollection   string
+	RegInfo         string
+	Scope           string
+	IsEU            bool
 }
 
 // ClientOutdated is emitted when the WhatsApp server rejects the connection with the ConnectFailureClientOutdated code.
