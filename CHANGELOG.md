@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Send link previews as `url` media when `MatchedText` is set, as WhatsApp Web does. `Title` was checked before, so a preview without a title went out as plain text.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 
