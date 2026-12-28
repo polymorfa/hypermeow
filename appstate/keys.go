@@ -205,7 +205,7 @@ func (proc *Processor) GetMissingKeyIDs(ctx context.Context, pl *PatchList) [][]
 	cache := make(map[string]bool)
 	var missingKeys [][]byte
 	checkMissing := func(keyID []byte) {
-		if keyID == nil {
+		if len(keyID) == 0 {
 			return
 		}
 		stringKeyID := base64.RawStdEncoding.EncodeToString(keyID)
@@ -230,6 +230,9 @@ func (proc *Processor) GetMissingKeyIDs(ctx context.Context, pl *PatchList) [][]
 	}
 	for _, patch := range pl.Patches {
 		checkMissing(patch.GetKeyID().GetID())
+		for _, mutation := range patch.GetMutations() {
+			checkMissing(mutation.GetRecord().GetKeyID().GetID())
+		}
 	}
 	return missingKeys
 }
