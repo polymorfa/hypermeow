@@ -7,8 +7,9 @@ package guest
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"errors"
+	"fmt"
+	"math/big"
 	"sort"
 	"strings"
 	"sync"
@@ -51,15 +52,15 @@ func NewDevice(log waLog.Logger) *store.Device {
 	return device
 }
 
+const maxRegistrationID = 16380
+
 func randomRegistrationID() uint32 {
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	// Signal registration IDs are 14-bit and non-zero.
-	id := binary.BigEndian.Uint32(b[:]) & 0x3fff
-	if id == 0 {
-		id = 1
+	// Match WhatsApp Web's WASignalOther.makeRegistrationId (1..16380).
+	n, err := rand.Int(rand.Reader, big.NewInt(maxRegistrationID))
+	if err != nil {
+		panic(fmt.Errorf("failed to generate registration ID: %w", err))
 	}
-	return id
+	return uint32(n.Int64()) + 1
 }
 
 func randomBytes(n int) []byte {
