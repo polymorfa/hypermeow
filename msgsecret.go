@@ -155,6 +155,50 @@ type messageEncryptedSecret interface {
 	GetEncPayload() []byte
 }
 
+func appendUniqueNonADJID(dst []types.JID, jid types.JID) []types.JID {
+	if jid.IsEmpty() {
+		return dst
+	}
+	nonAD := jid.ToNonAD()
+	for _, existing := range dst {
+		if existing == nonAD {
+			return dst
+		}
+	}
+	return append(dst, nonAD)
+}
+
+func (cli *Client) alternateUserJID(ctx context.Context, jid types.JID) types.JID {
+	nonAD := jid.ToNonAD()
+	if nonAD.IsEmpty() || cli.Store == nil {
+		return types.EmptyJID
+	}
+	if nonAD == cli.getOwnID().ToNonAD() || nonAD == cli.getOwnLID().ToNonAD() {
+		if nonAD.Server == types.DefaultUserServer {
+			return cli.getOwnLID().ToNonAD()
+		}
+		if nonAD.Server == types.HiddenUserServer {
+			return cli.getOwnID().ToNonAD()
+		}
+	}
+	if cli.Store.LIDs == nil {
+		return types.EmptyJID
+	}
+	switch nonAD.Server {
+	case types.DefaultUserServer:
+		alt, err := cli.Store.LIDs.GetLIDForPN(ctx, nonAD)
+		if err == nil {
+			return alt.ToNonAD()
+		}
+	case types.HiddenUserServer:
+		alt, err := cli.Store.LIDs.GetPNForLID(ctx, nonAD)
+		if err == nil {
+			return alt.ToNonAD()
+		}
+	}
+	return types.EmptyJID
+}
+
 func (cli *Client) decryptMsgSecret(ctx context.Context, msg *events.Message, useCase MsgSecretType, encrypted messageEncryptedSecret, origMsgKey *waCommon.MessageKey) ([]byte, error) {
 	if cli == nil {
 		return nil, ErrClientIsNil
@@ -172,33 +216,56 @@ func (cli *Client) decryptMsgSecret(ctx context.Context, msg *events.Message, us
 	}
 	secretKey, additionalData := generateMsgSecretKey(useCase, msg.Info.Sender, origMsgKey.GetID(), origSender, baseEncKey)
 	plaintext, err := gcmutil.Decrypt(secretKey, encrypted.GetEncIV(), encrypted.GetEncPayload(), additionalData)
-	if err != nil {
-		// Hack for trying both the original sender in the new message and the one who we received the secret key from.
-		// This will hopefully become unnecessary when WhatsApp fully finishes their migration to LIDs.
-		if origSender != storedOrigSender && strings.Contains(err.Error(), "message authentication failed") {
-			secretKey, additionalData = generateMsgSecretKey(useCase, msg.Info.Sender, origMsgKey.GetID(), storedOrigSender, baseEncKey)
-			plaintext, err = gcmutil.Decrypt(secretKey, encrypted.GetEncIV(), encrypted.GetEncPayload(), additionalData)
-			if err == nil {
-				zerolog.Ctx(ctx).Debug().
-					Str("orig_message_id", origMsgKey.GetID()).
-					Str("secret_message_id", msg.Info.ID).
-					Stringer("stored_orig_sender", storedOrigSender).
-					Stringer("key_orig_sender", origSender).
-					Msg("Decrypted message secret with orig sender hack")
-			}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to decrypt secret message: %w (sender: %s, orig sender: %s and %s)", err, msg.Info.Sender, origSender, storedOrigSender)
-		}
-	} else {
+	if err == nil {
 		zerolog.Ctx(ctx).Debug().
 			Str("orig_message_id", origMsgKey.GetID()).
 			Str("secret_message_id", msg.Info.ID).
 			Stringer("stored_orig_sender", storedOrigSender).
 			Stringer("key_orig_sender", origSender).
-			Msg("Decrypted message secret without hack")
+			Msg("Decrypted message secret without fallback")
+		return plaintext, nil
 	}
-	return plaintext, nil
+	if !strings.Contains(err.Error(), "message authentication failed") {
+		return nil, fmt.Errorf("failed to decrypt secret message: %w", err)
+	}
+
+	// Mirror WAWebAddonEncryption.decryptAddOn: try LID and PN counterparts for
+	// both the original sender and the modification sender after LID migration.
+	origSenderNonAD := origSender.ToNonAD()
+	modSenderNonAD := msg.Info.Sender.ToNonAD()
+	origSenderOptions := appendUniqueNonADJID(nil, origSenderNonAD)
+	origSenderOptions = appendUniqueNonADJID(origSenderOptions, storedOrigSender)
+	if origMsgKey.GetFromMe() {
+		origSenderOptions = appendUniqueNonADJID(origSenderOptions, msg.Info.SenderAlt)
+	}
+	origSenderOptions = appendUniqueNonADJID(origSenderOptions, cli.alternateUserJID(ctx, origSenderNonAD))
+
+	modSenderOptions := appendUniqueNonADJID(nil, modSenderNonAD)
+	modSenderOptions = appendUniqueNonADJID(modSenderOptions, msg.Info.SenderAlt)
+	modSenderOptions = appendUniqueNonADJID(modSenderOptions, cli.alternateUserJID(ctx, modSenderNonAD))
+
+	for _, origOpt := range origSenderOptions {
+		for _, modOpt := range modSenderOptions {
+			if origOpt == origSenderNonAD && modOpt == modSenderNonAD {
+				continue
+			}
+			secretKey, additionalData = generateMsgSecretKey(useCase, modOpt, origMsgKey.GetID(), origOpt, baseEncKey)
+			plaintext, err = gcmutil.Decrypt(secretKey, encrypted.GetEncIV(), encrypted.GetEncPayload(), additionalData)
+			if err == nil {
+				zerolog.Ctx(ctx).Debug().
+					Str("orig_message_id", origMsgKey.GetID()).
+					Str("secret_message_id", msg.Info.ID).
+					Stringer("orig_sender", origOpt).
+					Stringer("mod_sender", modOpt).
+					Msg("Decrypted message secret with alternate sender fallback")
+				return plaintext, nil
+			}
+			if !strings.Contains(err.Error(), "message authentication failed") {
+				return nil, fmt.Errorf("failed to decrypt secret message: %w", err)
+			}
+		}
+	}
+	return nil, fmt.Errorf("failed to decrypt secret message: %w (sender: %s/%s, orig sender: %s and %s)", err, msg.Info.Sender, msg.Info.SenderAlt, origSender, storedOrigSender)
 }
 
 func (cli *Client) encryptMsgSecret(ctx context.Context, ownID, chat, origSender types.JID, origMsgID types.MessageID, useCase MsgSecretType, plaintext []byte) (ciphertext, iv []byte, err error) {
