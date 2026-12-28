@@ -536,12 +536,12 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 				cli.backgroundIfAsyncAck(func() {
 					cli.sendAck(ctx, node, NackMissingMessageSecret)
 				})
-			} else if cli.SynchronousAck {
-				cli.sendRetryReceipt(ctx, node, info, isUnavailable)
+			} else if reason := retryReasonFromError(err); cli.SynchronousAck {
+				cli.sendRetryReceiptWithReason(ctx, node, info, isUnavailable, reason)
 				// TODO this probably isn't supposed to ack
 				cli.sendAck(ctx, node, 0)
 			} else {
-				go cli.sendRetryReceipt(context.WithoutCancel(ctx), node, info, isUnavailable)
+				go cli.sendRetryReceiptWithReason(context.WithoutCancel(ctx), node, info, isUnavailable, reason)
 				go cli.sendAck(ctx, node, 0)
 			}
 			return
