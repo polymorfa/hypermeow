@@ -260,6 +260,12 @@ type PrivacySettings struct {
 	Stickers     PrivacySetting // Valid values: PrivacySettingContacts, PrivacySettingContactAllowlist, PrivacySettingNone
 }
 
+// DefaultDisappearingTimer is the disappearing message timer that the user has set for new chats.
+type DefaultDisappearingTimer struct {
+	Timer time.Duration // Zero if new chats don't have a timer.
+	SetAt time.Time     // The time when the user changed the setting, or the zero time if they never did.
+}
+
 // StatusPrivacyType is the type of list in StatusPrivacy.
 type StatusPrivacyType string
 

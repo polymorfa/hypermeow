@@ -37,6 +37,16 @@
       "kind": "query",
       "responseDiscriminator": "xwa_product_catalog_get_product_list"
     },
+    "FetchAccountReachoutTimelock": {
+      "documentId": "23983697327930364",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_fetch_account_reachout_timelock"
+    },
+    "FetchNewChatQuota": {
+      "documentId": "27910975521856601",
+      "kind": "query",
+      "responseDiscriminator": "xwa2_message_capping_info"
+    },
     "QueryProductSingleCollection": {
       "documentId": "9546992575408789",
       "kind": "query",

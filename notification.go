@@ -343,6 +343,12 @@ func (cli *Client) handleAccountSyncNotification(ctx context.Context, node *waBi
 			})
 		case "blocklist":
 			cli.handleBlocklist(ctx, &child)
+		case "disappearing_mode":
+			cli.handleDisappearingModeNotification(ctx, &child)
+		case "notice":
+			cli.handleAccountNoticeNotification(&child)
+		case "tos":
+			cli.handleAccountTOSNotification(&child, node.AttrGetter().OptionalUnixTime("t"))
 		default:
 			cli.Log.Debugf("Unhandled account sync item %s", child.Tag)
 		}
@@ -467,6 +473,8 @@ type newsletterEvent struct {
 	// _on_metadata_update
 	// _on_state_change -> id, is_requestor, state
 	NotifyAccountReachoutTimelock *events.NotifyAccountReachoutTimelock `json:"xwa2_notify_account_reachout_timelock"`
+	LIDChange                     *events.LIDChange                     `json:"xwa2_notify_lid_change"`
+	NewChatQuota                  *mexNewChatQuota                      `json:"xwa2_notify_new_chat_messages_capping_info_update"`
 }
 
 func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Node) {
@@ -503,6 +511,18 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		} else if wrapper.Data.NotifyAccountReachoutTimelock != nil {
 			wrapper.Data.NotifyAccountReachoutTimelock.Mex = mnd
 			cli.dispatchEvent(wrapper.Data.NotifyAccountReachoutTimelock)
+		} else if change := wrapper.Data.LIDChange; change != nil {
+			var oldOK, newOK bool
+			change.Old, oldOK = parseChangedLID(change.Old)
+			change.New, newOK = parseChangedLID(change.New)
+			if !oldOK || !newOK {
+				cli.Log.Warnf("Ignoring LID change notification without two LIDs")
+				continue
+			}
+			change.Mex = mnd
+			cli.dispatchEvent(change)
+		} else if wrapper.Data.NewChatQuota != nil {
+			cli.dispatchEvent(&events.NewChatQuotaUpdate{Mex: mnd, NewChatQuota: wrapper.Data.NewChatQuota.parse()})
 		}
 	}
 }
@@ -582,6 +602,8 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 		cli.handleMexNotification(ctx, node)
 	case "status":
 		cli.handleStatusNotification(ctx, node)
+	case "contacts":
+		cli.handleContactsNotification(node)
 	case "passkey_prologue_request":
 		cli.handlePasskeyNotification(ctx, node)
 	case "business":

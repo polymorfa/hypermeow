@@ -154,6 +154,16 @@ type UserStatusMute struct {
 	FromFullSync bool                               // Whether the action is emitted because of a fullSync
 }
 
+// StatusAudience is emitted when the user changes who can see their status updates on another device.
+//
+// Action.Mode says how to read the JIDs in Action.UserJID and is never nil. Unknown modes are passed on as they are.
+type StatusAudience struct {
+	Timestamp time.Time // The time when the setting was changed.
+
+	Action       *waSyncAction.StatusPrivacyAction // The new setting.
+	FromFullSync bool                              // Whether the action is emitted because of a fullSync
+}
+
 // LabelEdit is emitted when a label is edited from any device.
 type LabelEdit struct {
 	Timestamp time.Time // The time when the label was edited.
