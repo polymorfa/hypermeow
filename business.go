@@ -2980,7 +2980,11 @@ func (cli *Client) uploadBusinessCoverPhoto(ctx context.Context, image []byte) (
 	}
 
 	token := base64.URLEncoding.EncodeToString(hash)
-	query := url.Values{"auth": {mediaConn.Auth}, "token": {token}}
+	query := url.Values{
+		"auth":     {mediaConn.Auth},
+		"media_id": {strconv.FormatUint(NewUploadMediaID(), 10)},
+		"token":    {token},
+	}
 	uploadURL := url.URL{
 		Scheme:   "https",
 		Host:     mediaConn.Hosts[0].Hostname,

@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1783,6 +1784,11 @@ func TestUploadBusinessCoverPhotoUsesPlaintextPPSPath(t *testing.T) {
 		}
 		if r.URL.Query().Get("auth") != "synthetic-auth" || r.URL.Query().Get("token") != expectedToken {
 			t.Fatalf("unexpected query: %s", r.URL.RawQuery)
+		}
+		mediaIDStr := r.URL.Query().Get("media_id")
+		mediaID, err := strconv.ParseUint(mediaIDStr, 10, 64)
+		if err != nil || mediaID == 0 || mediaID >= 1<<53 {
+			t.Fatalf("unexpected media_id %q in query %s", mediaIDStr, r.URL.RawQuery)
 		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil || string(body) != string(image) {
