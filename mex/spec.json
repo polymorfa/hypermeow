@@ -41,6 +41,11 @@
       "documentId": "9546992575408789",
       "kind": "query",
       "responseDiscriminator": "xwa_product_catalog_get_single_collection"
+    },
+    "TransferCommunityOwnership": {
+      "documentId": "29643783178598899",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_group_update_users_role"
     }
   }
 }

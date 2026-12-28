@@ -9,6 +9,7 @@ package whatsmeow
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"go.mau.fi/util/exslices"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/mex"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
@@ -198,6 +200,409 @@ func (cli *Client) LeaveGroup(ctx context.Context, jid types.JID) error {
 	return err
 }
 
+func validateGroupJID(jid types.JID) (types.JID, error) {
+	if jid.IsEmpty() || jid.User == "" || jid.Server != types.GroupServer || jid.RawAgent != 0 || jid.Device != 0 || jid.Integrator != 0 {
+		return types.EmptyJID, fmt.Errorf("group JID must use the group server without device parts")
+	}
+	return jid, nil
+}
+
+func validateUserJID(jid types.JID) (types.JID, error) {
+	if jid.IsEmpty() || jid.User == "" || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) || jid.RawAgent != 0 || jid.Device != 0 || jid.Integrator != 0 {
+		return types.EmptyJID, fmt.Errorf("user JID must use s.whatsapp.net or lid without device parts")
+	}
+	return jid, nil
+}
+
+// DeleteCommunity deactivates a parent community group.
+func (cli *Client) DeleteCommunity(ctx context.Context, community types.JID) error {
+	if cli == nil {
+		return ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return err
+	}
+	_, err = cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag: "delete_parent",
+	})
+	if errors.Is(err, ErrIQNotFound) {
+		return wrapIQError(ErrGroupNotFound, err)
+	}
+	return err
+}
+
+type transferCommunityOwnershipVariables struct {
+	Input transferCommunityOwnershipInput `json:"input"`
+}
+
+type transferCommunityOwnershipInput struct {
+	GroupID     string                       `json:"group_id"`
+	RoleUpdates []communityRoleUpdatePayload `json:"role_updates"`
+}
+
+type communityRoleUpdatePayload struct {
+	NewRole string `json:"new_role"`
+	UserJID string `json:"user_jid"`
+}
+
+func buildTransferCommunityOwnershipVariables(community, newOwner types.JID) (transferCommunityOwnershipVariables, error) {
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return transferCommunityOwnershipVariables{}, err
+	}
+	newOwner, err = validateUserJID(newOwner)
+	if err != nil {
+		return transferCommunityOwnershipVariables{}, err
+	}
+	return transferCommunityOwnershipVariables{
+		Input: transferCommunityOwnershipInput{
+			GroupID: community.String(),
+			RoleUpdates: []communityRoleUpdatePayload{{
+				NewRole: "SUPERADMIN_MEMBER",
+				UserJID: newOwner.String(),
+			}},
+		},
+	}, nil
+}
+
+func decodeTransferCommunityOwnershipResponse(data json.RawMessage, community types.JID) error {
+	var resp struct {
+		Result *struct {
+			GroupID string `json:"group_id"`
+		} `json:"xwa2_group_update_users_role"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("decode transfer community ownership response: %w", err)
+	}
+	if resp.Result == nil {
+		return fmt.Errorf("transfer community ownership response is missing xwa2_group_update_users_role")
+	}
+	if resp.Result.GroupID != community.String() {
+		return fmt.Errorf("transfer community ownership response group_id %q does not match %q", resp.Result.GroupID, community)
+	}
+	return nil
+}
+
+// TransferCommunityOwnership transfers ownership of a community to another admin via MEX.
+func (cli *Client) TransferCommunityOwnership(ctx context.Context, community, newOwner types.JID) error {
+	if cli == nil {
+		return ErrClientIsNil
+	}
+	variables, err := buildTransferCommunityOwnershipVariables(community, newOwner)
+	if err != nil {
+		return err
+	}
+	binding, ok := mex.Lookup(mex.TransferCommunityOwnership)
+	if !ok {
+		return fmt.Errorf("missing TransferCommunityOwnership MEX binding")
+	}
+	data, err := cli.sendMexIQ(ctx, binding.DocumentID, variables)
+	if err != nil {
+		return fmt.Errorf("transfer community ownership: %w", err)
+	}
+	return decodeTransferCommunityOwnershipResponse(data, community)
+}
+
+// ReqCreateSubGroupSuggestion contains the parameters for suggesting a new subgroup in a community.
+type ReqCreateSubGroupSuggestion struct {
+	Name                 string
+	Description          string
+	IsLocked             bool
+	IsAnnounce           bool
+	IsHidden             bool
+	JoinApprovalRequired *bool
+	MemberAddMode        types.GroupMemberAddMode
+}
+
+// CreateSubGroupSuggestion suggests a new subgroup to be created in a community.
+func (cli *Client) CreateSubGroupSuggestion(ctx context.Context, community types.JID, req ReqCreateSubGroupSuggestion) (*types.SubGroupSuggestion, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return nil, err
+	}
+	if req.Name == "" {
+		return nil, errors.New("subgroup suggestion subject must not be empty")
+	}
+	children := []waBinary.Node{{
+		Tag:     "subject",
+		Content: req.Name,
+	}}
+	if req.Description != "" {
+		children = append(children, waBinary.Node{
+			Tag: "description",
+			Content: []waBinary.Node{{
+				Tag:     "body",
+				Content: req.Description,
+			}},
+		})
+	}
+	if req.IsLocked {
+		children = append(children, waBinary.Node{Tag: "locked"})
+	}
+	if req.IsAnnounce {
+		children = append(children, waBinary.Node{Tag: "announcement"})
+	}
+	if req.IsHidden {
+		children = append(children, waBinary.Node{Tag: "hidden_group"})
+	}
+	if req.JoinApprovalRequired != nil {
+		state := "off"
+		if *req.JoinApprovalRequired {
+			state = "on"
+		}
+		children = append(children, waBinary.Node{
+			Tag: "membership_approval_mode",
+			Content: []waBinary.Node{{
+				Tag:   "group_join",
+				Attrs: waBinary.Attrs{"state": state},
+			}},
+		})
+	}
+	if req.MemberAddMode != "" {
+		if req.MemberAddMode != types.GroupMemberAddModeAdmin && req.MemberAddMode != types.GroupMemberAddModeAllMember {
+			return nil, errors.New("invalid member add mode, must be 'admin_add' or 'all_member_add'")
+		}
+		children = append(children, waBinary.Node{
+			Tag:     "member_add_mode",
+			Content: string(req.MemberAddMode),
+		})
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag:     "sub_group_suggestion",
+		Content: children,
+	})
+	if err != nil {
+		return nil, err
+	}
+	suggestion, err := parseCreateSubGroupSuggestionResponse(resp, community, req.Name, req.Description)
+	if err != nil {
+		return nil, err
+	}
+	if suggestion.CreatorUsername != "" && suggestion.Creator.Server == types.HiddenUserServer {
+		cli.storeContactUsernamesBestEffort(ctx, []store.ContactUsernameEntry{{
+			JID:      suggestion.Creator,
+			Username: suggestion.CreatorUsername,
+		}})
+	}
+	return suggestion, nil
+}
+
+func parseCreateSubGroupSuggestionResponse(resp *waBinary.Node, community types.JID, subject, description string) (*types.SubGroupSuggestion, error) {
+	node, ok := resp.GetOptionalChildByTag("sub_group_suggestion")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "sub_group_suggestion", In: "response to create subgroup suggestion"}
+	}
+	ag := node.AttrGetter()
+	suggestion := &types.SubGroupSuggestion{
+		JID:             ag.JID("jid"),
+		ParentJID:       community,
+		Creator:         ag.JID("creator"),
+		CreatorPN:       ag.OptionalJIDOrEmpty("creator_pn"),
+		CreatorUsername: ag.OptionalString("creator_username"),
+		CreatedAt:       ag.UnixTime("creation"),
+		Subject:         subject,
+		Description:     description,
+	}
+	if !ag.OK() {
+		return nil, fmt.Errorf("malformed subgroup suggestion response: %w", ag.Error())
+	}
+	if suggestion.JID.Server != types.GroupServer {
+		return nil, fmt.Errorf("subgroup suggestion jid %s is not a group JID", suggestion.JID)
+	}
+	if descNode, hasDesc := node.GetOptionalChildByTag("description"); hasDesc {
+		descAG := descNode.AttrGetter()
+		suggestion.DescriptionError = descAG.OptionalInt("error")
+		if !descAG.OK() {
+			return nil, fmt.Errorf("malformed description element in subgroup suggestion response: %w", descAG.Error())
+		}
+		if suggestion.DescriptionError != 0 {
+			suggestion.Description = ""
+		}
+	}
+	return suggestion, nil
+}
+
+// SuggestExistingSubGroups suggests one or more existing groups to link into a community.
+func (cli *Client) SuggestExistingSubGroups(ctx context.Context, community types.JID, groups []types.JID) ([]types.SubGroupSuggestionResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) == 0 || len(groups) > 1000 {
+		return nil, fmt.Errorf("existing subgroup suggestion requires between 1 and 1000 groups, got %d", len(groups))
+	}
+	children := make([]waBinary.Node, len(groups))
+	for i, groupJID := range groups {
+		groupJID, err = validateGroupJID(groupJID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid subgroup JID at index %d: %w", i, err)
+		}
+		children[i] = waBinary.Node{
+			Tag:   "group",
+			Attrs: waBinary.Attrs{"jid": groupJID},
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag:     "sub_group_suggestion",
+		Content: children,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseExistingSubGroupSuggestionsResponse(resp)
+}
+
+func parseExistingSubGroupSuggestionsResponse(resp *waBinary.Node) ([]types.SubGroupSuggestionResult, error) {
+	node, ok := resp.GetOptionalChildByTag("sub_group_suggestion")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "sub_group_suggestion", In: "response to existing subgroup suggestions"}
+	}
+	groupNodes := node.GetChildrenByTag("group")
+	if len(groupNodes) == 0 {
+		return nil, &ElementMissingError{Tag: "group", In: "response to existing subgroup suggestions"}
+	}
+	results := make([]types.SubGroupSuggestionResult, len(groupNodes))
+	for i := range groupNodes {
+		ag := groupNodes[i].AttrGetter()
+		jid := ag.JID("jid")
+		errCode := ag.OptionalInt("error")
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed group element in subgroup suggestion response: %w", ag.Error())
+		}
+		if jid.Server != types.GroupServer {
+			return nil, fmt.Errorf("subgroup suggestion group jid %s is not a group JID", jid)
+		}
+		results[i] = types.SubGroupSuggestionResult{
+			JID:   jid,
+			Error: errCode,
+		}
+	}
+	return results, nil
+}
+
+// SubGroupSuggestionAction specifies the moderation action for pending community subgroup suggestions.
+type SubGroupSuggestionAction string
+
+const (
+	SubGroupSuggestionActionApprove SubGroupSuggestionAction = "approve"
+	SubGroupSuggestionActionReject  SubGroupSuggestionAction = "reject"
+	SubGroupSuggestionActionCancel  SubGroupSuggestionAction = "cancel"
+)
+
+// UpdateSubGroupSuggestions approves, rejects, or cancels pending community subgroup suggestions.
+//
+// Approve and reject require each target to specify both JID and Creator (with optional CreatorPN).
+// Cancel requires only JID on each target.
+func (cli *Client) UpdateSubGroupSuggestions(ctx context.Context, community types.JID, suggestions []types.SubGroupSuggestionTarget, action SubGroupSuggestionAction) ([]types.SubGroupSuggestionResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	community, err := validateGroupJID(community)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case SubGroupSuggestionActionApprove, SubGroupSuggestionActionReject, SubGroupSuggestionActionCancel:
+	default:
+		return nil, fmt.Errorf("invalid subgroup suggestion action %q", action)
+	}
+	if len(suggestions) == 0 || len(suggestions) > 1000 {
+		return nil, fmt.Errorf("subgroup suggestion action requires between 1 and 1000 suggestions, got %d", len(suggestions))
+	}
+	nodes := make([]waBinary.Node, len(suggestions))
+	for i, target := range suggestions {
+		groupJID, err := validateGroupJID(target.JID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid suggestion group JID at index %d: %w", i, err)
+		}
+		attrs := waBinary.Attrs{"jid": groupJID}
+		if action != SubGroupSuggestionActionCancel {
+			creator, err := validateUserJID(target.Creator)
+			if err != nil {
+				return nil, fmt.Errorf("invalid suggestion creator JID at index %d: %w", i, err)
+			}
+			attrs["creator"] = creator
+			if !target.CreatorPN.IsEmpty() {
+				creatorPN, err := validateUserJID(target.CreatorPN)
+				if err != nil {
+					return nil, fmt.Errorf("invalid suggestion creator PN at index %d: %w", i, err)
+				}
+				attrs["creator_pn"] = creatorPN
+			}
+		}
+		nodes[i] = waBinary.Node{
+			Tag:   "sub_group_suggestion",
+			Attrs: attrs,
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, community, waBinary.Node{
+		Tag: "sub_group_suggestions_action",
+		Content: []waBinary.Node{{
+			Tag:     string(action),
+			Content: nodes,
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	results, usernames, err := parseSubGroupSuggestionsActionResponse(resp, action)
+	if err != nil {
+		return nil, err
+	}
+	cli.storeContactUsernamesBestEffort(ctx, usernames)
+	return results, nil
+}
+
+func parseSubGroupSuggestionsActionResponse(resp *waBinary.Node, action SubGroupSuggestionAction) ([]types.SubGroupSuggestionResult, []store.ContactUsernameEntry, error) {
+	wrapper, ok := resp.GetOptionalChildByTag("sub_group_suggestions_action")
+	if !ok {
+		return nil, nil, &ElementMissingError{Tag: "sub_group_suggestions_action", In: "response to subgroup suggestions action"}
+	}
+	actionNode, ok := wrapper.GetOptionalChildByTag(string(action))
+	if !ok {
+		return nil, nil, &ElementMissingError{Tag: string(action), In: "response to subgroup suggestions action"}
+	}
+	items := actionNode.GetChildrenByTag("sub_group_suggestion")
+	if len(items) == 0 {
+		return nil, nil, &ElementMissingError{Tag: "sub_group_suggestion", In: "response to subgroup suggestions action"}
+	}
+	results := make([]types.SubGroupSuggestionResult, len(items))
+	var usernames []store.ContactUsernameEntry
+	for i := range items {
+		ag := items[i].AttrGetter()
+		res := types.SubGroupSuggestionResult{
+			JID:   ag.JID("jid"),
+			Error: ag.OptionalInt("error"),
+		}
+		if action != SubGroupSuggestionActionCancel {
+			res.Creator = ag.JID("creator")
+			res.CreatorPN = ag.OptionalJIDOrEmpty("creator_pn")
+			res.CreatorUsername = ag.OptionalString("creator_username")
+		}
+		if !ag.OK() {
+			return nil, nil, fmt.Errorf("malformed subgroup suggestion result: %w", ag.Error())
+		}
+		if res.JID.Server != types.GroupServer {
+			return nil, nil, fmt.Errorf("subgroup suggestion result jid %s is not a group JID", res.JID)
+		}
+		if res.CreatorUsername != "" && res.Creator.Server == types.HiddenUserServer {
+			usernames = append(usernames, store.ContactUsernameEntry{
+				JID:      res.Creator,
+				Username: res.CreatorUsername,
+			})
+		}
+		results[i] = res
+	}
+	return results, usernames, nil
+}
+
 type ParticipantChange string
 
 const (
@@ -329,6 +734,44 @@ func (cli *Client) UpdateGroupRequestParticipants(ctx context.Context, jid types
 	}
 	cli.storeContactUsernamesBestEffort(ctx, groupParticipantUsernames(participants))
 	return participants, nil
+}
+
+// CancelGroupMembershipRequests cancels pending join/membership requests for the given participants in a group.
+func (cli *Client) CancelGroupMembershipRequests(ctx context.Context, jid types.JID, participants []types.JID) ([]types.GroupParticipant, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	jid, err := validateGroupJID(jid)
+	if err != nil {
+		return nil, err
+	}
+	if len(participants) == 0 || len(participants) > 19999 {
+		return nil, fmt.Errorf("cancel membership requests requires between 1 and 19999 participants, got %d", len(participants))
+	}
+	content := make([]waBinary.Node, len(participants))
+	for i, participantJID := range participants {
+		participantJID, err = validateUserJID(participantJID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid participant JID at index %d: %w", i, err)
+		}
+		content[i] = waBinary.Node{
+			Tag:   "participant",
+			Attrs: waBinary.Attrs{"jid": participantJID},
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{
+		Tag:     "cancel_membership_requests",
+		Content: content,
+	})
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := parseStrictParticipantResponse(resp, "cancel_membership_requests", "response to cancel group membership requests")
+	if err != nil {
+		return nil, err
+	}
+	cli.storeContactUsernamesBestEffort(ctx, groupParticipantUsernames(parsed))
+	return parsed, nil
 }
 
 // SetGroupPhoto updates the group picture/icon of the given group on WhatsApp.
@@ -497,6 +940,65 @@ func (cli *Client) JoinGroupWithInvite(ctx context.Context, jid, inviter types.J
 	return err
 }
 
+// RevokeGroupRequestCode revokes pending group invite v4 add-request codes for the given participants.
+func (cli *Client) RevokeGroupRequestCode(ctx context.Context, jid types.JID, participants []types.JID) ([]types.GroupParticipant, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	jid, err := validateGroupJID(jid)
+	if err != nil {
+		return nil, err
+	}
+	if len(participants) == 0 || len(participants) > 1000 {
+		return nil, fmt.Errorf("revoke request code requires between 1 and 1000 participants, got %d", len(participants))
+	}
+	content := make([]waBinary.Node, len(participants))
+	for i, participantJID := range participants {
+		participantJID, err = validateUserJID(participantJID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid participant JID at index %d: %w", i, err)
+		}
+		content[i] = waBinary.Node{
+			Tag:   "participant",
+			Attrs: waBinary.Attrs{"jid": participantJID},
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{
+		Tag:     "revoke",
+		Content: content,
+	})
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := parseStrictParticipantResponse(resp, "revoke", "response to revoke group request code")
+	if err != nil {
+		return nil, err
+	}
+	cli.storeContactUsernamesBestEffort(ctx, groupParticipantUsernames(parsed))
+	return parsed, nil
+}
+
+func parseStrictParticipantResponse(resp *waBinary.Node, tag, contextDesc string) ([]types.GroupParticipant, error) {
+	wrapper, ok := resp.GetOptionalChildByTag(tag)
+	if !ok {
+		return nil, &ElementMissingError{Tag: tag, In: contextDesc}
+	}
+	nodes := wrapper.GetChildrenByTag("participant")
+	if len(nodes) == 0 {
+		return nil, &ElementMissingError{Tag: "participant", In: contextDesc}
+	}
+	participants := make([]types.GroupParticipant, len(nodes))
+	for i := range nodes {
+		ag := nodes[i].AttrGetter()
+		p := parseParticipant(ag, &nodes[i])
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed participant in %s: %w", contextDesc, ag.Error())
+		}
+		participants[i] = p
+	}
+	return participants, nil
+}
+
 // GetGroupInfoFromLink resolves the given invite link and asks the WhatsApp servers for info about the group.
 // This will not cause the user to join the group.
 func (cli *Client) GetGroupInfoFromLink(ctx context.Context, code string) (*types.GroupInfo, error) {
@@ -643,6 +1145,273 @@ func (cli *Client) GetLinkedGroupsParticipants(ctx context.Context, community ty
 // GetGroupInfo requests basic info about a group chat from the WhatsApp servers.
 func (cli *Client) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 	return cli.getGroupInfo(ctx, jid, true)
+}
+
+// BatchGroupInfoParams contains optional parameters for BatchGetGroupInfo.
+type BatchGroupInfoParams struct {
+	// Context sets the optional context attribute on the <query> node
+	// (for example "get_participating_groups_paginated").
+	Context string
+}
+
+// BatchGetGroupInfo fetches metadata for up to 10,000 groups in a single query.
+//
+// Each entry in the returned slice corresponds to a <group> child in the server response:
+// full metadata sets GroupInfo, truncated entries set Truncated and Size, and per-group
+// failures (such as 403 or 404) set Error.
+func (cli *Client) BatchGetGroupInfo(ctx context.Context, jids []types.JID, params *BatchGroupInfoParams) ([]types.BatchGroupInfoResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	if len(jids) == 0 || len(jids) > 10000 {
+		return nil, fmt.Errorf("batch group info requires between 1 and 10000 group JIDs, got %d", len(jids))
+	}
+	groupNodes := make([]waBinary.Node, len(jids))
+	for i, jid := range jids {
+		jid, err := validateGroupJID(jid)
+		if err != nil {
+			return nil, fmt.Errorf("invalid group JID at index %d: %w", i, err)
+		}
+		groupNodes[i] = waBinary.Node{
+			Tag:   "group",
+			Attrs: waBinary.Attrs{"jid": jid},
+		}
+	}
+	queryAttrs := waBinary.Attrs{}
+	if params != nil && params.Context != "" {
+		queryAttrs["context"] = params.Context
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqGet, types.GroupServerJID, waBinary.Node{
+		Tag:     "query",
+		Attrs:   queryAttrs,
+		Content: groupNodes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cli.parseBatchGroupInfoResponse(ctx, resp)
+}
+
+func (cli *Client) parseBatchGroupInfoResponse(ctx context.Context, resp *waBinary.Node) ([]types.BatchGroupInfoResult, error) {
+	groupsNode, ok := resp.GetOptionalChildByTag("groups")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "groups", In: "response to batch group info query"}
+	}
+	children := groupsNode.GetChildrenByTag("group")
+	if len(children) == 0 {
+		return nil, &ElementMissingError{Tag: "group", In: "response to batch group info query"}
+	}
+	results := make([]types.BatchGroupInfoResult, 0, len(children))
+	var allLIDPairs []store.LIDMapping
+	var allRedactedPhones []store.RedactedPhoneEntry
+	var allUsernames []store.ContactUsernameEntry
+	for i := range children {
+		child := &children[i]
+		ag := child.AttrGetter()
+		id := ag.String("id")
+		if !ag.OK() || id == "" {
+			return nil, fmt.Errorf("malformed group element in batch group info response: %w", ag.Error())
+		}
+		jid := types.NewJID(id, types.GroupServer)
+		if _, hasErr := child.Attrs["error"]; hasErr {
+			errCode := ag.Int("error")
+			if !ag.OK() {
+				return nil, fmt.Errorf("malformed error attribute on group %s: %w", jid, ag.Error())
+			}
+			results = append(results, types.BatchGroupInfoResult{
+				JID:   jid,
+				Error: errCode,
+			})
+			continue
+		}
+		if ag.OptionalString("truncated") == "true" {
+			size := ag.Int("size")
+			if !ag.OK() {
+				return nil, fmt.Errorf("malformed truncated group %s: %w", jid, ag.Error())
+			}
+			results = append(results, types.BatchGroupInfoResult{
+				JID:       jid,
+				Truncated: true,
+				Size:      size,
+			})
+			continue
+		}
+		parsed, parseErr := cli.parseGroupNode(child)
+		if parseErr != nil {
+			return nil, fmt.Errorf("failed to parse group %s in batch response: %w", jid, parseErr)
+		}
+		lidPairs, redactedPhones := cli.cacheGroupInfo(parsed, true)
+		allLIDPairs = append(allLIDPairs, lidPairs...)
+		allRedactedPhones = append(allRedactedPhones, redactedPhones...)
+		allUsernames = append(allUsernames, groupContactUsernames(parsed)...)
+		results = append(results, types.BatchGroupInfoResult{
+			JID:       parsed.JID,
+			GroupInfo: parsed,
+			Size:      parsed.ParticipantCount,
+		})
+	}
+	if len(allLIDPairs) > 0 && cli.Store != nil && cli.Store.LIDs != nil {
+		if err := cli.Store.LIDs.PutManyLIDMappings(ctx, allLIDPairs); err != nil {
+			cli.Log.Warnf("Failed to store LID mappings from batch group info: %v", err)
+		}
+	}
+	if len(allRedactedPhones) > 0 && cli.Store != nil && cli.Store.Contacts != nil {
+		if err := cli.Store.Contacts.PutManyRedactedPhones(ctx, allRedactedPhones); err != nil {
+			cli.Log.Warnf("Failed to store redacted phones from batch group info: %v", err)
+		}
+	}
+	cli.storeContactUsernamesBestEffort(ctx, allUsernames)
+	return results, nil
+}
+
+// GetGroupProfilePicturesParams contains optional query-level parameters for GetGroupProfilePictures.
+type GetGroupProfilePicturesParams struct {
+	// To is the community group JID to send the query to. If empty, the query is sent to g.us.
+	To types.JID
+	// SubGroupHintJID sets the optional linked_groups_membership_hint attribute on <pictures>.
+	SubGroupHintJID types.JID
+	// Size sets the optional size attribute on <pictures> when greater than zero.
+	Size int
+}
+
+// GetGroupProfilePictures queries profile pictures for one or more community parent groups or subgroups.
+func (cli *Client) GetGroupProfilePictures(ctx context.Context, targets []types.GroupProfilePictureTarget, params *GetGroupProfilePicturesParams) ([]types.GroupProfilePictureResult, error) {
+	if cli == nil {
+		return nil, ErrClientIsNil
+	}
+	if len(targets) == 0 || len(targets) > 1000 {
+		return nil, fmt.Errorf("group profile pictures query requires between 1 and 1000 targets, got %d", len(targets))
+	}
+	to := types.GroupServerJID
+	picturesAttrs := waBinary.Attrs{}
+	if params != nil {
+		if !params.To.IsEmpty() {
+			var err error
+			to, err = validateGroupJID(params.To)
+			if err != nil {
+				return nil, fmt.Errorf("invalid target community JID: %w", err)
+			}
+		}
+		if !params.SubGroupHintJID.IsEmpty() {
+			hint, err := validateGroupJID(params.SubGroupHintJID)
+			if err != nil {
+				return nil, fmt.Errorf("invalid subgroup hint JID: %w", err)
+			}
+			picturesAttrs["linked_groups_membership_hint"] = hint
+		}
+		if params.Size < 0 {
+			return nil, fmt.Errorf("group profile pictures size must not be negative, got %d", params.Size)
+		}
+		if params.Size > 0 {
+			picturesAttrs["size"] = params.Size
+		}
+	}
+	pictureNodes := make([]waBinary.Node, len(targets))
+	for i, target := range targets {
+		jid, err := validateGroupJID(target.JID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid group JID at index %d: %w", i, err)
+		}
+		queryKind := target.Query
+		if queryKind == "" {
+			queryKind = "url"
+		}
+		if queryKind != "url" && queryKind != "blob" {
+			return nil, fmt.Errorf("invalid picture query %q at index %d, must be 'url' or 'blob'", target.Query, i)
+		}
+		picType := "image"
+		if target.Preview {
+			picType = "preview"
+		}
+		attrs := waBinary.Attrs{
+			"type":  picType,
+			"query": queryKind,
+		}
+		if target.IsParentGroup {
+			attrs["parent_group_jid"] = jid
+		} else {
+			attrs["sub_group_jid"] = jid
+		}
+		if target.ExistingID != "" {
+			attrs["id"] = target.ExistingID
+		}
+		pictureNodes[i] = waBinary.Node{
+			Tag:   "picture",
+			Attrs: attrs,
+		}
+	}
+	resp, err := cli.sendGroupIQ(ctx, iqGet, to, waBinary.Node{
+		Tag:     "pictures",
+		Attrs:   picturesAttrs,
+		Content: pictureNodes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseGroupProfilePicturesResponse(resp)
+}
+
+func parseGroupProfilePicturesResponse(resp *waBinary.Node) ([]types.GroupProfilePictureResult, error) {
+	picsNode, ok := resp.GetOptionalChildByTag("pictures")
+	if !ok {
+		return nil, &ElementMissingError{Tag: "pictures", In: "response to group profile pictures query"}
+	}
+	children := picsNode.GetChildrenByTag("picture")
+	if len(children) == 0 {
+		return nil, &ElementMissingError{Tag: "picture", In: "response to group profile pictures query"}
+	}
+	results := make([]types.GroupProfilePictureResult, len(children))
+	for i := range children {
+		child := &children[i]
+		ag := child.AttrGetter()
+		parentJID := ag.OptionalJIDOrEmpty("parent_group_jid")
+		subJID := ag.OptionalJIDOrEmpty("sub_group_jid")
+		var res types.GroupProfilePictureResult
+		switch {
+		case !parentJID.IsEmpty() && subJID.IsEmpty():
+			res.JID = parentJID
+			res.IsParentGroup = true
+		case parentJID.IsEmpty() && !subJID.IsEmpty():
+			res.JID = subJID
+			res.IsParentGroup = false
+		default:
+			return nil, fmt.Errorf("picture element must contain exactly one of parent_group_jid or sub_group_jid")
+		}
+		if res.JID.Server != types.GroupServer {
+			return nil, fmt.Errorf("picture element jid %s is not a group JID", res.JID)
+		}
+		if _, hasStatus := child.Attrs["status"]; hasStatus {
+			res.Status = ag.Int("status")
+			if !ag.OK() {
+				return nil, fmt.Errorf("malformed status on picture %s: %w", res.JID, ag.Error())
+			}
+			results[i] = res
+			continue
+		}
+		picID := ag.String("id")
+		picType := ag.String("type")
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed picture %s: %w", res.JID, ag.Error())
+		}
+		if picType != "image" && picType != "preview" {
+			return nil, fmt.Errorf("unexpected picture type %q for %s", picType, res.JID)
+		}
+		info := &types.ProfilePictureInfo{
+			ID:         picID,
+			Type:       picType,
+			URL:        ag.OptionalString("url"),
+			DirectPath: ag.OptionalString("direct_path"),
+		}
+		if !ag.OK() {
+			return nil, fmt.Errorf("malformed picture URL attributes for %s: %w", res.JID, ag.Error())
+		}
+		if blob, ok := child.Content.([]byte); ok && len(blob) > 0 {
+			res.Data = blob
+		}
+		res.Info = info
+		results[i] = res
+	}
+	return results, nil
 }
 
 func (cli *Client) cacheGroupInfo(groupInfo *types.GroupInfo, lock bool) ([]store.LIDMapping, []store.RedactedPhoneEntry) {

@@ -167,3 +167,62 @@ type GroupParticipantRequest struct {
 	JID         JID
 	RequestedAt time.Time
 }
+
+// SubGroupSuggestion represents a newly created community subgroup suggestion.
+type SubGroupSuggestion struct {
+	JID              JID
+	ParentJID        JID
+	Creator          JID
+	CreatorPN        JID
+	CreatorUsername  string
+	CreatedAt        time.Time
+	Subject          string
+	Description      string
+	DescriptionError int
+}
+
+// SubGroupSuggestionTarget identifies a pending subgroup suggestion for approve, reject, or cancel actions.
+type SubGroupSuggestionTarget struct {
+	JID       JID
+	Creator   JID
+	CreatorPN JID
+}
+
+// SubGroupSuggestionResult contains the per-suggestion outcome from suggesting existing groups or acting on suggestions.
+type SubGroupSuggestionResult struct {
+	JID             JID
+	Creator         JID
+	CreatorPN       JID
+	CreatorUsername string
+	Error           int
+}
+
+// BatchGroupInfoResult contains the outcome for one group returned by BatchGetGroupInfo.
+type BatchGroupInfoResult struct {
+	JID       JID
+	GroupInfo *GroupInfo
+	Truncated bool
+	Size      int
+	Error     int
+}
+
+// GroupProfilePictureTarget describes one community or subgroup picture to request via GetGroupProfilePictures.
+type GroupProfilePictureTarget struct {
+	JID           JID
+	IsParentGroup bool
+	ExistingID    string
+	Preview       bool
+	// Query selects the response format: "url" (default when empty) or "blob".
+	Query string
+}
+
+// GroupProfilePictureResult contains the outcome for one picture returned by GetGroupProfilePictures.
+type GroupProfilePictureResult struct {
+	JID           JID
+	IsParentGroup bool
+	// Status is 0 on success, or the server partial status code (204 not found, 304 unchanged, 405 bad linked group, 500 server error).
+	Status int
+	Info   *ProfilePictureInfo
+	// Data contains raw image bytes when the server returns a blob response.
+	Data []byte
+}
