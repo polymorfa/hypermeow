@@ -41,6 +41,7 @@ var (
 		"media_conn": {"auth", "ip_token"},
 	}
 	redactedChildren = map[string][]string{
+		"meta":  {"key"},
 		"relay": {"token", "auth_token", "key", "hbh_key"},
 	}
 )
@@ -98,7 +99,7 @@ func (n *Node) contentString() []string {
 	switch content := n.Content.(type) {
 	case []Node:
 		for _, item := range content {
-			if slices.Contains(redactedChildren[n.Tag], item.Tag) {
+			if item.Content != nil && slices.Contains(redactedChildren[n.Tag], item.Tag) {
 				item.Content = redacted
 			}
 			split = append(split, strings.Split(item.String(), "\n")...)

@@ -43,7 +43,8 @@ func (cli *Client) shouldIncludeReportingToken(message *waE2E.Message) bool {
 	return message.ReactionMessage == nil &&
 		message.EncReactionMessage == nil &&
 		message.EncEventResponseMessage == nil &&
-		message.PollUpdateMessage == nil
+		message.PollUpdateMessage == nil &&
+		message.GetProtocolMessage().GetType() != waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE
 }
 
 func (cli *Client) getMessageReportingToken(

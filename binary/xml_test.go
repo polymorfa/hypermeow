@@ -74,3 +74,42 @@ func TestNodeStringRedactsLinkedAccountPayload(t *testing.T) {
 		t.Fatalf("unexpected linked-account redaction: %s", logged)
 	}
 }
+
+func TestNodeStringRedactsScheduledMessageRevealKey(t *testing.T) {
+	revealKey := []byte{
+		0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+		0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
+		0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+		0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+	}
+	scheduleMeta := Node{
+		Tag:   "meta",
+		Attrs: Attrs{"type": "scheduled_message", "st": "1800000000"},
+		Content: []Node{{
+			Tag:     "key",
+			Attrs:   Attrs{"rkid": "550e8400-e29b-41d4-a716-446655440000"},
+			Content: revealKey,
+		}},
+	}
+	logged := scheduleMeta.String()
+	if strings.Contains(logged, "01234567") || strings.Contains(logged, "fedcba98") {
+		t.Fatalf("reveal key leaked in node string: %s", logged)
+	}
+	wantSchedule := `<meta st="1800000000" type="scheduled_message"><key rkid="550e8400-e29b-41d4-a716-446655440000">[redacted]</key></meta>`
+	if logged != wantSchedule {
+		t.Fatalf("logged = %s, want %s", logged, wantSchedule)
+	}
+
+	unscheduleMeta := Node{
+		Tag:   "meta",
+		Attrs: Attrs{"type": "scheduled_message"},
+		Content: []Node{{
+			Tag:   "key",
+			Attrs: Attrs{"rkid": "550e8400-e29b-41d4-a716-446655440000"},
+		}},
+	}
+	wantUnschedule := `<meta type="scheduled_message"><key rkid="550e8400-e29b-41d4-a716-446655440000"/></meta>`
+	if got := unscheduleMeta.String(); got != wantUnschedule {
+		t.Fatalf("unschedule logged = %s, want %s", got, wantUnschedule)
+	}
+}
