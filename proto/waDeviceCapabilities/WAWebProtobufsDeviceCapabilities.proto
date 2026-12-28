@@ -34,6 +34,22 @@ message DeviceCapabilities {
 		optional SupportLevel supportLevel = 1;
 	}
 
+	message DraftSync {
+		optional uint32 version = 1;
+	}
+
+	message AiMuseJarvisGzip {
+		optional uint32 supportVersion = 1;
+	}
+
+	message RecentConversationsOnDemand {
+		optional bool supported = 1;
+	}
+
+	message PhoneNumberSharing {
+		optional bool phoneSharingSupported = 1;
+	}
+
 	message BizAiWebOnboarding {
 		optional uint32 version = 1;
 	}
@@ -46,6 +62,7 @@ message DeviceCapabilities {
 		optional bool effectiveMigrated = 1;
 		optional int64 countdownEndsAt = 2;
 		optional bool rolledBack = 3;
+		optional bool channelsFolder = 4;
 	}
 
 	message ContactRefresh {
@@ -91,4 +108,8 @@ message DeviceCapabilities {
 	optional NewsletterChatsMigration newsletterChatsMigration = 11;
 	optional HostWriteMutationSupport hostWriteMutationSupport = 12;
 	optional BizAiWebOnboarding bizAiWebOnboarding = 13;
+	optional PhoneNumberSharing phoneNumberSharing = 14;
+	optional RecentConversationsOnDemand recentConversationsOnDemand = 15;
+	optional AiMuseJarvisGzip aiMuseJarvisGzip = 16;
+	optional DraftSync draftSync = 17;
 }

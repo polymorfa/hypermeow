@@ -18,15 +18,28 @@ message NoiseCertificate {
 message CertChain {
 	message NoiseCertificate {
 		message Details {
+			enum CertificateProfile {
+				CERTIFICATE_PROFILE_UNSPECIFIED = 0;
+				XED25519_X25519 = 1;
+				P_384_X25519_ML_KEM_512 = 2;
+				RSA_3072_X25519_ML_KEM_512 = 3;
+				XED25519_ML_DSA_44_X25519_ML_KEM_512 = 4;
+				XED25519_ML_DSA_65_X25519_ML_KEM_512 = 5;
+				XED25519_X25519_ML_KEM_512 = 6;
+			}
+
 			optional uint32 serial = 1;
 			optional uint32 issuerSerial = 2;
 			optional bytes key = 3;
 			optional uint64 notBefore = 4;
 			optional uint64 notAfter = 5;
+			optional bytes altKey = 6;
+			optional CertificateProfile certificateProfile = 8;
 		}
 
 		optional bytes details = 1;
 		optional bytes signature = 2;
+		optional bytes altSignature = 3;
 	}
 
 	optional NoiseCertificate leaf = 1;
