@@ -213,6 +213,11 @@ type AppStateSyncError struct {
 	FullSync bool
 }
 
+// AppStateDeleteAllData is emitted when a server_sync notification includes a delete_all_data element.
+type AppStateDeleteAllData struct {
+	Timestamp time.Time
+}
+
 // FavoriteSticker is emitted for a favorite/unfavorite mutation, including full snapshots.
 // FileSHA256 is the base64-encoded plaintext sticker hash, not a chat JID.
 type FavoriteSticker struct {
