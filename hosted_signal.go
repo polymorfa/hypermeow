@@ -2,6 +2,7 @@ package whatsmeow
 
 import (
 	"context"
+	"fmt"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/types"
@@ -37,30 +38,37 @@ func rawHostedSender(node *waBinary.Node) (types.JID, bool) {
 // with a regular device 99 (<lid>:99@lid or <pn>:99@s.whatsapp.net). Sessions
 // already stored under the PN hosted address move to the LID hosted address.
 func (cli *Client) hostedSignalJID(ctx context.Context, jid types.JID) types.JID {
+	identity, err := hostedSignalIdentity(cli, ctx, jid)
+	if err != nil {
+		cli.Log.Errorf("Failed to prepare sessions of hosted device %s: %v", jid, err)
+	}
+	return identity
+}
+
+// hostedSignalIdentity is hostedSignalJID for callers that need the sessions.
+func hostedSignalIdentity(cli *Client, ctx context.Context, jid types.JID) (types.JID, error) {
 	if jid.Device != HostedDeviceID {
 		cli.Log.Warnf("Hosted JID %s does not use device %d", jid, HostedDeviceID)
 	}
 	if jid.Server == types.HostedLIDServer {
 		pn, err := cli.Store.LIDs.GetPNForLID(ctx, types.JID{User: jid.User, Server: types.HiddenUserServer})
 		if err != nil {
-			cli.Log.Warnf("Failed to get PN for hosted device %s: %v", jid, err)
-		} else if !pn.IsEmpty() {
-			hostedPN := types.JID{User: pn.User, Device: jid.Device, Server: types.HostedServer}
-			cli.migrateSessionStore(ctx, hostedPN, jid)
+			return jid, fmt.Errorf("failed to get PN: %w", err)
+		} else if pn.IsEmpty() {
+			return jid, nil
 		}
-		return jid
+		hostedPN := types.JID{User: pn.User, Device: jid.Device, Server: types.HostedServer}
+		return jid, moveSessionsToLID(cli, ctx, hostedPN, jid)
 	}
 	if jid.Server != types.HostedServer {
-		return jid
+		return jid, nil
 	}
 	lid, err := cli.Store.LIDs.GetLIDForPN(ctx, types.JID{User: jid.User, Server: types.DefaultUserServer})
 	if err != nil {
-		cli.Log.Warnf("Failed to get LID for hosted device %s: %v", jid, err)
-		return jid
+		return jid, fmt.Errorf("failed to get LID: %w", err)
 	} else if lid.IsEmpty() {
-		return jid
+		return jid, nil
 	}
 	hostedLID := types.JID{User: lid.User, Device: jid.Device, Server: types.HostedLIDServer}
-	cli.migrateSessionStore(ctx, jid, hostedLID)
-	return hostedLID
+	return hostedLID, moveSessionsToLID(cli, ctx, jid, hostedLID)
 }

@@ -386,18 +386,24 @@ func TestMigratePNToLIDCachesEmptyPreflightTemporarily(t *testing.T) {
 	pn := types.NewJID("15551234567", types.DefaultUserServer)
 	lid := types.NewJID("123456789012345", types.HiddenUserServer)
 
-	if err := store.MigratePNToLID(context.Background(), pn, lid); err != nil {
-		t.Fatal(err)
+	if !store.NeedsPNMigration(pn) {
+		t.Fatal("first migration is not needed")
 	}
 	if err := store.MigratePNToLID(context.Background(), pn, lid); err != nil {
 		t.Fatal(err)
 	}
-	if state.queries != 1 || state.begins != 0 {
+	if err := store.MigratePNToLID(context.Background(), pn, lid); err != nil {
+		t.Fatal(err)
+	}
+	if store.NeedsPNMigration(pn) || state.queries != 1 || state.begins != 0 {
 		t.Fatalf("unexpected database work: %d queries, %d transactions", state.queries, state.begins)
 	}
 	store.migratedPNSessionsCacheLock.Lock()
 	store.emptyPNMigrationCache[pn.SignalAddressUser()] = time.Now().Add(-time.Second)
 	store.migratedPNSessionsCacheLock.Unlock()
+	if !store.NeedsPNMigration(pn) {
+		t.Fatal("migration is not needed after the empty result expired")
+	}
 	if err := store.MigratePNToLID(context.Background(), pn, lid); err != nil {
 		t.Fatal(err)
 	}

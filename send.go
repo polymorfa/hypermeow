@@ -365,6 +365,9 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 				err = fmt.Errorf("failed to get broadcast list members: %w", err)
 				return
 			}
+			if ownLID := cli.getOwnLID(); !ownLID.IsEmpty() {
+				ownID = ownLID
+			}
 		}
 		resp.DebugTimings.GetParticipants = time.Since(start)
 	} else if to.Server == types.HiddenUserServer {
@@ -1217,10 +1220,10 @@ func (cli *Client) preparePeerMessageNode(
 		}
 	}
 	start = time.Now()
-	encrypted, isPreKey, err := cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, nil, nil, nil)
+	encrypted, isPreKey, err := cli.encryptMessageForDevice(store.WithoutCachedSessions(ctx), plaintext, encryptionIdentity, nil, nil, nil)
 	timings.PeerEncrypt = time.Since(start)
 	if err != nil {
-		return nil, fmt.Errorf("failed to encrypt peer message for %s: %v", to, err)
+		return nil, fmt.Errorf("failed to encrypt peer message for %s: %w", to, err)
 	}
 	content := []waBinary.Node{{
 		Tag: "meta",
@@ -1407,6 +1410,14 @@ func (cli *Client) makeDeviceIdentityNode() waBinary.Node {
 	}
 }
 
+// fanoutDevice is one recipient of a pairwise fanout.
+type fanoutDevice struct {
+	jid      types.JID // on the stanza
+	identity types.JID // owns the session and the prekeys
+	address  string    // of its session in the scope of the context
+	pq       bool      // may use a post-quantum session instead
+}
+
 func (cli *Client) encryptMessageForDevices(
 	ctx context.Context,
 	allDevices []types.JID,
@@ -1414,10 +1425,28 @@ func (cli *Client) encryptMessageForDevices(
 	msgPlaintext, dsmPlaintext []byte,
 	encAttrs waBinary.Attrs,
 ) ([]waBinary.Node, bool, error) {
+	return encryptMessageForFanout(cli, ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, true, 1)
+}
+
+// maxFanoutPasses bounds how often a fanout encrypts for a device whose session
+// keeps changing.
+const maxFanoutPasses = 10
+
+// encryptMessageForFanout implements encryptMessageForDevices. With lookUpLIDs
+// it asks the server once for the LIDs it needs for the prekey request. The
+// first pass is for all devices, the others for those whose session changed.
+func encryptMessageForFanout(
+	cli *Client,
+	ctx context.Context,
+	allDevices []types.JID,
+	id string,
+	msgPlaintext, dsmPlaintext []byte,
+	encAttrs waBinary.Attrs,
+	lookUpLIDs bool,
+	pass int,
+) ([]waBinary.Node, bool, error) {
 	ownJID := cli.getOwnID()
 	ownLID := cli.getOwnLID()
-	includeIdentity := false
-	participantNodes := make([]waBinary.Node, 0, len(allDevices))
 
 	var pnDevices []types.JID
 	for _, jid := range allDevices {
@@ -1430,91 +1459,282 @@ func (cli *Client) encryptMessageForDevices(
 		return nil, false, fmt.Errorf("failed to fetch LID mappings: %w", err)
 	}
 
-	encryptionIdentities := make(map[types.JID]types.JID, len(allDevices))
-	sessionAddressToJID := make(map[string]types.JID, len(allDevices))
+	devices := make([]fanoutDevice, 0, len(allDevices))
 	sessionAddresses := make([]string, 0, len(allDevices))
-	pqFanout := isPQFanout(ctx)
-	pqDevices := make(map[types.JID]bool)
+	scope := store.SignalSessionAddress(ctx, "")
+	pqFanout := scope == "" && isPQFanout(ctx)
 	for _, jid := range allDevices {
 		if jid == ownJID || jid == ownLID {
 			continue
 		}
-		encryptionIdentity := jid
+		device := fanoutDevice{jid: jid, identity: jid}
 		if isHostedJID(jid) {
-			encryptionIdentity = cli.hostedSignalJID(ctx, jid)
+			device.identity, err = hostedSignalIdentity(cli, ctx, jid)
 		} else if jid.Server == types.DefaultUserServer {
-			// TODO query LID from server for missing entries
 			if lidForPN, ok := lidMappings[jid]; ok && !lidForPN.IsEmpty() {
-				cli.migrateSessionStore(ctx, jid, lidForPN)
-				encryptionIdentity = lidForPN
+				lidForPN.RawAgent = 0 // answers of the server do not have it
+				device.identity = lidForPN
+				err = moveSessionsToLID(cli, ctx, jid, lidForPN)
 			}
 		}
-		encryptionIdentities[jid] = encryptionIdentity
-		addr := encryptionIdentity.SignalAddress().String()
-		sessionAddresses = append(sessionAddresses, addr)
-		sessionAddressToJID[addr] = jid
-		if pqFanout && pqEligibleDevice(encryptionIdentity) {
-			pqDevices[jid] = true
-			sessionAddresses = append(sessionAddresses, store.PQSessionAddress(addr))
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to prepare sessions of %s: %w", jid, err)
 		}
+		device.address = device.identity.SignalAddress().String() + scope
+		sessionAddresses = append(sessionAddresses, device.address)
+		if pqFanout && pqEligibleDevice(device.identity) {
+			device.pq = true
+			sessionAddresses = append(sessionAddresses, store.PQSessionAddress(device.address))
+		}
+		devices = append(devices, device)
+	}
+	if len(devices) == 0 {
+		return []waBinary.Node{}, false, nil
 	}
 
-	existingSessions, ctx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
+	existingSessions, cachedCtx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to prefetch sessions: %w", err)
 	}
-	var retryDevices []types.JID
+	var retryDevices, withoutLID []types.JID
+	requested := make(map[types.JID]struct{})
 	fetchPQ := false
-	for addr, exists := range existingSessions {
-		jid, isDevice := sessionAddressToJID[addr]
-		if exists || !isDevice {
+	for _, device := range devices {
+		if existingSessions[device.address] {
 			continue
 		}
-		if pqDevices[jid] {
+		if device.pq {
 			// WAWebManageE2ESessionsJob counts a classic or a PQ session.
-			if existingSessions[store.PQSessionAddress(addr)] {
+			if existingSessions[store.PQSessionAddress(device.address)] {
 				continue
 			}
 			fetchPQ = true
 		}
-		retryDevices = append(retryDevices, jid)
+		if _, ok := requested[device.identity]; ok {
+			continue
+		}
+		requested[device.identity] = struct{}{}
+		if needsLID(device.identity) && !cli.isShadow() {
+			withoutLID = append(withoutLID, device.identity)
+		} else {
+			retryDevices = append(retryDevices, device.identity)
+		}
+	}
+	if len(withoutLID) > 0 {
+		if lookUpLIDs {
+			found, err := lookUpMissingLIDs(cli, ctx, withoutLID)
+			if err != nil {
+				cli.Log.Warnf("Failed to look up LIDs to send %s: %v", id, err)
+			}
+			if found {
+				return encryptMessageForFanout(cli, ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, false, pass)
+			}
+		}
+		// WAWebSignalCommonUtils.resolveLidDeviceWid leaves these out as well.
+		cli.Log.Warnf("Not requesting prekeys for %d devices to send %s: no LID is known for their phone number", len(withoutLID), id)
 	}
 	bundles := cli.fetchPreKeysNoErrorPQ(ctx, retryDevices, fetchPQ)
 
-	for _, jid := range allDevices {
+	includeIdentity := false
+	var again []types.JID
+	participantNodes := make([]waBinary.Node, 0, len(devices))
+	nodeSessions := sessionAddresses[:0] // no longer needed for the prefetch
+	for _, device := range devices {
 		plaintext := msgPlaintext
-		if jid == ownJID || jid == ownLID {
-			continue
-		}
-		if (jid.User == ownJID.User || jid.User == ownLID.User) && dsmPlaintext != nil {
+		if (device.jid.User == ownJID.User || device.jid.User == ownLID.User) && dsmPlaintext != nil {
 			plaintext = dsmPlaintext
 		}
-		deviceCtx := ctx
-		if pqDevices[jid] && usePQSendScope(encryptionIdentities[jid].SignalAddress().String(), bundles[jid], existingSessions) {
-			deviceCtx = store.WithPQSession(ctx)
+		var encrypted *waBinary.Node
+		var isPreKey bool
+		sessionAddress := device.address
+		if bundle := bundles[device.identity]; cli.isShadow() || (bundle == nil && !device.pq) {
+			encrypted, isPreKey, err = cli.encryptMessageForDeviceAndWrap(
+				cachedCtx, plaintext, device.jid, device.identity, bundle, encAttrs, existingSessions,
+			)
+		} else {
+			encrypted, isPreKey, sessionAddress, err = encryptMessageForNewSession(
+				cli, cachedCtx, plaintext, device, bundle, encAttrs, existingSessions,
+			)
 		}
-		encrypted, isPreKey, err := cli.encryptMessageForDeviceAndWrap(
-			deviceCtx, plaintext, jid, encryptionIdentities[jid], bundles[jid], encAttrs, existingSessions,
-		)
 		if err != nil {
-			// TODO return these errors if it's a fatal one (like context cancellation or database)
-			cli.Log.Warnf("Failed to encrypt %s for %s: %v", id, jid, err)
-			if ctx.Err() != nil || errors.Is(err, store.ErrSessionCacheInvalidated) {
+			hadSession := existingSessions[device.address] || device.pq && existingSessions[store.PQSessionAddress(device.address)]
+			if errors.Is(err, errBundleOutdated) || hadSession && sessionIsGone(err) && !cli.isShadow() {
+				again = append(again, device.jid)
+				continue
+			}
+			cli.Log.Warnf("Failed to encrypt %s for %s: %v", id, device.jid, err)
+			if failsFanout(ctx, err) {
 				return nil, false, err
 			}
 			continue
 		}
 
 		participantNodes = append(participantNodes, *encrypted)
+		nodeSessions = append(nodeSessions, sessionAddress)
 		if isPreKey {
 			includeIdentity = true
 		}
 	}
-	err = cli.Store.PutCachedSessions(ctx)
+	overtaken, err := cli.Store.SaveCachedSessions(cachedCtx)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to save cached sessions: %w", err)
 	}
-	return participantNodes, includeIdentity, nil
+	if len(overtaken) == 0 && len(again) == 0 {
+		return participantNodes, includeIdentity, nil
+	}
+	participantNodes, again = dropOvertakenNodes(participantNodes, nodeSessions, overtaken, again)
+	if err = canEncryptAgain(ctx, id, again, pass); err != nil {
+		return nil, false, err
+	}
+	includeIdentity = includeIdentity && slices.ContainsFunc(participantNodes, func(node waBinary.Node) bool {
+		return node.GetChildren()[0].Attrs["type"] == "pkmsg"
+	})
+	cli.Log.Debugf("Encrypting %s again for %d devices whose session changed", id, len(again))
+	more, moreIdentity, err := encryptMessageForFanout(cli, ctx, again, id, msgPlaintext, dsmPlaintext, encAttrs, lookUpLIDs, pass+1)
+	if err != nil {
+		return nil, false, err
+	}
+	return append(participantNodes, more...), includeIdentity || moreIdentity, nil
+}
+
+// needsLID returns whether the prekeys of jid are requested under a LID that is not known.
+func needsLID(jid types.JID) bool {
+	return (jid.Server == types.DefaultUserServer || jid.Server == types.HostedServer) && !jid.IsBot()
+}
+
+// lookUpMissingLIDs asks the server for the LIDs of devices known by phone
+// number, like WAWebManagePhoneNumberMappingJob, and returns whether it stored
+// any. Users the server has no LID for, or answers with an error, are left out
+// (WAWebUsyncLid).
+func lookUpMissingLIDs(cli *Client, ctx context.Context, devices []types.JID) (bool, error) {
+	users := make([]types.JID, 0, len(devices))
+	seen := make(map[string]struct{}, len(devices))
+	for _, device := range devices {
+		if _, ok := seen[device.User]; !ok {
+			seen[device.User] = struct{}{}
+			users = append(users, types.NewJID(device.User, types.DefaultUserServer))
+		}
+	}
+	usync, err := cli.usyncResponse(ctx, users, "query", "background", []waBinary.Node{{Tag: "lid"}})
+	if err != nil {
+		return false, err
+	}
+	if result, ok := usync.GetOptionalChildByTag("result", "lid"); ok {
+		// The error is for the whole query (WAWebUSync).
+		if _, failed := result.GetOptionalChildByTag("error"); failed {
+			return false, fmt.Errorf("server failed to look up LIDs: %w", parseIQError(&result))
+		}
+	}
+	list, ok := usync.GetOptionalChildByTag("list")
+	if !ok {
+		return false, &ElementMissingError{Tag: "list", In: "response to usync query"}
+	}
+	var mappings []store.LIDMapping
+	var firstError error
+	failures := 0
+	for _, user := range list.GetChildren() {
+		pn := user.AttrGetter().OptionalJIDOrEmpty("jid").ToNonAD()
+		lidNode := user.GetChildByTag("lid")
+		if _, requested := seen[pn.User]; !requested || pn.Server != types.DefaultUserServer {
+			continue
+		} else if _, failed := lidNode.GetOptionalChildByTag("error"); failed {
+			if failures++; firstError == nil {
+				firstError = parseIQError(&lidNode)
+			}
+			continue
+		}
+		if lid := lidNode.AttrGetter().OptionalJIDOrEmpty("val").ToNonAD(); lid.Server == types.HiddenUserServer {
+			mappings = append(mappings, store.LIDMapping{PN: pn, LID: lid})
+		}
+	}
+	if failures > 0 {
+		cli.Log.Warnf("Server failed to look up the LIDs of %d phone numbers, first error: %v", failures, firstError)
+	}
+	if len(mappings) == 0 {
+		return false, nil
+	}
+	err = cli.Store.LIDs.PutManyLIDMappings(ctx, mappings)
+	return err == nil, err
+}
+
+// dropOvertakenNodes removes the <to> nodes encrypted with an overtaken session
+// and adds their devices to again. sessions holds the session address of each node.
+func dropOvertakenNodes(nodes []waBinary.Node, sessions, overtaken []string, again []types.JID) (kept []waBinary.Node, _ []types.JID) {
+	kept = nodes[:0]
+	for i, node := range nodes {
+		if slices.Contains(overtaken, sessions[i]) {
+			again = append(again, node.Attrs["jid"].(types.JID))
+		} else {
+			kept = append(kept, node)
+		}
+	}
+	return kept, again
+}
+
+// canEncryptAgain returns an error if a fanout must not start another pass. The
+// ciphertexts of the passes before it are dropped then.
+func canEncryptAgain(ctx context.Context, id string, devices []types.JID, pass int) error {
+	if pass >= maxFanoutPasses {
+		return fmt.Errorf("%w: sessions of %d devices changed each of the %d times %s was encrypted", store.ErrSessionCacheInvalidated, len(devices), pass, id)
+	}
+	return ctx.Err()
+}
+
+// errBundleOutdated means that the identity of a device changed after its
+// prekeys were requested, so that the bundle may still hold the old identity.
+var errBundleOutdated = errors.New("prekeys were requested before the identity of the device changed")
+
+// sessionIsGone returns whether encrypting failed because there is no session.
+func sessionIsGone(err error) bool {
+	return errors.Is(err, ErrNoSession) || errors.Is(err, signalerror.ErrUninitializedSession)
+}
+
+// failsFanout returns whether an encryption error is not about a single device.
+func failsFanout(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, store.ErrSessionCacheInvalidated) || errors.Is(err, store.ErrSignalStorage)
+}
+
+// encryptMessageForNewSession encrypts for a device that had no session or may
+// use a post-quantum one, and returns the address of the session it used. The
+// sessions may have changed during the prekey request, so it looks again under
+// the lock that covers the encryption, and keeps a session created meanwhile.
+func encryptMessageForNewSession(
+	cli *Client,
+	ctx context.Context,
+	plaintext []byte,
+	device fanoutDevice,
+	bundle *prekey.Bundle,
+	encAttrs waBinary.Attrs,
+	existingSessions map[string]bool,
+) (node *waBinary.Node, isPreKey bool, sessionAddress string, err error) {
+	err = cli.Store.WithSessionStateLock(ctx, func(ctx context.Context) (err error) {
+		var hasClassic, hasPQ bool
+		if device.pq {
+			if hasPQ, err = cli.Store.ContainsSession(store.WithPQSession(ctx), device.identity.SignalAddress()); err != nil {
+				return err
+			}
+		}
+		if !hasPQ {
+			if hasClassic, err = cli.Store.ContainsSession(ctx, device.identity.SignalAddress()); err != nil {
+				return err
+			}
+		}
+		// An existing PQ session wins (WAWebPQSessionScope.resolvePqSendScope); a new
+		// session is PQ when its bundle has a Kyber key (WAWebManageE2ESessionsJob).
+		sessionAddress = device.address
+		if hasPQ || (device.pq && !hasClassic && bundleHasKyberPreKey(bundle)) {
+			ctx = store.WithPQSession(ctx)
+			sessionAddress = store.PQSessionAddress(device.address)
+		}
+		if hasPQ || hasClassic {
+			bundle = nil
+		} else if bundle != nil && cli.Store.UserWasReset(ctx, device.address) {
+			return errBundleOutdated
+		}
+		node, isPreKey, err = cli.encryptMessageForDeviceAndWrap(ctx, plaintext, device.jid, device.identity, bundle, encAttrs, existingSessions)
+		return err
+	})
+	return
 }
 
 func (cli *Client) encryptMessageForDeviceAndWrap(
@@ -1587,8 +1807,8 @@ func encryptMessageForDeviceLocked(
 			return nil, false, fmt.Errorf("failed to process prekey bundle: %w", err)
 		}
 	} else {
-		sessionExists, checked := existingSessions[store.SignalSessionAddress(ctx, to.SignalAddress().String())]
-		if !checked {
+		sessionExists := existingSessions[store.SignalSessionAddress(ctx, to.SignalAddress().String())]
+		if !sessionExists {
 			var err error
 			sessionExists, err = cli.Store.ContainsSession(ctx, to.SignalAddress())
 			if err != nil {

@@ -460,17 +460,6 @@ func hasPQSessionAttr(node *waBinary.Node) bool {
 	return false
 }
 
-// usePQSendScope resolves one eligible device's scope in a PQ fanout. An
-// existing PQ session wins (WAWebPQSessionScope.resolvePqSendScope); a new
-// session is PQ when the fetched bundle carries a Kyber key
-// (WAWebManageE2ESessionsJob). Otherwise the classic session is used.
-func usePQSendScope(addr string, bundle *prekey.Bundle, existingSessions map[string]bool) bool {
-	if existingSessions[store.PQSessionAddress(addr)] {
-		return true
-	}
-	return !existingSessions[addr] && bundleHasKyberPreKey(bundle)
-}
-
 // pairwiseSessionContext selects the session scope for a pairwise <enc>. A
 // status scope wins; otherwise session_type="pq" selects the PQ session
 // (WAWebHandleMsg). Decryption is not gated, so a peer that used one of our
