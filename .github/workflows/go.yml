@@ -51,3 +51,39 @@ jobs:
       env:
         # go 1.26's formatter doesn't agree with 1.27 on some things
         SKIP: ${{ matrix.go-version == '1.26' && 'go-imports-repo' || '' }}
+
+  postgres:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    name: Store on Postgres
+    env:
+      HYPERMEOW_TEST_POSTGRES: postgres://postgres@localhost:5432/postgres?sslmode=disable
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          # a collation that sorts differently from bytes
+          POSTGRES_INITDB_ARGS: --locale=en_US.UTF-8
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+
+    steps:
+    # With a collation that sorts by bytes, the tests would pass without checking anything about the order.
+    - name: Check the collation
+      run: test "$(psql "$HYPERMEOW_TEST_POSTGRES" -Atc "SELECT '222:7' < '222;'")" = f
+
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: "1.27"
+
+    - name: Test
+      run: go test -v ./store/...
