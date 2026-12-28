@@ -903,6 +903,90 @@ func TestUploadStreamVideoSidecar(t *testing.T) {
 	checkDecrypts(t, resp, MediaVideo, mms.single.Bytes(), src.bytes(t))
 }
 
+func TestUploadAudioStreamingSidecar(t *testing.T) {
+	src := &patternSource{size: 200*1024 + 9, seed: 17}
+	plain := src.bytes(t)
+	// 200 KiB + 9 bytes -> 204816 ciphertext + 10 MAC = 204826 bytes -> ceil(204826 / 65536) = 4 chunks * 10 bytes = 40 bytes.
+	const wantSidecarLen = 40
+
+	t.Run("Upload", func(t *testing.T) {
+		mms := newFakeMMS(t)
+		mms.keep = true
+		cli := testUploadClient(mms.httpClient())
+		cli.mediaConnCache = mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})
+
+		resp, err := cli.Upload(context.Background(), plain, MediaAudio)
+		if err != nil {
+			t.Fatal(err)
+		}
+		iv, _, macKey, _ := getMediaKeys(resp.MediaKey, MediaAudio)
+		want, err := makeStreamingSidecar(iv, macKey, bytes.NewReader(mms.single.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.StreamingSidecar) != wantSidecarLen || !bytes.Equal(resp.StreamingSidecar, want) {
+			t.Fatalf("sidecar has %d bytes, want %d matching bytes", len(resp.StreamingSidecar), len(want))
+		}
+		checkDecrypts(t, resp, MediaAudio, mms.single.Bytes(), plain)
+	})
+
+	t.Run("UploadReader", func(t *testing.T) {
+		mms := newFakeMMS(t)
+		mms.keep = true
+		cli := testUploadClient(mms.httpClient())
+		cli.mediaConnCache = mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})
+
+		resp, err := cli.UploadReader(context.Background(), bytes.NewReader(plain), nil, MediaAudio)
+		if err != nil {
+			t.Fatal(err)
+		}
+		iv, _, macKey, _ := getMediaKeys(resp.MediaKey, MediaAudio)
+		want, err := makeStreamingSidecar(iv, macKey, bytes.NewReader(mms.single.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.StreamingSidecar) != wantSidecarLen || !bytes.Equal(resp.StreamingSidecar, want) {
+			t.Fatalf("sidecar has %d bytes, want %d matching bytes", len(resp.StreamingSidecar), len(want))
+		}
+		checkDecrypts(t, resp, MediaAudio, mms.single.Bytes(), plain)
+	})
+
+	t.Run("UploadStream", func(t *testing.T) {
+		mms := newFakeMMS(t)
+		mms.keep = true
+		conns := &fakeMediaConns{conns: []*MediaConn{mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})}}
+		cli := testUploadClient(mms.httpClient())
+
+		resp, err := cli.uploadStream(context.Background(), src, MediaAudio, fastOptions(), conns.get)
+		if err != nil {
+			t.Fatal(err)
+		}
+		iv, _, macKey, _ := getMediaKeys(resp.MediaKey, MediaAudio)
+		want, err := makeStreamingSidecar(iv, macKey, bytes.NewReader(mms.single.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.StreamingSidecar) != wantSidecarLen || !bytes.Equal(resp.StreamingSidecar, want) {
+			t.Fatalf("sidecar has %d bytes, want %d matching bytes", len(resp.StreamingSidecar), len(want))
+		}
+		checkDecrypts(t, resp, MediaAudio, mms.single.Bytes(), plain)
+	})
+
+	t.Run("non-streamable media omits sidecar", func(t *testing.T) {
+		mms := newFakeMMS(t)
+		cli := testUploadClient(mms.httpClient())
+		cli.mediaConnCache = mediaConnWith("a", MediaConnHost{Hostname: "mmg.test"})
+
+		resp, err := cli.Upload(context.Background(), plain[:1024], MediaImage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.StreamingSidecar) != 0 {
+			t.Fatalf("MediaImage got %d-byte sidecar, want empty", len(resp.StreamingSidecar))
+		}
+	})
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

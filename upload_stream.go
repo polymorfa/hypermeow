@@ -254,13 +254,13 @@ func (cli *Client) uploadStream(ctx context.Context, src UploadSource, mediaType
 	}
 	su.encLen = encryptedMediaLength(plainSize)
 
-	// Pass 1: hash the plaintext and ciphertext, and build the video sidecar.
+	// Pass 1: hash the plaintext and ciphertext, and build the streaming sidecar.
 	pass1, err := su.openEncrypted(ctx, block, iv, macKey, plainSize, nil)
 	if err != nil {
 		return resp, err
 	}
 	finishPass1 := closeOnCancel(ctx, pass1)
-	if mediaType == MediaVideo {
+	if mediaType == MediaVideo || mediaType == MediaAudio {
 		resp.StreamingSidecar, err = sidecarFromStream(iv, macKey, pass1)
 	} else {
 		_, err = io.Copy(io.Discard, pass1)
@@ -1273,7 +1273,7 @@ func (r *hashCheckReader) Close() error {
 	return r.src.Close()
 }
 
-// sidecarFromStream reads the encrypted stream once, building the video
+// sidecarFromStream reads the encrypted stream once, building the
 // streaming sidecar with makeStreamingSidecar as upload does.
 func sidecarFromStream(iv, macKey []byte, encrypted io.Reader) ([]byte, error) {
 	pipeReader, pipeWriter := io.Pipe()
