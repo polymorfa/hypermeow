@@ -871,6 +871,9 @@ func (cli *Client) sendGroup(
 	if mediaType := getMediaTypeFromMessage(message); mediaType != "" {
 		skMsg.Attrs["mediatype"] = mediaType
 	}
+	if shouldHideDecryptFail(message) {
+		skMsg.Attrs["decrypt-fail"] = string(events.DecryptFailHide)
+	}
 	node.Content = append(node.GetChildren(), skMsg)
 	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
 		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(plaintext, message, ownID, to, id))
@@ -1154,6 +1157,141 @@ func getButtonAttributes(msg *waE2E.Message) waBinary.Attrs {
 	}
 }
 
+// ProtocolMessage_Type values present in WhatsApp Web (WAWebProtobufsE2E.pb)
+// that are not yet in the generated waE2E enum.
+const (
+	protocolMessageTypeGroupRootKeyRequest                      waE2E.ProtocolMessage_Type = 42
+	protocolMessageTypeMembershipFormKeyFingerprintVerification waE2E.ProtocolMessage_Type = 43
+	protocolMessageTypeGroupRootKeyShare                        waE2E.ProtocolMessage_Type = 44
+)
+
+func unwrapFutureProofForDecryptFail(msg *waE2E.Message) *waE2E.Message {
+	for range 8 {
+		if msg == nil {
+			return nil
+		}
+		var inner *waE2E.Message
+		switch {
+		case msg.GetDeviceSentMessage().GetMessage() != nil:
+			inner = msg.DeviceSentMessage.Message
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			inner = msg.EphemeralMessage.Message
+		case msg.GetViewOnceMessage().GetMessage() != nil:
+			inner = msg.ViewOnceMessage.Message
+		case msg.GetViewOnceMessageV2().GetMessage() != nil:
+			inner = msg.ViewOnceMessageV2.Message
+		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+			inner = msg.ViewOnceMessageV2Extension.Message
+		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
+			inner = msg.DocumentWithCaptionMessage.Message
+		case msg.GetGroupMentionedMessage().GetMessage() != nil:
+			inner = msg.GroupMentionedMessage.Message
+		case msg.GetBotInvokeMessage().GetMessage() != nil:
+			inner = msg.BotInvokeMessage.Message
+		case msg.GetBotForwardedMessage().GetMessage() != nil:
+			inner = msg.BotForwardedMessage.Message
+		case msg.GetAssociatedChildMessage().GetMessage() != nil:
+			inner = msg.AssociatedChildMessage.Message
+		case msg.GetGroupStatusMessage().GetMessage() != nil:
+			inner = msg.GroupStatusMessage.Message
+		case msg.GetGroupStatusMessageV2().GetMessage() != nil:
+			inner = msg.GroupStatusMessageV2.Message
+		case msg.GetStatusMentionMessage().GetMessage() != nil:
+			inner = msg.StatusMentionMessage.Message
+		case msg.GetGroupStatusMentionMessage().GetMessage() != nil:
+			inner = msg.GroupStatusMentionMessage.Message
+		case msg.GetStatusAddYours().GetMessage() != nil:
+			inner = msg.StatusAddYours.Message
+		case msg.GetLottieStickerMessage().GetMessage() != nil:
+			inner = msg.LottieStickerMessage.Message
+		case msg.GetAudioStickerMessage().GetMessage() != nil:
+			inner = msg.AudioStickerMessage.Message
+		case msg.GetSpoilerMessage().GetMessage() != nil:
+			inner = msg.SpoilerMessage.Message
+		case msg.GetLimitSharingMessage().GetMessage() != nil:
+			inner = msg.LimitSharingMessage.Message
+		case msg.GetQuestionMessage().GetMessage() != nil:
+			inner = msg.QuestionMessage.Message
+		case msg.GetQuestionReplyMessage().GetMessage() != nil:
+			inner = msg.QuestionReplyMessage.Message
+		case msg.GetPollCreationOptionImageMessage().GetMessage() != nil:
+			inner = msg.PollCreationOptionImageMessage.Message
+		case msg.GetPollCreationMessageV4().GetMessage() != nil:
+			inner = msg.PollCreationMessageV4.Message
+		case msg.GetEventCoverImage().GetMessage() != nil:
+			inner = msg.EventCoverImage.Message
+		case msg.GetBotTaskMessage().GetMessage() != nil:
+			inner = msg.BotTaskMessage.Message
+		case msg.GetBotGroupParticipantMessage().GetMessage() != nil:
+			inner = msg.BotGroupParticipantMessage.Message
+		case msg.GetBotPlatformRegistrationSuccessMessage().GetMessage() != nil:
+			inner = msg.BotPlatformRegistrationSuccessMessage.Message
+		case msg.GetNewsletterAdminProfileMessage().GetMessage() != nil:
+			inner = msg.NewsletterAdminProfileMessage.Message
+		case msg.GetNewsletterAdminProfileStatusMessage().GetMessage() != nil:
+			inner = msg.NewsletterAdminProfileStatusMessage.Message
+		case msg.GetNewsletterScheduledMessage().GetMessage() != nil:
+			inner = msg.NewsletterScheduledMessage.Message
+		case msg.GetAcp2SettingMessage().GetMessage() != nil:
+			inner = msg.Acp2SettingMessage.Message
+		default:
+			return msg
+		}
+		msg = inner
+	}
+	return msg
+}
+
+// shouldHideDecryptFail reports whether a failed decryption should be hidden
+// instead of shown as an undecryptable placeholder, matching
+// WAWebE2EProtoUtils.decryptFailAttributeFromProtobuf.
+func shouldHideDecryptFail(msg *waE2E.Message) bool {
+	inner := unwrapFutureProofForDecryptFail(msg)
+	if inner == nil {
+		return false
+	}
+	if inner.ReactionMessage != nil ||
+		inner.EncReactionMessage != nil ||
+		inner.GetPollUpdateMessage().GetVote() != nil ||
+		inner.KeepInChatMessage != nil ||
+		inner.EditedMessage != nil ||
+		inner.PinInChatMessage != nil ||
+		inner.EncEventResponseMessage != nil ||
+		inner.MessageHistoryNotice != nil ||
+		inner.ConditionalRevealMessage != nil ||
+		inner.StatusNotificationMessage != nil {
+		return true
+	}
+	if sec := inner.SecretEncryptedMessage; sec != nil && sec.SecretEncType != nil {
+		switch sec.GetSecretEncType() {
+		case waE2E.SecretEncryptedMessage_EVENT_EDIT,
+			waE2E.SecretEncryptedMessage_MESSAGE_EDIT,
+			waE2E.SecretEncryptedMessage_POLL_ADD_OPTION,
+			waE2E.SecretEncryptedMessage_POLL_EDIT:
+			return true
+		}
+	}
+	if protoMsg := inner.ProtocolMessage; protoMsg != nil {
+		if protoMsg.EditedMessage != nil {
+			return true
+		}
+		if protoMsg.Type != nil {
+			switch protoMsg.GetType() {
+			case waE2E.ProtocolMessage_EPHEMERAL_SYNC_RESPONSE,
+				waE2E.ProtocolMessage_REQUEST_WELCOME_MESSAGE,
+				waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE,
+				waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE,
+				waE2E.ProtocolMessage_AI_METADATA_OPERATION,
+				protocolMessageTypeGroupRootKeyRequest,
+				protocolMessageTypeMembershipFormKeyFingerprintVerification,
+				protocolMessageTypeGroupRootKeyShare:
+				return true
+			}
+		}
+	}
+	return false
+}
+
 const RemoveReactionText = ""
 
 func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
@@ -1338,9 +1476,8 @@ func (cli *Client) prepareMessageNode(
 	}
 	if editAttr := getEditAttribute(message); editAttr != "" {
 		attrs["edit"] = string(editAttr)
-		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
-	if msgType == "reaction" || message.GetPollUpdateMessage() != nil {
+	if shouldHideDecryptFail(message) {
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
 

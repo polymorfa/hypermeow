@@ -388,6 +388,9 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	if msg.wa != nil {
 		msgAttrs.MediaType = getMediaTypeFromMessage(msg.wa)
 		msgAttrs.Type = getTypeFromMessage(msg.wa)
+		if shouldHideDecryptFail(msg.wa) {
+			encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
+		}
 	} else if fbConsumerMsg != nil {
 		msgAttrs = getAttrsFromFBMessage(fbConsumerMsg)
 	} else {
