@@ -582,6 +582,8 @@ type GroupInfo struct {
 	Ephemeral *types.GroupEphemeral // Disappearing messages change
 
 	MembershipApprovalMode *types.GroupMembershipApprovalMode // Membership approval mode change
+	AllowAdminReports      *types.GroupAllowAdminReports      // Group allow-admin-reports setting change
+	AdminReportReceived    bool                               // Whether a new message report was submitted to admins
 
 	Delete *types.GroupDelete
 

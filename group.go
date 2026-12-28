@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"go.mau.fi/util/exslices"
 
@@ -430,6 +431,112 @@ func (cli *Client) SetGroupAnnounce(ctx context.Context, jid types.JID, announce
 	}
 	_, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{Tag: tag})
 	return err
+}
+
+// SetGroupAllowAdminReports changes whether members can report messages to group admins.
+func (cli *Client) SetGroupAllowAdminReports(ctx context.Context, jid types.JID, allow bool) error {
+	tag := "allow_admin_reports"
+	if !allow {
+		tag = "not_allow_admin_reports"
+	}
+	_, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{Tag: tag})
+	return err
+}
+
+// ReportGroupMessageToAdmins reports a group message to the group admins for review.
+func (cli *Client) ReportGroupMessageToAdmins(ctx context.Context, jid types.JID, messageID types.MessageID) error {
+	if messageID == "" {
+		return errors.New("message ID cannot be empty")
+	}
+	_, err := cli.sendGroupIQ(ctx, iqSet, jid, waBinary.Node{
+		Tag: "reports",
+		Content: []waBinary.Node{{
+			Tag:   "report",
+			Attrs: waBinary.Attrs{"message_id": string(messageID)},
+		}},
+	})
+	return err
+}
+
+// GetGroupAdminReports fetches the messages reported to group admins.
+func (cli *Client) GetGroupAdminReports(ctx context.Context, jid types.JID) ([]types.GroupAdminReport, error) {
+	resp, err := cli.sendGroupIQ(ctx, iqGet, jid, waBinary.Node{Tag: "reports"})
+	if err != nil {
+		return nil, err
+	}
+	reports, lidPairs, usernames, err := parseGroupAdminReports(resp)
+	if err != nil {
+		return nil, err
+	}
+	if len(lidPairs) > 0 && cli.Store != nil && cli.Store.LIDs != nil {
+		if err = cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs); err != nil {
+			cli.Log.Warnf("Failed to store LID mappings from group admin reports: %v", err)
+		}
+	}
+	cli.storeContactUsernamesBestEffort(ctx, usernames)
+	return reports, nil
+}
+
+func parseGroupAdminReports(resp *waBinary.Node) ([]types.GroupAdminReport, []store.LIDMapping, []store.ContactUsernameEntry, error) {
+	reportsNode, ok := resp.GetOptionalChildByTag("reports")
+	if !ok {
+		return nil, nil, nil, &ElementMissingError{Tag: "reports", In: "response to group admin reports query"}
+	}
+	reportNodes := reportsNode.GetChildrenByTag("report")
+	reports := make([]types.GroupAdminReport, 0, len(reportNodes))
+	var lidPairs []store.LIDMapping
+	var usernames []store.ContactUsernameEntry
+	for _, reportNode := range reportNodes {
+		ag := reportNode.AttrGetter()
+		msgID := types.MessageID(ag.String("message_id"))
+		if !ag.OK() || msgID == "" {
+			if !ag.OK() {
+				return nil, nil, nil, fmt.Errorf("invalid report node in group admin reports response: %w", ag.Error())
+			}
+			return nil, nil, nil, fmt.Errorf("report node in group admin reports response has empty message_id")
+		}
+		reporterNodes := reportNode.GetChildrenByTag("reporter")
+		if len(reporterNodes) == 0 {
+			return nil, nil, nil, fmt.Errorf("report %s in group admin reports response has no reporters", msgID)
+		}
+		reporters := make([]types.GroupAdminReporter, 0, len(reporterNodes))
+		for _, reporterNode := range reporterNodes {
+			rag := reporterNode.AttrGetter()
+			jid := rag.JID("jid")
+			ts := rag.Int64("timestamp")
+			phoneNumber := rag.OptionalJIDOrEmpty("phone_number")
+			username := rag.OptionalString("username")
+			if !rag.OK() {
+				return nil, nil, nil, fmt.Errorf("invalid reporter node in group admin report %s: %w", msgID, rag.Error())
+			}
+			if jid.IsEmpty() || ts < 0 {
+				return nil, nil, nil, fmt.Errorf("invalid reporter node in group admin report %s: jid=%q timestamp=%d", msgID, jid, ts)
+			}
+			reporters = append(reporters, types.GroupAdminReporter{
+				JID:         jid,
+				PhoneNumber: phoneNumber,
+				Username:    username,
+				Timestamp:   time.Unix(ts, 0),
+			})
+			if jid.Server == types.HiddenUserServer && !phoneNumber.IsEmpty() {
+				lidPairs = append(lidPairs, store.LIDMapping{
+					LID: jid,
+					PN:  phoneNumber,
+				})
+			}
+			if username != "" && jid.Server == types.HiddenUserServer {
+				usernames = append(usernames, store.ContactUsernameEntry{
+					JID:      jid.ToNonAD(),
+					Username: username,
+				})
+			}
+		}
+		reports = append(reports, types.GroupAdminReport{
+			MessageID: msgID,
+			Reporters: reporters,
+		})
+	}
+	return reports, lidPairs, usernames, nil
 }
 
 // GetGroupInviteLink requests the invite link to the group from the WhatsApp servers.
@@ -861,6 +968,8 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
 		case "membership_approval_mode":
 			groupJoin := child.GetChildByTag("group_join")
 			group.IsJoinApprovalRequired = groupJoin.AttrGetter().OptionalString("state") != "off"
+		case "allow_admin_reports":
+			group.AllowAdminReports = true
 		case "suspended":
 			group.Suspended = true
 		default:
@@ -1080,6 +1189,12 @@ func (cli *Client) parseGroupChangeWithUsernames(node *waBinary.Node) (*events.G
 			evt.MembershipApprovalMode = &types.GroupMembershipApprovalMode{
 				IsJoinApprovalRequired: groupJoin.AttrGetter().OptionalString("state") != "off",
 			}
+		case "allow_admin_reports":
+			evt.AllowAdminReports = &types.GroupAllowAdminReports{AllowAdminReports: true}
+		case "not_allow_admin_reports":
+			evt.AllowAdminReports = &types.GroupAllowAdminReports{AllowAdminReports: false}
+		case "reports":
+			evt.AdminReportReceived = true
 		case "suspended":
 			evt.Suspended = true
 		case "unsuspended":
