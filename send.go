@@ -169,6 +169,8 @@ type SendRequestExtra struct {
 	Timeout time.Duration
 	// When sending media to newsletters, the Handle field returned by the file upload.
 	MediaHandle string
+	// NewsletterAIContent adds <meta><ai_content/></meta> when publishing a channel message.
+	NewsletterAIContent bool
 
 	Meta *types.MsgMetaInfo
 	// use this only if you know what you are doing
@@ -462,7 +464,7 @@ func (cli *Client) SendMessage(ctx context.Context, to types.JID, message *waE2E
 			phash, data, err = cli.sendDM(ctx, ownID, to, req.ID, message, &resp.DebugTimings, extraParams)
 		}
 	case types.NewsletterServer:
-		data, err = cli.sendNewsletter(ctx, to, req.ID, message, req.MediaHandle, &resp.DebugTimings)
+		data, err = cli.sendNewsletterWithAIContent(ctx, to, req.ID, message, req.MediaHandle, req.NewsletterAIContent, &resp.DebugTimings)
 	default:
 		err = fmt.Errorf("%w %s", ErrUnknownServer, to.Server)
 	}
@@ -753,6 +755,18 @@ func (cli *Client) sendNewsletter(
 	mediaID string,
 	timings *MessageDebugTimings,
 ) ([]byte, error) {
+	return cli.sendNewsletterWithAIContent(ctx, to, id, message, mediaID, false, timings)
+}
+
+func (cli *Client) sendNewsletterWithAIContent(
+	ctx context.Context,
+	to types.JID,
+	id types.MessageID,
+	message *waE2E.Message,
+	mediaID string,
+	aiContent bool,
+	timings *MessageDebugTimings,
+) ([]byte, error) {
 	attrs := waBinary.Attrs{
 		"to":   to,
 		"id":   id,
@@ -784,10 +798,17 @@ func (cli *Client) sendNewsletter(
 			plaintextNode.Attrs["mediatype"] = mediaType
 		}
 	}
+	content := []waBinary.Node{plaintextNode}
+	if aiContent {
+		content = append(content, waBinary.Node{
+			Tag:     "meta",
+			Content: []waBinary.Node{{Tag: "ai_content"}},
+		})
+	}
 	node := waBinary.Node{
 		Tag:     "message",
 		Attrs:   attrs,
-		Content: []waBinary.Node{plaintextNode},
+		Content: content,
 	}
 	start = time.Now()
 	data, err := cli.sendNodeAndGetData(ctx, node)

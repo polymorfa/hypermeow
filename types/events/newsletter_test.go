@@ -72,3 +72,43 @@ func TestNewsletterMilestoneWithoutMessageHasNoPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestNewsletterLabelAndResponseStateEventsValidateServerID(t *testing.T) {
+	for _, pos := range []string{`"401"`, `401`} {
+		var ai NewsletterAIContentUpdate
+		if err := json.Unmarshal([]byte(`{"newsletter_id":"123@newsletter","server_id":`+pos+`,"message_type":"MESSAGE"}`), &ai); err != nil {
+			t.Fatalf("ai %s: %v", pos, err)
+		}
+		if ai.MessageServerID != 401 {
+			t.Fatalf("ai server_id = %d, want 401", ai.MessageServerID)
+		}
+		var pp NewsletterPaidPartnershipUpdate
+		if err := json.Unmarshal([]byte(`{"newsletter_id":"123@newsletter","server_id":`+pos+`,"message_type":"STATUS"}`), &pp); err != nil {
+			t.Fatalf("pp %s: %v", pos, err)
+		}
+		if pp.MessageServerID != 401 {
+			t.Fatalf("pp server_id = %d, want 401", pp.MessageServerID)
+		}
+		var st NewsletterQuestionResponseStateChange
+		if err := json.Unmarshal([]byte(`{"server_id":`+pos+`,"response_server_id":"9001","response_state":"STAR"}`), &st); err != nil {
+			t.Fatalf("state %s: %v", pos, err)
+		}
+		if st.QuestionServerID != 401 || st.ResponseServerID != "9001" {
+			t.Fatalf("state = %+v", st)
+		}
+	}
+	for _, bad := range []string{`null`, `0`, `"0"`, `"-1"`, `"abc"`, `""`} {
+		var ai NewsletterAIContentUpdate
+		if err := json.Unmarshal([]byte(`{"newsletter_id":"123@newsletter","server_id":`+bad+`}`), &ai); err == nil {
+			t.Fatalf("expected error for ai server_id=%s", bad)
+		}
+		var pp NewsletterPaidPartnershipUpdate
+		if err := json.Unmarshal([]byte(`{"newsletter_id":"123@newsletter","server_id":`+bad+`}`), &pp); err == nil {
+			t.Fatalf("expected error for pp server_id=%s", bad)
+		}
+		var st NewsletterQuestionResponseStateChange
+		if err := json.Unmarshal([]byte(`{"server_id":`+bad+`,"response_server_id":"9001","response_state":"HIDE"}`), &st); err == nil {
+			t.Fatalf("expected error for state server_id=%s", bad)
+		}
+	}
+}

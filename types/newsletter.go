@@ -102,6 +102,12 @@ type NewsletterMetadata struct {
 	State      WrappedNewsletterState    `json:"state"`
 	ThreadMeta NewsletterThreadMetadata  `json:"thread_metadata"`
 	ViewerMeta *NewsletterViewerMetadata `json:"viewer_metadata"`
+	StatusMeta *NewsletterStatusMetadata `json:"status_metadata,omitempty"`
+}
+
+type NewsletterStatusMetadata struct {
+	LastStatusServerID string              `json:"last_status_server_id,omitempty"`
+	LastStatusSentTime jsontime.UnixString `json:"last_status_sent_time,omitempty"`
 }
 
 type NewsletterViewerMetadata struct {
@@ -127,6 +133,7 @@ type NewsletterSettings struct {
 type NewsletterThreadMetadata struct {
 	CreationTime      jsontime.UnixString         `json:"creation_time"`
 	InviteCode        string                      `json:"invite"`
+	Handle            string                      `json:"handle,omitempty"`
 	Name              NewsletterText              `json:"name"`
 	Description       NewsletterText              `json:"description"`
 	SubscriberCount   int                         `json:"subscribers_count,string"`
@@ -139,6 +146,51 @@ type NewsletterThreadMetadata struct {
 	//PrivacyType     NewsletterPrivacy       `json:"-"`
 	//ReactionsMode   NewsletterReactionsMode `json:"-"`
 	//State           NewsletterState         `json:"-"`
+}
+
+type NewsletterDirectoryView string
+
+const (
+	NewsletterDirectoryViewRecommended NewsletterDirectoryView = "RECOMMENDED"
+	NewsletterDirectoryViewNew         NewsletterDirectoryView = "NEW"
+	NewsletterDirectoryViewPopular     NewsletterDirectoryView = "POPULAR"
+	NewsletterDirectoryViewFeatured    NewsletterDirectoryView = "FEATURED"
+	NewsletterDirectoryViewTrending    NewsletterDirectoryView = "TRENDING"
+)
+
+type NewsletterDirectoryCategory string
+
+const (
+	NewsletterDirectoryCategoryBusiness       NewsletterDirectoryCategory = "BUSINESS"
+	NewsletterDirectoryCategoryEntertainment  NewsletterDirectoryCategory = "ENTERTAINMENT"
+	NewsletterDirectoryCategoryLifestyle      NewsletterDirectoryCategory = "LIFESTYLE"
+	NewsletterDirectoryCategoryNews           NewsletterDirectoryCategory = "NEWS"
+	NewsletterDirectoryCategoryOrganizations  NewsletterDirectoryCategory = "ORGANIZATIONS"
+	NewsletterDirectoryCategoryPeople         NewsletterDirectoryCategory = "PEOPLE"
+	NewsletterDirectoryCategorySports         NewsletterDirectoryCategory = "SPORTS"
+	NewsletterDirectoryCategorySpecialEvents  NewsletterDirectoryCategory = "SPECIAL_EVENTS"
+	NewsletterDirectoryCategorySpecialEvents2 NewsletterDirectoryCategory = "SPECIAL_EVENTS_2"
+	NewsletterDirectoryCategorySpecialEvents3 NewsletterDirectoryCategory = "SPECIAL_EVENTS_3"
+	NewsletterDirectoryCategorySpecialEvents4 NewsletterDirectoryCategory = "SPECIAL_EVENTS_4"
+	NewsletterDirectoryCategorySpecialEvents5 NewsletterDirectoryCategory = "SPECIAL_EVENTS_5"
+)
+
+type NewsletterDirectoryPageInfo struct {
+	HasNextPage     bool   `json:"hasNextPage"`
+	HasPreviousPage bool   `json:"hasPreviousPage"`
+	StartCursor     string `json:"startCursor"`
+	EndCursor       string `json:"endCursor"`
+}
+
+type NewsletterDirectoryPage struct {
+	PageInfo    *NewsletterDirectoryPageInfo `json:"page_info"`
+	Newsletters []*NewsletterMetadata        `json:"result"`
+}
+
+type NewsletterDirectoryCategoryPreview struct {
+	Category      NewsletterDirectoryCategory `json:"category"`
+	CategoryTitle string                      `json:"category_title"`
+	Newsletters   []*NewsletterMetadata       `json:"newsletters"`
 }
 
 type NewsletterText struct {
@@ -170,6 +222,239 @@ type NewsletterMessage struct {
 
 	// This is only present when fetching messages, not in live updates
 	Message *waE2E.Message
+
+	// Disclosure labels parsed from <meta><ai_content/></meta> and <meta><paid_partnership/></meta>.
+	HasAIContentLabel       bool
+	HasPaidPartnershipLabel bool
+}
+
+type NewsletterPollVoter struct {
+	JID       JID
+	Timestamp time.Time
+}
+
+type NewsletterPollOptionVoters struct {
+	VoteHash []byte
+	Voters   []NewsletterPollVoter
+}
+
+type NewsletterReactionSender struct {
+	JID                  JID
+	ProfilePicDirectPath string
+}
+
+type NewsletterReactionSenders struct {
+	ReactionCode string
+	Senders      []NewsletterReactionSender
+}
+
+type NewsletterQuestionType string
+
+const (
+	NewsletterQuestionTypeQuestion NewsletterQuestionType = "question"
+	NewsletterQuestionTypeReply    NewsletterQuestionType = "reply"
+	NewsletterQuestionTypeResponse NewsletterQuestionType = "response"
+)
+
+type NewsletterQuestionResponseFilter string
+
+const (
+	NewsletterQuestionResponseFilterAll      NewsletterQuestionResponseFilter = ""
+	NewsletterQuestionResponseFilterContacts NewsletterQuestionResponseFilter = "contacts"
+	NewsletterQuestionResponseFilterReplied  NewsletterQuestionResponseFilter = "replied"
+	NewsletterQuestionResponseFilterStarred  NewsletterQuestionResponseFilter = "starred"
+)
+
+type NewsletterQuestionResponseState string
+
+const (
+	NewsletterQuestionResponseStateHide   NewsletterQuestionResponseState = "HIDE"
+	NewsletterQuestionResponseStateUnhide NewsletterQuestionResponseState = "UNHIDE"
+	NewsletterQuestionResponseStateStar   NewsletterQuestionResponseState = "STAR"
+	NewsletterQuestionResponseStateUnstar NewsletterQuestionResponseState = "UNSTAR"
+)
+
+const NewsletterQuestionResponseLikeReaction = "like"
+
+type NewsletterQuestionResponse struct {
+	MessageID               MessageID
+	QuestionServerID        MessageServerID
+	ResponseServerID        string
+	Timestamp               time.Time
+	IsSender                bool
+	SenderLID               JID
+	SenderNotifyName        string
+	SenderPictureDirectPath string
+	Replied                 bool
+	Starred                 bool
+	ReactionCode            string
+	Text                    string
+	Message                 *waE2E.Message
+}
+
+type NewsletterQuestionResponseSendResult struct {
+	ID               MessageID
+	ResponseServerID string
+	Timestamp        time.Time
+}
+
+type NewsletterLabelMessageType string
+
+const (
+	NewsletterLabelMessageTypeMessage NewsletterLabelMessageType = "MESSAGE"
+	NewsletterLabelMessageTypeStatus  NewsletterLabelMessageType = "STATUS"
+)
+
+type NewsletterEnforcementType string
+
+const (
+	NewsletterEnforcementTypeSuspend                NewsletterEnforcementType = "SUSPEND"
+	NewsletterEnforcementTypeSuspendInform          NewsletterEnforcementType = "SUSPEND_INFORM"
+	NewsletterEnforcementTypeGeosuspend             NewsletterEnforcementType = "GEOSUSPEND"
+	NewsletterEnforcementTypeGeosuspendInform       NewsletterEnforcementType = "GEOSUSPEND_INFORM"
+	NewsletterEnforcementTypeViolatingMessage       NewsletterEnforcementType = "VIOLATING_MSG"
+	NewsletterEnforcementTypeProfilePictureDeletion NewsletterEnforcementType = "PROFILE_PICTURE_DELETION"
+	NewsletterEnforcementTypeAdminProfile           NewsletterEnforcementType = "ADMIN_PROFILE"
+)
+
+type NewsletterAppealState string
+
+const (
+	NewsletterAppealStateNotAppealed        NewsletterAppealState = "NOT_APPEALED"
+	NewsletterAppealStateNonAppealable      NewsletterAppealState = "NON_APPEALABLE"
+	NewsletterAppealStatePending            NewsletterAppealState = "PENDING"
+	NewsletterAppealStateSuccess            NewsletterAppealState = "SUCCESS"
+	NewsletterAppealStateReject             NewsletterAppealState = "REJECT"
+	NewsletterAppealStateContentUnavailable NewsletterAppealState = "CONTENT_UNAVAILABLE"
+)
+
+type NewsletterReportStatus string
+
+const (
+	NewsletterReportStatusPending            NewsletterReportStatus = "PENDING"
+	NewsletterReportStatusSuccess            NewsletterReportStatus = "SUCCESS"
+	NewsletterReportStatusFail               NewsletterReportStatus = "FAIL"
+	NewsletterReportStatusContentUnavailable NewsletterReportStatus = "CONTENT_UNAVAILABLE"
+)
+
+type NewsletterViolatingContentType string
+
+const (
+	NewsletterViolatingContentTypeMessage NewsletterViolatingContentType = "MESSAGE"
+	NewsletterViolatingContentTypeStatus  NewsletterViolatingContentType = "STATUS"
+)
+
+type NewsletterReportContentType string
+
+const (
+	NewsletterReportContentTypeChannel  NewsletterReportContentType = "channel"
+	NewsletterReportContentTypeMessage  NewsletterReportContentType = "message"
+	NewsletterReportContentTypeStatus   NewsletterReportContentType = "status"
+	NewsletterReportContentTypeResponse NewsletterReportContentType = "response"
+)
+
+type NewsletterAppealReasonOption struct {
+	Reason string `json:"reason"`
+	// Label is localized display text for the option, not authoritative state.
+	Label string `json:"label"`
+}
+
+// NewsletterEnforcementPolicyInfo holds localized display copy returned for the
+// requested locale. Do not infer enforcement state or appealability from it;
+// use the structured state fields on NewsletterEnforcement instead.
+type NewsletterEnforcementPolicyInfo struct {
+	Overview        string `json:"overview,omitempty"`
+	Headline        string `json:"headline,omitempty"`
+	Subtitle        string `json:"subtitle,omitempty"`
+	Explanation     string `json:"explanation,omitempty"`
+	AdminDisclaimer string `json:"admin_disclaimer,omitempty"`
+}
+
+type NewsletterEnforcementTargetContent struct {
+	ContentType NewsletterViolatingContentType
+	ServerID    MessageServerID
+}
+
+type NewsletterEnforcementAdminProfile struct {
+	ID                string
+	Name              string
+	PictureID         string
+	PictureDirectPath string
+}
+
+type NewsletterIPViolationReportData struct {
+	ReportFBID    string
+	AppealFormURL string
+	ReporterEmail string
+	ReporterName  string
+}
+
+type NewsletterEnforcementExtraData struct {
+	IPViolationReportData *NewsletterIPViolationReportData
+	TargetContent         *NewsletterEnforcementTargetContent
+	AdminProfile          *NewsletterEnforcementAdminProfile
+	AppealFormURL         string
+	EnforcingEntityName   string
+	OriginWorkflow        string
+	OriginLegalBasis      string
+}
+
+type NewsletterEnforcement struct {
+	EnforcementID     string
+	EnforcementType   NewsletterEnforcementType
+	CreationTime      time.Time
+	AppealCreation    time.Time
+	AppealState       NewsletterAppealState
+	ViolationCategory string
+	EnforcementSource string
+	AppealReasons     []NewsletterAppealReasonOption
+	ExtraData         *NewsletterEnforcementExtraData
+	ViolatingContent  *NewsletterEnforcementTargetContent
+	CountryCodes      []string
+	// PolicyInformation is localized display text only, not state.
+	PolicyInformation *NewsletterEnforcementPolicyInfo
+}
+
+type NewsletterEnforcements struct {
+	Suspensions             []*NewsletterEnforcement
+	GeoSuspensions          []*NewsletterEnforcement
+	ViolatingMessages       []*NewsletterEnforcement
+	ProfilePictureDeletions []*NewsletterEnforcement
+	AdminProfiles           []*NewsletterEnforcement
+}
+
+type NewsletterEnforcementAppealResult struct {
+	CreationTime time.Time
+	State        NewsletterAppealState
+}
+
+type NewsletterReportContentData struct {
+	ContentType      NewsletterReportContentType
+	MessageServerID  MessageServerID
+	StatusServerID   string
+	ResponseServerID MessageServerID
+	QuestionServerID MessageServerID
+	NotifyName       string
+}
+
+type NewsletterReportAppeal struct {
+	State        NewsletterAppealState
+	Reason       string
+	CreationTime time.Time
+	ReportID     string
+	AppealID     string
+}
+
+type NewsletterReport struct {
+	ReportID            string
+	Status              NewsletterReportStatus
+	CreationTime        time.Time
+	LastUpdateTime      time.Time
+	ChannelName         string
+	ChannelJID          JID
+	AppealReasonOptions []NewsletterAppealReasonOption
+	ContentData         NewsletterReportContentData
+	Appeal              *NewsletterReportAppeal
 }
 
 type GraphQLErrorExtensions struct {
