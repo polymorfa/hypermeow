@@ -509,6 +509,30 @@ func (cli *Client) dispatchAppState(ctx context.Context, name appstate.WAPatchNa
 			Action:       mutation.Action.GetQuickReplyAction(),
 			FromFullSync: fullSync,
 		}
+	case appstate.IndexGroupHistoryToggle:
+		if len(mutation.Index) != 2 || jid.Server != types.GroupServer {
+			return
+		}
+		act := mutation.Action.GetGroupHistoryToggleAction()
+		if act == nil || act.GroupHistoryToggleMode == nil {
+			return
+		}
+		var enabled bool
+		switch act.GetGroupHistoryToggleMode() {
+		case waSyncAction.GroupHistoryToggleAction_GROUP_HISTORY_TOGGLE_MODE_ON:
+			enabled = true
+		case waSyncAction.GroupHistoryToggleAction_GROUP_HISTORY_TOGGLE_MODE_OFF:
+			enabled = false
+		default:
+			return
+		}
+		eventToDispatch = &events.GroupHistoryToggle{
+			JID:          jid,
+			Timestamp:    ts,
+			Enabled:      enabled,
+			Action:       act,
+			FromFullSync: fullSync,
+		}
 	case appstate.IndexWasaRootSecretAction:
 		if len(mutation.Index) < 2 {
 			return

@@ -90,6 +90,26 @@ func BuildPin(target types.JID, pin bool) PatchInfo {
 	}
 }
 
+// BuildGroupHistoryToggle builds an app state patch for toggling the default group history share state for a group.
+func BuildGroupHistoryToggle(target types.JID, enabled bool) PatchInfo {
+	mode := waSyncAction.GroupHistoryToggleAction_GROUP_HISTORY_TOGGLE_MODE_OFF
+	if enabled {
+		mode = waSyncAction.GroupHistoryToggleAction_GROUP_HISTORY_TOGGLE_MODE_ON
+	}
+	return PatchInfo{
+		Type: WAPatchRegularLow,
+		Mutations: []MutationInfo{{
+			Index:   []string{IndexGroupHistoryToggle, target.String()},
+			Version: 1,
+			Value: &waSyncAction.SyncActionValue{
+				GroupHistoryToggleAction: &waSyncAction.GroupHistoryToggleAction{
+					GroupHistoryToggleMode: mode.Enum(),
+				},
+			},
+		}},
+	}
+}
+
 // BuildArchive builds an app state patch for archiving or unarchiving a chat.
 //
 // The last message timestamp and last message key are optional and can be set to zero values (`time.Time{}` and `nil`).
