@@ -72,6 +72,7 @@ func (cli *Client) handleIB(ctx context.Context, node *waBinary.Node) {
 		case "downgrade_webclient":
 			go cli.dispatchEvent(&events.QRScannedWithoutMultidevice{})
 		case "offline_preview":
+			cli.beginOfflineDelivery()
 			cli.dispatchEvent(&events.OfflineSyncPreview{
 				Total:          ag.Int("count"),
 				AppDataChanges: ag.Int("appdata"),
@@ -80,6 +81,7 @@ func (cli *Client) handleIB(ctx context.Context, node *waBinary.Node) {
 				Receipts:       ag.Int("receipt"),
 			})
 		case "offline":
+			cli.endOfflineDelivery()
 			cli.dispatchEvent(&events.OfflineSyncCompleted{
 				Count: ag.Int("count"),
 			})

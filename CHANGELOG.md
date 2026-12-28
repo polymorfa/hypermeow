@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Upload 812 prekeys whenever the server reports a low count, as WhatsApp Web does, instead of 50 when fewer than five are left. `WantedPreKeyCount` is now 812. The upload waits for offline messages to arrive and runs once at a time.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 

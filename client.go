@@ -156,9 +156,13 @@ type Client struct {
 	historySyncNonce                atomic.Pointer[string]
 	historySyncNonceSaveLock        sync.Mutex
 
-	uploadPreKeysLock   sync.Mutex
-	lastPreKeyUpload    time.Time
-	uploadPQPreKeysLock sync.Mutex
+	uploadPreKeysLock      sync.Mutex
+	lastPreKeyUpload       time.Time
+	preKeyRefillInFlight   atomic.Bool
+	offlineDeliveryLock    sync.Mutex
+	offlineDelivery        *offlineDeliveryWait
+	offlineDeliveryTimeout time.Duration
+	uploadPQPreKeysLock    sync.Mutex
 	// pendingPQSet is a PQ SET with an unknown outcome, reused by the next
 	// attempt. Guarded by uploadPQPreKeysLock.
 	pendingPQSet     *pendingPQSet
@@ -775,6 +779,7 @@ func (cli *Client) unlockedConnect(ctx context.Context) error {
 	}
 
 	cli.resetExpectedDisconnect()
+	cli.abortOfflineDelivery()
 	client := cli.websocketHTTP
 	if cli.Store.ID == nil {
 		client = cli.preLoginHTTP
@@ -832,6 +837,7 @@ func (cli *Client) onDisconnect(ctx context.Context, ns *socket.NoiseSocket, rem
 	defer cli.socketLock.Unlock()
 	if cli.socket == ns {
 		cli.socket = nil
+		cli.abortOfflineDelivery()
 		cli.clearResponseWaiters(xmlStreamEndNode)
 		queueWait := cli.handlerQueueWait
 		go cli.finishDisconnect(ctx, remote, queueWait)
@@ -962,6 +968,7 @@ func (cli *Client) unlockedDisconnect() {
 	if cli.socket != nil {
 		cli.socket.Stop(true, false)
 		cli.socket = nil
+		cli.abortOfflineDelivery()
 		cli.clearResponseWaiters(xmlStreamEndNode)
 	}
 	if cli.handlerQueueWait != nil {
