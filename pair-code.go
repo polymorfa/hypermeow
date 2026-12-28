@@ -147,6 +147,26 @@ func (cli *Client) PairPhone(ctx context.Context, phone string, showPushNotifica
 	return encodedLinkingCode[0:4] + "-" + encodedLinkingCode[4:], nil
 }
 
+func (cli *Client) handleCodePairNotificationStanza(ctx context.Context, node *waBinary.Node) {
+	child, ok := node.GetOptionalChildByTag("link_code_companion_reg")
+	if !ok {
+		cli.Log.Warnf("Missing link_code_companion_reg child in code pair notification")
+		cli.backgroundIfAsyncAck(func() { cli.sendAck(ctx, node, NackParsingError) })
+		return
+	}
+	switch stage := child.AttrGetter().OptionalString("stage"); stage {
+	case "primary_hello":
+		cli.backgroundIfAsyncAck(func() { cli.sendAck(ctx, node, 0) })
+		go cli.tryHandleCodePairNotification(ctx, node)
+	case "refresh_code":
+		cli.Log.Debugf("Ignoring refresh_code stage in code pair notification (force_manual_refresh=%s)", child.AttrGetter().OptionalString("force_manual_refresh"))
+		cli.backgroundIfAsyncAck(func() { cli.sendAck(ctx, node, 0) })
+	default:
+		cli.Log.Warnf("Unrecognized stage %q in code pair notification", stage)
+		cli.backgroundIfAsyncAck(func() { cli.sendAck(ctx, node, NackParsingError) })
+	}
+}
+
 func (cli *Client) tryHandleCodePairNotification(ctx context.Context, parentNode *waBinary.Node) {
 	err := cli.handleCodePairNotification(ctx, parentNode)
 	if err != nil {
@@ -164,6 +184,14 @@ func (cli *Client) handleCodePairNotification(ctx context.Context, parentNode *w
 			Tag: "link_code_companion_reg",
 			In:  "notification",
 		}
+	}
+	switch stage := node.AttrGetter().OptionalString("stage"); stage {
+	case "primary_hello":
+	case "refresh_code":
+		cli.Log.Debugf("Ignoring refresh_code stage in code pair notification")
+		return nil
+	default:
+		return fmt.Errorf("unexpected stage %q in code pair notification", stage)
 	}
 	linkCache := cli.phoneLinkingCache.Load()
 	if linkCache == nil {

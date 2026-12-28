@@ -530,6 +530,10 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 	if cli.deferServerABProps(ctx, node, func() { cli.sendAck(ctx, node, 0) }) {
 		return
 	}
+	if node.AttrGetter().OptionalString("type") == "link_code_companion_reg" {
+		cli.handleCodePairNotificationStanza(ctx, node)
+		return
+	}
 	var cancelled bool
 	defer cli.maybeDeferredAck(ctx, node)(&cancelled)
 	ag := node.AttrGetter()
@@ -574,8 +578,6 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 		cli.handleMediaRetryNotification(ctx, node)
 	case "privacy_token":
 		cli.handlePrivacyTokenNotification(ctx, node)
-	case "link_code_companion_reg":
-		go cli.tryHandleCodePairNotification(ctx, node)
 	case "newsletter":
 		cli.handleNewsletterNotification(ctx, node)
 	case "mex":
