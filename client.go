@@ -351,6 +351,9 @@ type Client struct {
 
 	serverNoiseKeysLock sync.Mutex
 	serverNoiseKeys     *ServerNoiseKeys
+
+	offlineSync         offlineSyncState
+	offlinePullDisabled atomic.Bool
 }
 
 // NoiseHandshakeMode selects the Noise handshake pattern family used when connecting.
@@ -775,6 +778,7 @@ func (cli *Client) unlockedConnect(ctx context.Context) error {
 	}
 
 	cli.resetExpectedDisconnect()
+	cli.resetOfflineSync()
 	client := cli.websocketHTTP
 	if cli.Store.ID == nil {
 		client = cli.preLoginHTTP
@@ -832,6 +836,7 @@ func (cli *Client) onDisconnect(ctx context.Context, ns *socket.NoiseSocket, rem
 	defer cli.socketLock.Unlock()
 	if cli.socket == ns {
 		cli.socket = nil
+		cli.resetOfflineSync()
 		cli.clearResponseWaiters(xmlStreamEndNode)
 		queueWait := cli.handlerQueueWait
 		go cli.finishDisconnect(ctx, remote, queueWait)
@@ -962,6 +967,7 @@ func (cli *Client) unlockedDisconnect() {
 	if cli.socket != nil {
 		cli.socket.Stop(true, false)
 		cli.socket = nil
+		cli.resetOfflineSync()
 		cli.clearResponseWaiters(xmlStreamEndNode)
 	}
 	if cli.handlerQueueWait != nil {
@@ -1161,6 +1167,9 @@ func (cli *Client) handleDecodedNode(ctx context.Context, node *waBinary.Node, q
 			return
 		}
 		cli.dispatchEvent(&events.UndecryptedMessage{Info: *info, Raw: node})
+		if retry, ok := offlineStanzaRetryCount(node); ok {
+			cli.onOfflineStanzaSync(ctx, retry)
+		}
 		return
 	}
 	if node.Tag == "xmlstreamend" {
@@ -1185,10 +1194,20 @@ func (cli *Client) handleOutOfBandNode(node *waBinary.Node) {
 }
 
 func (cli *Client) enqueueNode(ctx context.Context, queue chan *waBinary.Node, node *waBinary.Node) {
+	retry, isOffline := offlineStanzaRetryCount(node)
+	if isOffline {
+		cli.onOfflineStanzaEnqueued(retry)
+	}
 	select {
 	case queue <- node:
 	case <-ctx.Done():
+		if isOffline {
+			cli.onOfflineStanzaDropped()
+		}
 	default:
+		if isOffline {
+			cli.onOfflineStanzaDropped()
+		}
 		if cli.forceAutoReconnect.CompareAndSwap(false, true) {
 			cli.Log.Errorf("Handler queue is full, resetting connection")
 			go cli.ResetConnection()
@@ -1232,6 +1251,9 @@ Loop:
 			start := time.Now()
 			go func() {
 				cli.handleNode(evtCtx, node)
+				if _, isOffline := offlineStanzaRetryCount(node); isOffline {
+					cli.onOfflineStanzaProcessed(evtCtx)
+				}
 				duration := time.Since(start)
 				close(doneChan)
 				if duration > 5*time.Second {
