@@ -141,11 +141,20 @@ type BotProfileCommand struct {
 	Description string
 }
 
+// ProfilePictureType identifies which profile picture variant to request.
+type ProfilePictureType string
+
+const (
+	ProfilePictureTypeImage   ProfilePictureType = "image"
+	ProfilePictureTypePreview ProfilePictureType = "preview"
+	ProfilePictureTypeCover   ProfilePictureType = "cover"
+)
+
 // ProfilePictureInfo contains the ID and URL for a WhatsApp user's profile picture or group's photo.
 type ProfilePictureInfo struct {
 	URL  string `json:"url"`  // The full URL for the image, can be downloaded with a simple HTTP request.
 	ID   string `json:"id"`   // The ID of the image. This is the same as UserInfo.PictureID.
-	Type string `json:"type"` // The type of image. Known types include "image" (full res) and "preview" (thumbnail).
+	Type string `json:"type"` // The type of image. Known types include "image" (full res), "preview" (thumbnail), and "cover".
 
 	DirectPath string `json:"direct_path"` // The path to the image, probably not very useful
 

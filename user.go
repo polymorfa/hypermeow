@@ -722,6 +722,9 @@ func (cli *Client) GetUserDevices(ctx context.Context, jids []types.JID) ([]type
 }
 
 type GetProfilePictureParams struct {
+	// Type selects the picture variant to fetch ("image", "preview", or "cover").
+	// When empty, Preview selects "preview" if true and "image" otherwise.
+	Type        types.ProfilePictureType
 	Preview     bool
 	ExistingID  string
 	IsCommunity bool
@@ -750,11 +753,24 @@ func (cli *Client) GetProfilePictureInfo(ctx context.Context, jid types.JID, par
 	if params == nil {
 		params = &GetProfilePictureParams{}
 	}
-	if params.Preview {
-		attrs["type"] = "preview"
-	} else {
-		attrs["type"] = "image"
+	pictureType := params.Type
+	if pictureType == "" {
+		if params.Preview {
+			pictureType = types.ProfilePictureTypePreview
+		} else {
+			pictureType = types.ProfilePictureTypeImage
+		}
 	}
+	switch pictureType {
+	case types.ProfilePictureTypeImage, types.ProfilePictureTypePreview:
+	case types.ProfilePictureTypeCover:
+		if params.IsCommunity {
+			return nil, fmt.Errorf("profile picture type %q is not supported for community queries", pictureType)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported profile picture type %q", pictureType)
+	}
+	attrs["type"] = string(pictureType)
 	if params.ExistingID != "" {
 		attrs["id"] = params.ExistingID
 	}
