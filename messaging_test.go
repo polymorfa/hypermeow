@@ -23,6 +23,7 @@ import (
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
+	waLog "github.com/polymorfa/hypermeow/util/log"
 )
 
 func TestIQErrorIsDistinguishesSensitiveAttributes(t *testing.T) {
@@ -262,6 +263,175 @@ func TestRecentMessageCacheEvictsOldest(t *testing.T) {
 	if cli.getRecentMessage(to, fmt.Sprintf("message-%d", recentMessagesSize)).IsEmpty() {
 		t.Fatal("newest message was not cached")
 	}
+}
+
+func TestRecentMessageBufferSizeCustomAndDisabled(t *testing.T) {
+	to := types.NewJID("123", types.DefaultUserServer)
+
+	t.Run("custom size", func(t *testing.T) {
+		cli := &Client{RecentMessageBufferSize: 3}
+		for i := range 5 {
+			id := fmt.Sprintf("msg-%d", i)
+			if err := cli.addRecentMessage(context.Background(), to, id, &waE2E.Message{Conversation: proto.String(id)}, nil); err != nil {
+				t.Fatalf("failed to cache %s: %v", id, err)
+			}
+		}
+		if len(cli.recentMessagesMap) != 3 || len(cli.recentMessagesList) != 3 {
+			t.Fatalf("cache size = %d/%d, want 3/3", len(cli.recentMessagesMap), len(cli.recentMessagesList))
+		}
+		for _, evicted := range []string{"msg-0", "msg-1"} {
+			if !cli.getRecentMessage(to, evicted).IsEmpty() {
+				t.Fatalf("%s was not evicted", evicted)
+			}
+		}
+		for _, kept := range []string{"msg-2", "msg-3", "msg-4"} {
+			if got := cli.getRecentMessage(to, kept).wa.GetConversation(); got != kept {
+				t.Fatalf("cached %s = %q, want %q", kept, got, kept)
+			}
+		}
+	})
+
+	t.Run("size one", func(t *testing.T) {
+		cli := &Client{RecentMessageBufferSize: 1}
+		for i := range 3 {
+			id := fmt.Sprintf("msg-%d", i)
+			if err := cli.addRecentMessage(context.Background(), to, id, &waE2E.Message{Conversation: proto.String(id)}, nil); err != nil {
+				t.Fatalf("failed to cache %s: %v", id, err)
+			}
+		}
+		if !cli.getRecentMessage(to, "msg-0").IsEmpty() || !cli.getRecentMessage(to, "msg-1").IsEmpty() {
+			t.Fatal("older messages were not evicted for buffer size 1")
+		}
+		if got := cli.getRecentMessage(to, "msg-2").wa.GetConversation(); got != "msg-2" {
+			t.Fatalf("cached msg-2 = %q, want msg-2", got)
+		}
+	})
+
+	t.Run("negative disables memory cache", func(t *testing.T) {
+		calledCallback := false
+		cli := &Client{
+			Log:                     waLog.Noop,
+			RecentMessageBufferSize: -1,
+			Store:                   &store.Device{LIDs: &lidStub{}},
+			GetMessageForRetry: func(requester, chat types.JID, id types.MessageID) *waE2E.Message {
+				calledCallback = true
+				return &waE2E.Message{Conversation: proto.String("from-callback")}
+			},
+		}
+		if err := cli.addRecentMessage(context.Background(), to, "msg-0", &waE2E.Message{Conversation: proto.String("hello")}, nil); err != nil {
+			t.Fatalf("addRecentMessage failed: %v", err)
+		}
+		if cli.recentMessagesMap != nil || len(cli.recentMessagesList) != 0 {
+			t.Fatalf("memory cache populated when disabled: map=%d list=%d", len(cli.recentMessagesMap), len(cli.recentMessagesList))
+		}
+		if !cli.getRecentMessage(to, "msg-0").IsEmpty() {
+			t.Fatal("getRecentMessage returned entry when memory cache is disabled")
+		}
+		got, err := cli.getMessageForRetry(context.Background(), &events.Receipt{MessageSource: types.MessageSource{Chat: to, Sender: to}}, "msg-0")
+		if err != nil {
+			t.Fatalf("getMessageForRetry failed: %v", err)
+		}
+		if !calledCallback || got == nil || got.wa.GetConversation() != "from-callback" {
+			t.Fatalf("getMessageForRetry = %v (called=%v), want callback message", got, calledCallback)
+		}
+	})
+
+	t.Run("negative still writes to retry store", func(t *testing.T) {
+		var savedFormat string
+		var savedPayload []byte
+		evBuf := &outgoingEventBufferStub{
+			add: func(_ context.Context, _ types.JID, _ types.MessageID, format string, plaintext []byte) error {
+				savedFormat = format
+				savedPayload = append([]byte(nil), plaintext...)
+				return nil
+			},
+			get: func(_ context.Context, _, _ types.JID, _ types.MessageID) (string, []byte, error) {
+				return savedFormat, savedPayload, nil
+			},
+		}
+		cli := &Client{
+			Log:                     waLog.Noop,
+			RecentMessageBufferSize: -1,
+			UseRetryMessageStore:    true,
+			lastRetryStoreClear:     time.Now(),
+			Store:                   &store.Device{LIDs: &lidStub{}, EventBuffer: evBuf},
+		}
+		if err := cli.addRecentMessage(context.Background(), to, "msg-db", &waE2E.Message{Conversation: proto.String("from-store")}, nil); err != nil {
+			t.Fatalf("addRecentMessage failed: %v", err)
+		}
+		if cli.recentMessagesMap != nil || len(cli.recentMessagesList) != 0 {
+			t.Fatalf("memory cache populated when disabled: map=%d list=%d", len(cli.recentMessagesMap), len(cli.recentMessagesList))
+		}
+		got, err := cli.getMessageForRetry(context.Background(), &events.Receipt{MessageSource: types.MessageSource{Chat: to, Sender: to}}, "msg-db")
+		if err != nil {
+			t.Fatalf("getMessageForRetry failed: %v", err)
+		}
+		if got == nil || got.wa.GetConversation() != "from-store" {
+			t.Fatalf("getMessageForRetry = %v, want from-store", got)
+		}
+	})
+
+	t.Run("dynamic shrink and grow preserve FIFO order", func(t *testing.T) {
+		cli := &Client{RecentMessageBufferSize: 5}
+		for i := range 7 {
+			id := fmt.Sprintf("msg-%d", i)
+			if err := cli.addRecentMessage(context.Background(), to, id, &waE2E.Message{Conversation: proto.String(id)}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Ring holds msg-2..msg-6 with ptr=2. Shrink to 3 and add msg-7: keep msg-5, msg-6, msg-7.
+		cli.RecentMessageBufferSize = 3
+		if err := cli.addRecentMessage(context.Background(), to, "msg-7", &waE2E.Message{Conversation: proto.String("msg-7")}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, evicted := range []string{"msg-2", "msg-3", "msg-4"} {
+			if !cli.getRecentMessage(to, evicted).IsEmpty() {
+				t.Fatalf("%s survived shrink", evicted)
+			}
+		}
+		for _, kept := range []string{"msg-5", "msg-6", "msg-7"} {
+			if cli.getRecentMessage(to, kept).IsEmpty() {
+				t.Fatalf("%s missing after shrink", kept)
+			}
+		}
+		// Grow to 5 and add msg-8, msg-9, msg-10: msg-5 evicted first.
+		cli.RecentMessageBufferSize = 5
+		for _, id := range []string{"msg-8", "msg-9", "msg-10"} {
+			if err := cli.addRecentMessage(context.Background(), to, id, &waE2E.Message{Conversation: proto.String(id)}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !cli.getRecentMessage(to, "msg-5").IsEmpty() {
+			t.Fatal("msg-5 was not evicted first after grow")
+		}
+		for _, kept := range []string{"msg-6", "msg-7", "msg-8", "msg-9", "msg-10"} {
+			if cli.getRecentMessage(to, kept).IsEmpty() {
+				t.Fatalf("%s missing after grow", kept)
+			}
+		}
+		// Disable dynamically clears existing in-memory entries.
+		cli.RecentMessageBufferSize = -1
+		if err := cli.addRecentMessage(context.Background(), to, "msg-11", &waE2E.Message{Conversation: proto.String("msg-11")}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(cli.recentMessagesMap) != 0 || len(cli.recentMessagesList) != 0 {
+			t.Fatalf("cache not cleared after disabling: map=%d list=%d", len(cli.recentMessagesMap), len(cli.recentMessagesList))
+		}
+	})
+}
+
+type outgoingEventBufferStub struct {
+	store.NoopStore
+	add func(ctx context.Context, chatJID types.JID, id types.MessageID, format string, plaintext []byte) error
+	get func(ctx context.Context, chatJID, altChatJID types.JID, id types.MessageID) (string, []byte, error)
+}
+
+func (s *outgoingEventBufferStub) AddOutgoingEvent(ctx context.Context, chatJID types.JID, id types.MessageID, format string, plaintext []byte) error {
+	return s.add(ctx, chatJID, id, format, plaintext)
+}
+
+func (s *outgoingEventBufferStub) GetOutgoingEvent(ctx context.Context, chatJID, altChatJID types.JID, id types.MessageID) (string, []byte, error) {
+	return s.get(ctx, chatJID, altChatJID, id)
 }
 
 // TestResponsesDoNotRequestBusinessMetadata keeps <biz> off reply stanzas. WhatsApp Web

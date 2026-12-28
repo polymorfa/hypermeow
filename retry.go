@@ -32,8 +32,21 @@ import (
 	"github.com/polymorfa/hypermeow/types/events"
 )
 
-// Number of sent messages to cache in memory for handling retry receipts.
-const recentMessagesSize = 256
+// DefaultRecentMessageBufferSize is the default number of sent messages cached
+// in memory for handling retry receipts when Client.RecentMessageBufferSize is zero.
+const DefaultRecentMessageBufferSize = 256
+
+const recentMessagesSize = DefaultRecentMessageBufferSize
+
+func (cli *Client) recentMessageLimit() int {
+	if cli.RecentMessageBufferSize < 0 {
+		return 0
+	}
+	if cli.RecentMessageBufferSize == 0 {
+		return DefaultRecentMessageBufferSize
+	}
+	return cli.RecentMessageBufferSize
+}
 
 type recentMessageKey struct {
 	To types.JID
@@ -55,6 +68,17 @@ func (rm RecentMessage) IsEmpty() bool {
 }
 
 func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.MessageID, wa *waE2E.Message, fb *waMsgApplication.MessageApplication) error {
+	limit := cli.recentMessageLimit()
+	if limit == 0 && !cli.UseRetryMessageStore {
+		cli.recentMessagesLock.Lock()
+		if len(cli.recentMessagesMap) > 0 || len(cli.recentMessagesList) > 0 {
+			cli.recentMessagesMap = nil
+			cli.recentMessagesList = nil
+			cli.recentMessagesPtr = 0
+		}
+		cli.recentMessagesLock.Unlock()
+		return nil
+	}
 	var payload []byte
 	var format string
 	var err error
@@ -81,21 +105,45 @@ func (cli *Client) addRecentMessage(ctx context.Context, to types.JID, id types.
 		}
 	}
 	cli.recentMessagesLock.Lock()
+	if limit == 0 {
+		cli.recentMessagesMap = nil
+		cli.recentMessagesList = nil
+		cli.recentMessagesPtr = 0
+		cli.recentMessagesLock.Unlock()
+		return nil
+	}
 	key := recentMessageKey{to, id}
 	if cli.recentMessagesMap == nil {
 		cli.recentMessagesMap = make(map[recentMessageKey]cachedRecentMessage)
+	}
+	if len(cli.recentMessagesList) > limit {
+		ordered := make([]recentMessageKey, 0, len(cli.recentMessagesList))
+		ordered = append(ordered, cli.recentMessagesList[cli.recentMessagesPtr:]...)
+		ordered = append(ordered, cli.recentMessagesList[:cli.recentMessagesPtr]...)
+		evict := len(ordered) - limit
+		for _, oldKey := range ordered[:evict] {
+			delete(cli.recentMessagesMap, oldKey)
+		}
+		cli.recentMessagesList = append([]recentMessageKey(nil), ordered[evict:]...)
+		cli.recentMessagesPtr = 0
+	} else if len(cli.recentMessagesList) < limit && cli.recentMessagesPtr != 0 {
+		ordered := make([]recentMessageKey, 0, len(cli.recentMessagesList))
+		ordered = append(ordered, cli.recentMessagesList[cli.recentMessagesPtr:]...)
+		ordered = append(ordered, cli.recentMessagesList[:cli.recentMessagesPtr]...)
+		cli.recentMessagesList = ordered
+		cli.recentMessagesPtr = 0
 	}
 	if _, exists := cli.recentMessagesMap[key]; exists {
 		cli.recentMessagesMap[key] = cachedRecentMessage{format: format, payload: payload}
 		cli.recentMessagesLock.Unlock()
 		return nil
 	}
-	if len(cli.recentMessagesList) < recentMessagesSize {
+	if len(cli.recentMessagesList) < limit {
 		cli.recentMessagesList = append(cli.recentMessagesList, key)
 	} else {
 		delete(cli.recentMessagesMap, cli.recentMessagesList[cli.recentMessagesPtr])
 		cli.recentMessagesList[cli.recentMessagesPtr] = key
-		cli.recentMessagesPtr = (cli.recentMessagesPtr + 1) % recentMessagesSize
+		cli.recentMessagesPtr = (cli.recentMessagesPtr + 1) % limit
 	}
 	cli.recentMessagesMap[key] = cachedRecentMessage{format: format, payload: payload}
 	cli.recentMessagesLock.Unlock()
