@@ -213,6 +213,8 @@ func (cli *Client) encryptMsgSecret(ctx context.Context, ownID, chat, origSender
 		return nil, nil, fmt.Errorf("failed to get original message secret key: %w", err)
 	} else if baseEncKey == nil {
 		return nil, nil, ErrOriginalMessageSecretNotFound
+	} else if useCase == EncSecretComment && len(baseEncKey) != 32 {
+		return nil, nil, fmt.Errorf("invalid comment parent secret length")
 	}
 	secretKey, additionalData := generateMsgSecretKey(useCase, ownID, origMsgID, origSender, baseEncKey)
 

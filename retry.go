@@ -453,8 +453,20 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	var content []waBinary.Node
 	if msg.wa != nil {
+		var extra nodeExtraParams
+		if comment := msg.wa.EncCommentMessage; comment != nil {
+			lid, err := commentAuthorLID(ctx, cli, receipt.Chat, comment.TargetMessageKey)
+			if err != nil {
+				cli.Log.Warnf("Resending comment %s without its thread: %v", messageID, err)
+			} else {
+				extra.metaNode = &waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{
+					"thread_msg_id":         comment.TargetMessageKey.GetID(),
+					"thread_msg_sender_jid": lid,
+				}}
+			}
+		}
 		content = cli.getMessageContent(
-			*encrypted, msg.wa, attrs, includeDeviceIdentity, nodeExtraParams{},
+			*encrypted, msg.wa, attrs, includeDeviceIdentity, extra,
 		)
 	} else {
 		content = []waBinary.Node{

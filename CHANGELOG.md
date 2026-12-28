@@ -11,6 +11,12 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- `Client.BuildQuoteContext` builds the context of a reply, and `WrapMessage` adds the envelopes that WhatsApp Web uses for view-once media, captioned documents and group mentions.
+- `BuildForward` makes a copy of a message to forward, with the right forwarding score and the timer of the destination chat. `CanForwardMessage` checks it first. `WithDisappearingSetting` sets a chat's timer on any message context.
+- `Client.BuildCaptionEdit` edits the caption of an image, video or document. `ApplyMessageEdit` applies a received text or caption edit to the original message and refuses older ones.
+- `Client.SendComment` sends an encrypted comment on a community announcement.
+- `BuildPin` and `BuildKeepInChat` build pins (seven days unless set) and kept messages. `Client.ParsePinUpdate` and `Client.ParseKeepInChatUpdate` read received ones.
+- `ValidatePollCreation` and `ValidateVoiceNote` check a text poll or an Ogg Opus voice note before it is sent. Nothing calls them automatically.
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.
 - Add `Client.UploadStream` and `Client.UploadEncryptedStream`, which upload media from an `UploadSource` without holding the file in memory. `UploadStream` reads the source twice, to hash and then to upload, and refuses a source that changed in between. Documents whose encrypted length is above 50 MiB go up in WhatsApp Web's chunked form: one request per byte range, then a finalize request with `final_hash`. Only the current chunk is held in memory. Other media go up in one streamed request. On js/wasm, Go's Fetch transport reads each request body into memory before sending it, so there a single request holds the whole encrypted file and only the chunked form bounds memory. Each request has a timeout and a stall watchdog. Failed requests are retried as WhatsApp Web retries them, including its move to the fallback upload host. `FormatUploadURL` and `NewUploadMediaID` build upload URLs and media IDs as WhatsApp Web does. `MediaConnHost` now carries the host's fallback marker, fallback hostname and accepted upload types.
 - Add post-quantum (PQXDH) Signal for 1:1 chats, matching WhatsApp Web. `Client.GetPQSignalGates` supplies the served `pq_keys_upload`, `pq_1on1_message_enabled`, `pq_batch_upload_size` and `pq_max_keys_on_server` values; without it, nothing changes on the wire. When enabled, the client uploads signed ML-KEM-1024 prekeys and a last-resort key, replenishes them on `<pq_count>`, requests PQ bundles for 1:1 chat fanouts to LID devices, keeps PQ sessions beside classic ones (`store.WithPQSession`), marks PQ ciphertexts with `session_type="pq"` and adds `<pqkey>` to 1:1 retry receipts. Groups, sender keys, status, peer and bot messages stay classic. Incoming PQ messages decrypt whenever a matching Kyber key exists. `Client.EnsurePQPreKeys` runs the upload on demand. Shadow, remote-key and Messenger clients stay classic. SQL-backed stores upgrade to schema version 22, which adds `whatsmeow_kyber_pre_keys` and `whatsmeow_kyber_state`; custom stores opt in by implementing `store.KyberPreKeyStore`.
@@ -26,6 +32,9 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Send played receipts with a timestamp in milliseconds, and as `played-self` in channels and in private chats when read receipts are off.
+- Leave out reporting tokens for messages to yourself, pins, deletions and member label changes, as WhatsApp Web does. Message secrets are still sent.
+- Send round videos, locations, live locations and group invitations with the media type that WhatsApp Web uses.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 

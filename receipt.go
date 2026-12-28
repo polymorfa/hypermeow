@@ -219,15 +219,24 @@ func (cli *Client) MarkRead(ctx context.Context, ids []types.MessageID, timestam
 			"t":    timestamp.Unix(),
 		},
 	}
-	if chat.Server == types.NewsletterServer || cli.GetPrivacySettings(ctx).ReadReceipts == types.PrivacySettingNone {
-		switch receiptType {
-		case types.ReceiptTypeRead:
+	switch receiptType {
+	case types.ReceiptTypeRead:
+		if chat.Server == types.NewsletterServer || cli.GetPrivacySettings(ctx).ReadReceipts == types.PrivacySettingNone {
 			node.Attrs["type"] = string(types.ReceiptTypeReadSelf)
-			// TODO change played to played-self?
+		}
+	case types.ReceiptTypePlayed, types.ReceiptTypePlayedSelf:
+		// The played receipt job uses milliseconds. Reads use seconds.
+		node.Attrs["t"] = timestamp.UnixMilli()
+		if receiptType == types.ReceiptTypePlayed && (chat.Server == types.NewsletterServer ||
+			(chat.Server != types.GroupServer && cli.GetPrivacySettings(ctx).ReadReceipts == types.PrivacySettingNone)) {
+			node.Attrs["type"] = string(types.ReceiptTypePlayedSelf)
 		}
 	}
 	if !sender.IsEmpty() && chat.Server != types.DefaultUserServer && chat.Server != types.HiddenUserServer && chat.Server != types.MessengerServer {
-		node.Attrs["participant"] = sender.ToNonAD()
+		if receiptType != types.ReceiptTypePlayed && receiptType != types.ReceiptTypePlayedSelf {
+			sender = sender.ToNonAD()
+		}
+		node.Attrs["participant"] = sender
 	}
 	if len(ids) > 1 {
 		children := make([]waBinary.Node, len(ids)-1)
