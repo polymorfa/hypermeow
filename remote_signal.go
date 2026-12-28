@@ -641,6 +641,9 @@ func (cli *Client) SendPrebuiltStanza(ctx context.Context, stanza []byte, phash 
 	var respNode *waBinary.Node
 	select {
 	case respNode = <-respChan:
+		if respNode == nil {
+			return resp, errResponseReplaced
+		}
 	case <-timeoutChan:
 		cli.cancelResponse(id, respChan)
 		return resp, ErrMessageTimedOut

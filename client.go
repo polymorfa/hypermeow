@@ -168,7 +168,7 @@ type Client struct {
 	mediaConnCache *MediaConn
 	mediaConnLock  sync.RWMutex
 
-	responseWaiters     map[string]chan<- *waBinary.Node
+	responseWaiters     map[string]chan *waBinary.Node
 	responseWaitersLock sync.Mutex
 	businessCatalogAuth atomic.Pointer[businessCatalogAuthState]
 

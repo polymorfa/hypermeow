@@ -282,12 +282,7 @@ func (cli *Client) DownloadMediaWithPath(
 		// TODO omit hash for unencrypted media?
 		mediaURL := fmt.Sprintf("https://%s%s&hash=%s&mms-type=%s&__wa-mms=", host.Hostname, directPath, base64.URLEncoding.EncodeToString(encFileHash), mmsType)
 		data, err = cli.downloadAndDecrypt(ctx, mediaURL, mediaKey, mediaType, encFileHash, fileHash)
-		if err == nil ||
-			errors.Is(err, ErrInvalidMediaSHA256) ||
-			errors.Is(err, ErrMediaDownloadFailedWith403) ||
-			errors.Is(err, ErrMediaDownloadFailedWith404) ||
-			errors.Is(err, ErrMediaDownloadFailedWith410) ||
-			errors.Is(err, context.Canceled) {
+		if err == nil || isTerminalDownloadError(err) {
 			return
 		} else if i >= len(mediaConn.Hosts)-1 {
 			return nil, fmt.Errorf("failed to download media from last host: %w", err)
@@ -328,6 +323,17 @@ func (cli *Client) downloadAndDecrypt(
 func getMediaKeys(mediaKey []byte, appInfo MediaType) (iv, cipherKey, macKey, refKey []byte) {
 	mediaKeyExpanded := hkdfutil.SHA256(mediaKey, nil, []byte(appInfo), 112)
 	return mediaKeyExpanded[:16], mediaKeyExpanded[16:48], mediaKeyExpanded[48:80], mediaKeyExpanded[80:]
+}
+
+func isTerminalDownloadError(err error) bool {
+	return errors.Is(err, ErrInvalidMediaSHA256) ||
+		errors.Is(err, ErrInvalidUnencryptedMediaSHA256) ||
+		errors.Is(err, ErrInvalidMediaEncSHA256) ||
+		errors.Is(err, ErrInvalidMediaHMAC) ||
+		errors.Is(err, ErrMediaDownloadFailedWith403) ||
+		errors.Is(err, ErrMediaDownloadFailedWith404) ||
+		errors.Is(err, ErrMediaDownloadFailedWith410) ||
+		errors.Is(err, context.Canceled)
 }
 
 func shouldRetryMediaDownload(err error) bool {

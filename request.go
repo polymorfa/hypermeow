@@ -8,6 +8,7 @@ package whatsmeow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -19,6 +20,8 @@ import (
 func (cli *Client) generateRequestID() string {
 	return cli.uniqueID + strconv.FormatUint(cli.idCounter.Add(1), 10)
 }
+
+var errResponseReplaced = errors.New("request ID reused before receiving a response")
 
 var xmlStreamEndNode = &waBinary.Node{Tag: "xmlstreamend"}
 
@@ -56,15 +59,26 @@ func (cli *Client) clearResponseWaiters(node *waBinary.Node) {
 func (cli *Client) waitResponse(reqID string) chan *waBinary.Node {
 	ch := make(chan *waBinary.Node, 1)
 	cli.responseWaitersLock.Lock()
+	if previous := cli.responseWaiters[reqID]; previous != nil {
+		close(previous)
+	}
 	ensureMap(&cli.responseWaiters)[reqID] = ch
 	cli.responseWaitersLock.Unlock()
 	return ch
 }
 
 func (cli *Client) cancelResponse(reqID string, ch chan *waBinary.Node) {
+	cancelResponseWaiter(cli, reqID, ch)
+}
+
+// IQ callers have a receive-only channel. Only the registered waiter can
+// still be cancelled; once removed, it belongs to the response handler.
+func cancelResponseWaiter(cli *Client, reqID string, ch <-chan *waBinary.Node) {
 	cli.responseWaitersLock.Lock()
-	close(ch)
-	delete(cli.responseWaiters, reqID)
+	if current := cli.responseWaiters[reqID]; current != nil && current == ch {
+		delete(cli.responseWaiters, reqID)
+		close(current)
+	}
 	cli.responseWaitersLock.Unlock()
 }
 
@@ -83,7 +97,9 @@ func (cli *Client) receiveResponse(ctx context.Context, data *waBinary.Node) boo
 	cli.responseWaitersLock.Unlock()
 	select {
 	case waiter <- data:
-	case <-ctx.Done():
+	default:
+		// A waiter has one buffered slot and receives at most one reply.
+		return false
 	}
 	return true
 }
@@ -159,6 +175,9 @@ func (cli *Client) sendIQ(ctx context.Context, query infoQuery) (*waBinary.Node,
 	}
 	select {
 	case res := <-resChan:
+		if res == nil {
+			return nil, errResponseReplaced
+		}
 		if isDisconnectNode(res) {
 			if query.NoRetry {
 				return nil, &DisconnectedError{Action: "info query", Node: res}
@@ -176,8 +195,10 @@ func (cli *Client) sendIQ(ctx context.Context, query infoQuery) (*waBinary.Node,
 		}
 		return res, nil
 	case <-ctx.Done():
+		cancelResponseWaiter(cli, query.ID, resChan)
 		return nil, ctx.Err()
 	case <-time.After(query.Timeout):
+		cancelResponseWaiter(cli, query.ID, resChan)
 		return nil, ErrIQTimedOut
 	}
 }
@@ -221,9 +242,14 @@ func (cli *Client) retryFrame(
 	}
 	select {
 	case resp = <-respChan:
+		if resp == nil {
+			return nil, errResponseReplaced
+		}
 	case <-ctx.Done():
+		cli.cancelResponse(id, respChan)
 		return nil, ctx.Err()
 	case <-timeoutChan:
+		cli.cancelResponse(id, respChan)
 		// FIXME this error isn't technically correct (but works for now - the timeout param is only used from sendIQ)
 		return nil, ErrIQTimedOut
 	}

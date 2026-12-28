@@ -7,6 +7,7 @@
 package appstate
 
 import (
+	"crypto/aes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -36,14 +37,28 @@ type HashState struct {
 	Hash    [128]byte
 }
 
+const valueMACSize = 32
+
+// A mutation value contains an IV, at least one ciphertext block and a MAC.
+func splitMutationValue(blob []byte) (content, mac []byte, err error) {
+	if len(blob) < 2*aes.BlockSize+valueMACSize {
+		return nil, nil, fmt.Errorf("short mutation value: %d bytes", len(blob))
+	}
+	end := len(blob) - valueMACSize
+	return blob[:end], blob[end:], nil
+}
+
 func (hs *HashState) updateHash(mutations []*waServerSync.SyncdMutation, getPrevSetValueMAC func(indexMAC []byte, maxIndex int) ([]byte, error)) ([]error, error) {
 	var added, removed [][]byte
 	var warnings []error
 
 	for i, mutation := range mutations {
 		if mutation.GetOperation() == waServerSync.SyncdMutation_SET {
-			value := mutation.GetRecord().GetValue().GetBlob()
-			added = append(added, value[len(value)-32:])
+			_, mac, err := splitMutationValue(mutation.GetRecord().GetValue().GetBlob())
+			if err != nil {
+				return warnings, fmt.Errorf("mutation #%d: %w", i+1, err)
+			}
+			added = append(added, mac)
 		}
 		indexMAC := mutation.GetRecord().GetIndex().GetBlob()
 		removal, err := getPrevSetValueMAC(indexMAC, i)
@@ -82,20 +97,23 @@ func (hs *HashState) generateSnapshotMAC(name WAPatchName, key []byte) []byte {
 	return concatAndHMAC(sha256.New, key, hs.Hash[:], uint64ToBytes(hs.Version), []byte(name))
 }
 
-func generatePatchMAC(patch *waServerSync.SyncdPatch, name WAPatchName, key []byte, version uint64) []byte {
+func generatePatchMAC(patch *waServerSync.SyncdPatch, name WAPatchName, key []byte, version uint64) ([]byte, error) {
 	dataToHash := make([][]byte, len(patch.GetMutations())+3)
 	dataToHash[0] = patch.GetSnapshotMAC()
-	for i, mutation := range patch.Mutations {
-		val := mutation.GetRecord().GetValue().GetBlob()
-		dataToHash[i+1] = val[len(val)-32:]
+	for i, mutation := range patch.GetMutations() {
+		_, mac, err := splitMutationValue(mutation.GetRecord().GetValue().GetBlob())
+		if err != nil {
+			return nil, fmt.Errorf("mutation #%d: %w", i+1, err)
+		}
+		dataToHash[i+1] = mac
 	}
 	dataToHash[len(dataToHash)-2] = uint64ToBytes(version)
 	dataToHash[len(dataToHash)-1] = []byte(name)
-	return concatAndHMAC(sha256.New, key, dataToHash...)
+	return concatAndHMAC(sha256.New, key, dataToHash...), nil
 }
 
 func generateContentMAC(operation waServerSync.SyncdMutation_SyncdOperation, data, keyID, key []byte) []byte {
 	operationBytes := []byte{byte(operation) + 1}
 	keyDataLength := uint64ToBytes(uint64(len(keyID) + 1))
-	return concatAndHMAC(sha512.New, key, operationBytes, keyID, data, keyDataLength)[:32]
+	return concatAndHMAC(sha512.New, key, operationBytes, keyID, data, keyDataLength)[:valueMACSize]
 }

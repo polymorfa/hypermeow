@@ -89,3 +89,27 @@ func FuzzUnpack(f *testing.F) {
 		_, _ = binary.Unpack(input)
 	})
 }
+
+func TestReservedNibbles(t *testing.T) {
+	for _, tc := range []struct {
+		encoded []byte
+		want    string
+	}{
+		{[]byte{255, 3, 0x1c, 0xde, 0xf2}, "1����2"},
+		{[]byte{255, 0x82, 0x1a, 0xcf}, "1-�"},
+		{[]byte{255, 0x82, 0x1b, 0x2c}, "1.2"},
+		{[]byte{251, 2, 0xcd, 0xef}, "CDEF"},
+	} {
+		node, err := binary.Unmarshal(append([]byte{248, 1}, tc.encoded...))
+		if err != nil || node.Tag != tc.want {
+			t.Errorf("%x got %v, %v; want %q", tc.encoded, node, err, tc.want)
+		}
+	}
+}
+
+func BenchmarkPackedDigits(b *testing.B) {
+	data := []byte{248, 1, 255, 0x87, 0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x3f}
+	for b.Loop() {
+		_, _ = binary.Unmarshal(data)
+	}
+}

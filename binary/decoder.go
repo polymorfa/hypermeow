@@ -81,79 +81,36 @@ func (r *binaryDecoder) readInt32(littleEndian bool) (int, error) {
 	return r.readIntN(4, littleEndian)
 }
 
+var nibbleDigits = [16]rune{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', '�', '�', '�', '�'}
+var hexDigits = [16]rune{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'}
+
 func (r *binaryDecoder) readPacked8(tag int) (string, error) {
 	startByte, err := r.readByte()
 	if err != nil {
 		return "", err
 	}
-
+	size := int(startByte & 127)
+	odd := startByte&128 != 0
+	if odd && size == 0 {
+		return "", errors.New("packed string has odd flag without data")
+	}
+	if err := r.checkEOS(size); err != nil {
+		return "", err
+	}
+	digits := &nibbleDigits
+	if tag == token.Hex8 {
+		digits = &hexDigits
+	}
 	var build strings.Builder
-
-	for i := 0; i < int(startByte&127); i++ {
-		currByte, err := r.readByte()
-		if err != nil {
-			return "", err
+	build.Grow(size * 2)
+	for i, v := range r.data[r.index : r.index+size] {
+		build.WriteRune(digits[v>>4])
+		if !odd || i+1 < size {
+			build.WriteRune(digits[v&15])
 		}
-
-		lower, err := unpackByte(tag, currByte&0xF0>>4)
-		if err != nil {
-			return "", err
-		}
-
-		upper, err := unpackByte(tag, currByte&0x0F)
-		if err != nil {
-			return "", err
-		}
-
-		build.WriteByte(lower)
-		build.WriteByte(upper)
 	}
-
-	ret := build.String()
-	if startByte>>7 != 0 {
-		if len(ret) == 0 {
-			return "", errors.New("packed string has odd flag without data")
-		}
-		ret = ret[:len(ret)-1]
-	}
-	return ret, nil
-}
-
-func unpackByte(tag int, value byte) (byte, error) {
-	switch tag {
-	case token.Nibble8:
-		return unpackNibble(value)
-	case token.Hex8:
-		return unpackHex(value)
-	default:
-		return 0, fmt.Errorf("unpackByte with unknown tag %d", tag)
-	}
-}
-
-func unpackNibble(value byte) (byte, error) {
-	switch {
-	case value < 10:
-		return '0' + value, nil
-	case value == 10:
-		return '-', nil
-	case value == 11:
-		return '.', nil
-	case value == 15:
-		return 0, nil
-	default:
-		return 0, fmt.Errorf("unpackNibble with value %d", value)
-	}
-}
-
-func unpackHex(value byte) (byte, error) {
-	switch {
-	case value < 10:
-		return '0' + value, nil
-	case value < 16:
-		return 'A' + value - 10, nil
-	default:
-		return 0, fmt.Errorf("unpackHex with value %d", value)
-	}
+	r.index += size
+	return build.String(), nil
 }
 
 func (r *binaryDecoder) readListSize(tag int) (int, error) {

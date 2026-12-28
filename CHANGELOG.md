@@ -26,6 +26,13 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Fix a crash when a reply arrived at the moment its request timed out or was cancelled. Requests that time out or are cancelled no longer stay in memory until the connection closes.
+- Return errors instead of panicking for app state records that are too short, encrypted payloads with a wrong IV length and secret messages without a type. App state records with an empty index or without a label ID are skipped, and the rest of the patch is applied.
+- `NewsletterMarkViewed` returns when its context is cancelled, after 75 seconds without an answer, or when the connection closes. It also returns an error when the server refuses the receipt. Before, it could wait forever.
+- Decode the reserved values 12 to 15 in packed digits as U+FFFD, as WhatsApp Web does. They used to make the whole stanza fail.
+- Follow `Client.AutomaticMessageRerequestFromPhone` for every message requested from the phone. Unavailable messages used to be requested even with the setting off, which is the default. Set it to `true` to keep requesting them.
+- Stop downloading a media file from further hosts after a hash or MAC mismatch.
+- `EncryptReaction` no longer clears the key of the reaction passed to it, and `BuildPollVote` returns no message when it fails.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 

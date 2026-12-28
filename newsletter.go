@@ -70,9 +70,29 @@ func (cli *Client) NewsletterMarkViewed(ctx context.Context, jid types.JID, serv
 		cli.cancelResponse(reqID, resp)
 		return err
 	}
-	// TODO handle response?
-	<-resp
-	return nil
+	select {
+	case <-ctx.Done():
+		cli.cancelResponse(reqID, resp)
+		return ctx.Err()
+	case <-time.After(defaultRequestTimeout):
+		cli.cancelResponse(reqID, resp)
+		return ErrMessageTimedOut
+	case ack := <-resp:
+		if ack == nil {
+			return errResponseReplaced
+		}
+		if isDisconnectNode(ack) {
+			return &DisconnectedError{Action: "newsletter view receipt", Node: ack}
+		}
+		attrs := ack.AttrGetter()
+		if code, ok := attrs.GetInt64("error", false); ok && code != 0 {
+			return fmt.Errorf("%w %d", ErrServerReturnedError, code)
+		}
+		if ack.Tag != "ack" || attrs.String("class") != "receipt" || attrs.String("type") != "view" || attrs.JID("from") != jid || !attrs.OK() {
+			return fmt.Errorf("%w: invalid newsletter view acknowledgment", ErrServerReturnedError)
+		}
+		return nil
+	}
 }
 
 // NewsletterSendReaction sends a reaction to a channel message.
