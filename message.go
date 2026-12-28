@@ -395,8 +395,11 @@ func (cli *Client) decryptMessages(ctx context.Context, info *types.MessageInfo,
 			cli.Log.Warnf("Handler for unavailable message %s failed", info.ID)
 			return
 		}
+		requestFromPhone := cli.shouldRequestUnavailablePlaceholder(node, info, uType, isHosted)
 		cli.backgroundIfAsyncAck(func() {
-			cli.immediateRequestMessageFromPhone(ctx, info)
+			if requestFromPhone {
+				cli.immediateRequestMessageFromPhone(ctx, info)
+			}
 			cli.sendAck(ctx, node, 0)
 		})
 		return

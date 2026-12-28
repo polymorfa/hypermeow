@@ -26,6 +26,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Stop asking the phone to resend messages that WhatsApp Web never asks for: hosted, view-once, bot and peer messages, messages the sender dropped (`events.UnavailableTypeSenderDrop`), messages that hide decryption failures, and messages older than 14 days.
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.
 - Keep provider response text out of displayed guest registration errors while retaining explicit diagnostics.
 
