@@ -9,7 +9,9 @@ package whatsmeow
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/polymorfa/libsignal-protocol-go/ecc"
@@ -27,6 +29,8 @@ const (
 	WantedPreKeyCount = 50
 	// MinPreKeyCount is the number of prekeys when the client will upload a new batch of prekeys to the WhatsApp servers.
 	MinPreKeyCount = 5
+
+	refusedCompanionInterval = time.Hour
 )
 
 func (cli *Client) getServerPreKeyCount(ctx context.Context) (int, error) {
@@ -149,18 +153,49 @@ func (cli *Client) fetchPreKeysNoErrorPQ(ctx context.Context, retryDevices []typ
 	bundlesResp, err := cli.fetchPreKeysPQ(ctx, retryDevices, pqSupport)
 	if err != nil {
 		cli.Log.Warnf("Failed to fetch prekeys for %v with no existing session: %v", retryDevices, err)
+		if errors.Is(err, ErrIQNotAcceptable) && !slices.ContainsFunc(retryDevices, isPrimaryDevice) {
+			cli.forgetRefusedCompanions(retryDevices)
+		}
 		return nil
 	}
+	var refused []types.JID
 	bundles := make(map[types.JID]*prekey.Bundle, len(retryDevices))
 	for _, jid := range retryDevices {
 		resp := bundlesResp[jid]
 		if resp.err != nil {
 			cli.Log.Warnf("Failed to fetch prekey for %s: %v", jid, resp.err)
+			if errors.Is(resp.err, ErrIQNotAcceptable) && !isPrimaryDevice(jid) {
+				refused = append(refused, jid)
+			}
 			continue
 		}
 		bundles[jid] = resp.bundle
 	}
+	cli.forgetRefusedCompanions(refused)
 	return bundles
+}
+
+func isPrimaryDevice(jid types.JID) bool {
+	return jid.Device == 0
+}
+
+// forgetRefusedCompanions drops the cached device lists that contain companions
+// the server refused prekeys for, because those were usually unlinked. The next
+// send fetches the lists again, at most once per companion and interval.
+func (cli *Client) forgetRefusedCompanions(devices []types.JID) {
+	if len(devices) == 0 {
+		return
+	}
+	cli.userDevicesCacheLock.Lock()
+	defer cli.userDevicesCacheLock.Unlock()
+	now := time.Now()
+	for _, device := range devices {
+		if now.Sub(cli.refusedCompanions[device]) < refusedCompanionInterval {
+			continue
+		}
+		putBoundedCache(ensureMap(&cli.refusedCompanions), device, now, maxUserDeviceCacheEntries)
+		delete(cli.userDevicesCache, device.ToNonAD())
+	}
 }
 
 type preKeyResp struct {
@@ -301,6 +336,9 @@ func preKeyToNode(key *keys.PreKey) waBinary.Node {
 func nodeToPreKeyBundle(deviceID uint32, node waBinary.Node) (*prekey.Bundle, error) {
 	errorNode, ok := node.GetOptionalChildByTag("error")
 	if ok && errorNode.Tag == "error" {
+		if errorNode.AttrGetter().OptionalInt("code") == 406 {
+			return nil, fmt.Errorf("got error getting prekeys: %w: %s", ErrIQNotAcceptable, &errorNode)
+		}
 		return nil, fmt.Errorf("got error getting prekeys: %s", &errorNode)
 	}
 

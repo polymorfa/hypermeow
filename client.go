@@ -209,6 +209,7 @@ type Client struct {
 	groupCacheLock       sync.Mutex
 	userDevicesCache     map[types.JID]deviceCache
 	userDevicesCacheLock sync.Mutex
+	refusedCompanions    map[types.JID]time.Time
 
 	recentMessagesMap  map[recentMessageKey]cachedRecentMessage
 	recentMessagesList []recentMessageKey
@@ -1170,6 +1171,8 @@ func (cli *Client) handleDecodedNode(ctx context.Context, node *waBinary.Node, q
 		// TODO should we do something else?
 	} else if cli.receiveResponse(ctx, node) {
 		// handled
+	} else if isServerPing(node) {
+		go cli.answerServerPing(ctx, node)
 	} else if cli.hasNodeHandler(node.Tag) {
 		cli.enqueueNode(ctx, queue, node)
 	} else if node.Tag != "ack" {
