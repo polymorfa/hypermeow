@@ -40,10 +40,15 @@ func (cli *Client) shouldIncludeReportingToken(message *waE2E.Message) bool {
 	if !cli.SendReportingTokens {
 		return false
 	}
-	return message.ReactionMessage == nil &&
-		message.EncReactionMessage == nil &&
-		message.EncEventResponseMessage == nil &&
-		message.PollUpdateMessage == nil
+	unwrapped := unwrapMessageForMeta(message)
+	if unwrapped == nil {
+		return false
+	}
+	return unwrapped.ReactionMessage == nil &&
+		unwrapped.EncReactionMessage == nil &&
+		unwrapped.EncEventResponseMessage == nil &&
+		unwrapped.PollUpdateMessage == nil &&
+		unwrapped.SecretEncryptedMessage == nil
 }
 
 func (cli *Client) getMessageReportingToken(
