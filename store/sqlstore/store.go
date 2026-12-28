@@ -171,7 +171,7 @@ func (s *SQLStore) DeleteAllIdentities(ctx context.Context, phone string) error 
 	}
 	defer unlock()
 	lower, upper := signalAddressRange(phone)
-	_, err = s.db.Exec(ctx, deleteAllIdentitiesQuery, s.JID, lower, upper)
+	_, err = s.db.Exec(ctx, s.addressRangeQuery(deleteAllIdentitiesQuery), s.JID, lower, upper)
 	if err == nil {
 		s.identityDeleteGen++
 		for address := range s.identityCache {
@@ -569,7 +569,7 @@ func (s *SQLStore) DeleteAllSessions(ctx context.Context, phone string) error {
 
 func (s *SQLStore) deleteAllSessions(ctx context.Context, phone string) error {
 	lower, upper := signalAddressRange(phone)
-	_, err := s.db.Exec(ctx, deleteAllSessionsQuery, s.JID, lower, upper)
+	_, err := s.db.Exec(ctx, s.addressRangeQuery(deleteAllSessionsQuery), s.JID, lower, upper)
 	return err
 }
 
@@ -577,13 +577,25 @@ func signalAddressRange(user string) (string, string) {
 	return user + ":", user + ";"
 }
 
+// These compare bytes, and use the text_pattern_ops indexes. The plain operators follow the collation
+// of the database, and in en_US "222:7" sorts after "222;".
+var postgresRangeOperators = strings.NewReplacer(" >= $", " ~>=~ $", " < $", " ~<~ $")
+
+// addressRangeQuery makes a query with a signalAddressRange compare bytes, as SQLite does by default.
+func (s *SQLStore) addressRangeQuery(query string) string {
+	if s.db.Dialect == dbutil.Postgres {
+		return postgresRangeOperators.Replace(query)
+	}
+	return query
+}
+
 func (s *SQLStore) deleteAllSenderKeys(ctx context.Context, phone string) error {
-	_, err := s.db.Exec(ctx, deleteAllSenderKeysQuery, s.JID, phone+":", phone+";")
+	_, err := s.db.Exec(ctx, s.addressRangeQuery(deleteAllSenderKeysQuery), s.JID, phone+":", phone+";")
 	return err
 }
 
 func (s *SQLStore) deleteAllIdentityKeys(ctx context.Context, phone string) error {
-	_, err := s.db.Exec(ctx, deleteAllIdentityKeysQuery, s.JID, phone+":", phone+";")
+	_, err := s.db.Exec(ctx, s.addressRangeQuery(deleteAllIdentityKeysQuery), s.JID, phone+":", phone+";")
 	return err
 }
 
@@ -623,7 +635,7 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 	var hasPNRows bool
 	var err error
 	lower, upper := signalAddressRange(pnSignal)
-	err = s.db.QueryRow(ctx, hasPNRowsToMigrateQuery, s.JID, lower, upper).Scan(&hasPNRows)
+	err = s.db.QueryRow(ctx, s.addressRangeQuery(hasPNRowsToMigrateQuery), s.JID, lower, upper).Scan(&hasPNRows)
 	if err != nil {
 		s.log.Warnf("Failed to check for PN rows to migrate from %s: %v", pnSignal, err)
 	} else if !hasPNRows {
@@ -633,7 +645,7 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 	var sessionsUpdated, identityKeysUpdated, senderKeysUpdated int64
 	lidSignal := lid.SignalAddressUser()
 	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
-		res, err := s.db.Exec(ctx, migratePNToLIDSessionsQuery, s.JID, pnSignal, lidSignal, lower, upper)
+		res, err := s.db.Exec(ctx, s.addressRangeQuery(migratePNToLIDSessionsQuery), s.JID, pnSignal, lidSignal, lower, upper)
 		if err != nil {
 			return fmt.Errorf("failed to migrate sessions: %w", err)
 		}
@@ -646,7 +658,7 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 			return fmt.Errorf("failed to delete extra sessions: %w", err)
 		}
 
-		res, err = s.db.Exec(ctx, migratePNToLIDIdentityKeysQuery, s.JID, pnSignal, lidSignal, lower, upper)
+		res, err = s.db.Exec(ctx, s.addressRangeQuery(migratePNToLIDIdentityKeysQuery), s.JID, pnSignal, lidSignal, lower, upper)
 		if err != nil {
 			return fmt.Errorf("failed to migrate identity keys: %w", err)
 		}
@@ -659,7 +671,7 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 			return fmt.Errorf("failed to delete extra identity keys: %w", err)
 		}
 
-		res, err = s.db.Exec(ctx, migratePNToLIDSenderKeysQuery, s.JID, pnSignal, lidSignal, lower, upper)
+		res, err = s.db.Exec(ctx, s.addressRangeQuery(migratePNToLIDSenderKeysQuery), s.JID, pnSignal, lidSignal, lower, upper)
 		if err != nil {
 			return fmt.Errorf("failed to migrate sender keys: %w", err)
 		}
