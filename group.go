@@ -12,10 +12,17 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"go.mau.fi/util/exslices"
+	"google.golang.org/protobuf/proto"
 
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
@@ -1194,4 +1201,51 @@ func (cli *Client) SetGroupMemberAddMode(ctx context.Context, jid types.JID, mod
 // Deprecated: duplicate of SetGroupTopic
 func (cli *Client) SetGroupDescription(ctx context.Context, jid types.JID, description string) error {
 	return cli.SetGroupTopic(ctx, jid, "", "", description)
+}
+
+const (
+	minGroupMemberTagLen = 2
+	maxGroupMemberTagLen = 30
+)
+
+func isValidGroupMemberTag(label string) bool {
+	if label == "" {
+		return true
+	}
+	if !utf8.ValidString(label) || strings.TrimSpace(label) == "" {
+		return false
+	}
+	utf16Len := 0
+	for _, r := range label {
+		if unicode.IsControl(r) || strings.ContainsRune("·@#$%/~\\^`", r) {
+			return false
+		}
+		utf16Len += utf16.RuneLen(r)
+	}
+	return utf16Len >= minGroupMemberTagLen && utf16Len <= maxGroupMemberTagLen
+}
+
+// SetGroupMemberTag sets the current user's member tag in a group, or clears it when label is empty.
+func (cli *Client) SetGroupMemberTag(ctx context.Context, jid types.JID, label string) (SendResponse, error) {
+	if jid.Server != types.GroupServer {
+		return SendResponse{}, fmt.Errorf("group member tags can only be set in group chats, got %s", jid)
+	}
+	if !isValidGroupMemberTag(label) {
+		return SendResponse{}, errors.New("invalid group member tag")
+	}
+	msg := &waE2E.Message{
+		ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(),
+			MemberLabel: &waE2E.MemberLabel{
+				Label:          proto.String(label),
+				LabelTimestamp: proto.Int64(time.Now().Unix()),
+			},
+		},
+	}
+	return cli.SendMessage(ctx, jid, msg)
+}
+
+// ClearGroupMemberTag clears the current user's member tag in a group.
+func (cli *Client) ClearGroupMemberTag(ctx context.Context, jid types.JID) (SendResponse, error) {
+	return cli.SetGroupMemberTag(ctx, jid, "")
 }

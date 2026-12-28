@@ -871,6 +871,9 @@ func (cli *Client) sendGroup(
 	if mediaType := getMediaTypeFromMessage(message); mediaType != "" {
 		skMsg.Attrs["mediatype"] = mediaType
 	}
+	if isGroupMemberLabelChange(message) {
+		skMsg.Attrs["decrypt-fail"] = string(events.DecryptFailHide)
+	}
 	node.Content = append(node.GetChildren(), skMsg)
 	if cli.shouldIncludeReportingToken(message) && message.GetMessageContextInfo().GetMessageSecret() != nil {
 		node.Content = append(node.GetChildren(), cli.getMessageReportingToken(plaintext, message, ownID, to, id))
@@ -1247,6 +1250,9 @@ func (cli *Client) getMessageContent(
 	includeIdentity bool,
 	extraParams nodeExtraParams,
 ) []waBinary.Node {
+	if isGroupMemberLabelChange(message) {
+		extraParams.metaNode = memberTagMetaNode(extraParams.metaNode, message)
+	}
 	content := []waBinary.Node{baseNode}
 	if includeIdentity {
 		content = append(content, cli.makeDeviceIdentityNode())
@@ -1340,7 +1346,7 @@ func (cli *Client) prepareMessageNode(
 		attrs["edit"] = string(editAttr)
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
-	if msgType == "reaction" || message.GetPollUpdateMessage() != nil {
+	if msgType == "reaction" || message.GetPollUpdateMessage() != nil || isGroupMemberLabelChange(message) {
 		encAttrs["decrypt-fail"] = string(events.DecryptFailHide)
 	}
 
@@ -1367,6 +1373,25 @@ func (cli *Client) prepareMessageNode(
 			participantNode, message, attrs, includeIdentity, extraParams,
 		),
 	}, allDevices, nil
+}
+
+// memberTagMetaNode marks a member tag change, keeping the attributes of extra.
+func memberTagMetaNode(extra *waBinary.Node, msg *waE2E.Message) *waBinary.Node {
+	meta := waBinary.Node{Tag: "meta", Attrs: waBinary.Attrs{}}
+	if extra != nil {
+		meta.Content = extra.Content
+		maps.Copy(meta.Attrs, extra.Attrs)
+	}
+	meta.Attrs["appdata"] = "member_tag"
+	meta.Attrs["tag_reason"] = "user_update"
+	if msg.GetProtocolMessage().GetMemberLabel().GetLabel() == "" {
+		meta.Attrs["tag_reason"] = "user_delete"
+	}
+	return &meta
+}
+
+func isGroupMemberLabelChange(msg *waE2E.Message) bool {
+	return msg.GetProtocolMessage().GetType() == waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE
 }
 
 func marshalMessage(to types.JID, message *waE2E.Message) (plaintext, dsmPlaintext []byte, err error) {
