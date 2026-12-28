@@ -109,7 +109,15 @@ func (c *Container) Upgrade(ctx context.Context) error {
 		}
 	}
 
-	return c.db.Upgrade(ctx)
+	return c.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		// Serialize openers before dbutil reads or creates the version table.
+		if c.db.Dialect == dbutil.Postgres {
+			if _, err := c.db.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('whatsmeow_version'))"); err != nil {
+				return fmt.Errorf("failed to lock database for upgrade: %w", err)
+			}
+		}
+		return c.db.Upgrade(ctx)
+	})
 }
 
 const getAllDevicesQuery = `

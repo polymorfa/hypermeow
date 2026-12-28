@@ -101,6 +101,8 @@ func (c *upgradeTestConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx,
 
 func (c *upgradeTestConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	switch {
+	case strings.HasPrefix(query, "SELECT * FROM whatsmeow_chat_settings"):
+		return &upgradeTestRows{columns: []string{"our_jid", "chat_jid"}}, nil
 	case strings.Contains(query, "information_schema.columns"):
 		return &upgradeTestRows{columns: []string{"exists"}, values: []driver.Value{true}}, nil
 	case strings.HasPrefix(query, "SELECT version, compat FROM whatsmeow_version"):
