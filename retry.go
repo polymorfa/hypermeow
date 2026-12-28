@@ -35,6 +35,9 @@ import (
 // Number of sent messages to cache in memory for handling retry receipts.
 const recentMessagesSize = 256
 
+// maxRetryCount matches WhatsApp Web's MAX_RETRY (WAWebPostMessageHighRetryCountMetric).
+const maxRetryCount = 5
+
 type recentMessageKey struct {
 	To types.JID
 	ID types.MessageID
@@ -266,6 +269,10 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	retryCount := ag.Int("count")
 	if !ag.OK() {
 		return ag.Error()
+	}
+	if retryCount >= maxRetryCount {
+		cli.Log.Warnf("Dropping retry request from %s for %s: retry count %d reached limit %d", receipt.Sender, messageID, retryCount, maxRetryCount)
+		return nil
 	}
 	if cli.isRemoteSignal() {
 		// The remote store keeps the sent message; this client never had
@@ -564,7 +571,7 @@ func (cli *Client) sendRetryReceipt(ctx context.Context, node *waBinary.Node, in
 		cli.messageRetries[id] = retryCount
 	}
 	cli.messageRetriesLock.Unlock()
-	if retryCount >= 5 {
+	if retryCount >= maxRetryCount {
 		cli.Log.Warnf("Not sending any more retry receipts for %s", id)
 		return
 	}
