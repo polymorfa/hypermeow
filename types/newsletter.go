@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.mau.fi/util/jsontime"
@@ -43,6 +45,11 @@ const (
 
 type NewsletterReactionsMode string
 
+func (nrm *NewsletterReactionsMode) UnmarshalText(text []byte) error {
+	*nrm = NewsletterReactionsMode(bytes.ToLower(text))
+	return nil
+}
+
 const (
 	NewsletterReactionsModeAll       NewsletterReactionsMode = "all"
 	NewsletterReactionsModeBasic     NewsletterReactionsMode = "basic"
@@ -61,6 +68,8 @@ const (
 	NewsletterStateActive       NewsletterState = "active"
 	NewsletterStateSuspended    NewsletterState = "suspended"
 	NewsletterStateGeoSuspended NewsletterState = "geosuspended"
+	NewsletterStateDeleted      NewsletterState = "deleted"
+	NewsletterStateNonExisting  NewsletterState = "non_existing"
 )
 
 type NewsletterMuted struct {
@@ -104,9 +113,107 @@ type NewsletterMetadata struct {
 	ViewerMeta *NewsletterViewerMetadata `json:"viewer_metadata"`
 }
 
+type NewsletterUserSettingType string
+
+const (
+	NewsletterUserSettingMuteAdminActivity    NewsletterUserSettingType = "MUTE_ADMIN_ACTIVITY"
+	NewsletterUserSettingMuteFollowerActivity NewsletterUserSettingType = "MUTE_FOLLOWER_ACTIVITY"
+)
+
+type NewsletterUserSettingValue string
+
+const (
+	NewsletterUserSettingOn  NewsletterUserSettingValue = "ON"
+	NewsletterUserSettingOff NewsletterUserSettingValue = "OFF"
+)
+
+type NewsletterUserSetting struct {
+	Type  NewsletterUserSettingType  `json:"type"`
+	Value NewsletterUserSettingValue `json:"value"`
+}
+
 type NewsletterViewerMetadata struct {
-	Mute NewsletterMuteState `json:"mute"`
-	Role NewsletterRole      `json:"role"`
+	Mute     NewsletterMuteState     `json:"mute"`
+	Role     NewsletterRole          `json:"role"`
+	Settings []NewsletterUserSetting `json:"settings,omitempty"`
+}
+
+func (nvm *NewsletterViewerMetadata) UnmarshalJSON(data []byte) error {
+	type plain NewsletterViewerMetadata
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Mute == "" {
+		for _, setting := range decoded.Settings {
+			if setting.Type != NewsletterUserSettingMuteAdminActivity {
+				continue
+			}
+			switch strings.ToUpper(string(setting.Value)) {
+			case string(NewsletterUserSettingOn):
+				decoded.Mute = NewsletterMuteOn
+			case string(NewsletterUserSettingOff):
+				decoded.Mute = NewsletterMuteOff
+			}
+			break
+		}
+	}
+	*nvm = NewsletterViewerMetadata(decoded)
+	return nil
+}
+
+type NewsletterPinnedMessage struct {
+	ServerID MessageServerID `json:"message_id"`
+	Expiry   time.Time       `json:"expiry_ts"`
+}
+
+func (npm *NewsletterPinnedMessage) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		MessageID json.RawMessage `json:"message_id"`
+		ExpiryTS  json.RawMessage `json:"expiry_ts"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	serverID, err := parsePositiveDecimalJSON(raw.MessageID, "pinned message ID")
+	if err != nil {
+		return err
+	}
+	expirySec, err := parsePositiveDecimalJSON(raw.ExpiryTS, "pinned message expiry")
+	if err != nil {
+		return err
+	}
+	if int64(int(serverID)) != serverID {
+		return fmt.Errorf("pinned message ID %d overflows int", serverID)
+	}
+	npm.ServerID = int(serverID)
+	npm.Expiry = time.Unix(expirySec, 0)
+	return nil
+}
+
+func parsePositiveDecimalJSON(raw json.RawMessage, field string) (int64, error) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0, fmt.Errorf("missing %s", field)
+	}
+	if s[0] == '"' {
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return 0, fmt.Errorf("invalid %s: %w", field, err)
+		}
+	}
+	if s == "" {
+		return 0, fmt.Errorf("empty %s", field)
+	}
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			return 0, fmt.Errorf("invalid %s %q", field, s)
+		}
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("invalid %s %q", field, s)
+	}
+	return v, nil
 }
 
 type NewsletterKeyType string
@@ -134,6 +241,7 @@ type NewsletterThreadMetadata struct {
 	Picture           *ProfilePictureInfo         `json:"picture"`
 	Preview           ProfilePictureInfo          `json:"preview"`
 	Settings          NewsletterSettings          `json:"settings"`
+	PinnedMessages    []NewsletterPinnedMessage   `json:"pinned_messages,omitempty"`
 
 	//NewsletterMuted `json:"-"`
 	//PrivacyType     NewsletterPrivacy       `json:"-"`

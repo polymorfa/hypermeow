@@ -2,10 +2,35 @@
   "sourceRevision": "74509efe262b37b26bed05486c9f4160db5e841b",
   "waVersion": "2.3000.1044776264",
   "operations": {
+    "CreateNewsletter": {
+      "documentId": "25149874324715067",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_create"
+    },
     "DeleteNewsletter": {
       "documentId": "30062808666639665",
       "kind": "mutation",
       "responseDiscriminator": "xwa2_newsletter_delete_v2"
+    },
+    "JoinNewsletter": {
+      "documentId": "24404358912487870",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_join_v2"
+    },
+    "LeaveNewsletter": {
+      "documentId": "9767147403369991",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_leave_v2"
+    },
+    "UpdateNewsletter": {
+      "documentId": "24250201037901610",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_update"
+    },
+    "UpdateNewsletterUserSetting": {
+      "documentId": "31938993655691868",
+      "kind": "mutation",
+      "responseDiscriminator": "xwa2_newsletter_update_user_setting"
     },
     "BizCreateOrder": {
       "documentId": "26486627094287046",
