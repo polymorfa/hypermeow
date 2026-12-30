@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add `CoverPhotoURL` on `types.BusinessProfile`, populated from the `<cover_photo>` text content in `Client.GetBusinessProfile` when it is a valid `https` URL (empty when missing or invalid).
 - Add `Client.UpdateNewsletter` and `Client.UpdateNewsletterUserSetting` using generated MEX bindings, and decode `NewsletterViewerMetadata.Settings`, `NewsletterThreadMetadata.PinnedMessages`, and uppercase `NewsletterReactionsMode` values while keeping `NewsletterViewerMetadata.Mute` populated from `MUTE_ADMIN_ACTIVITY`.
 
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.

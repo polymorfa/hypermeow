@@ -1770,6 +1770,84 @@ func TestParseBusinessProfilePreservesEditableFields(t *testing.T) {
 	if len(profile.Websites) != 2 || profile.Websites[1] != "https://shop.example.test" {
 		t.Fatalf("unexpected websites: %#v", profile.Websites)
 	}
+	if profile.CoverPhotoURL != "" {
+		t.Fatalf("expected empty cover photo URL when absent, got %q", profile.CoverPhotoURL)
+	}
+}
+
+func TestParseBusinessProfileCoverPhotoURL(t *testing.T) {
+	jid := types.NewJID("15551234567", types.DefaultUserServer)
+	cases := []struct {
+		name    string
+		content any
+		want    string
+	}{
+		{
+			name:    "valid https bytes",
+			content: []byte("https://pps.whatsapp.net/v/t61.24694-24/cover.jpg?oe=123"),
+			want:    "https://pps.whatsapp.net/v/t61.24694-24/cover.jpg?oe=123",
+		},
+		{
+			name:    "valid https string with whitespace",
+			content: "  https://pps.whatsapp.net/v/cover.jpg  ",
+			want:    "https://pps.whatsapp.net/v/cover.jpg",
+		},
+		{
+			name:    "missing content",
+			content: nil,
+			want:    "",
+		},
+		{
+			name:    "empty content",
+			content: []byte("   "),
+			want:    "",
+		},
+		{
+			name:    "http rejected",
+			content: []byte("http://pps.whatsapp.net/v/cover.jpg"),
+			want:    "",
+		},
+		{
+			name:    "javascript rejected",
+			content: []byte("javascript:alert(1)"),
+			want:    "",
+		},
+		{
+			name:    "missing host rejected",
+			content: []byte("https:///relative"),
+			want:    "",
+		},
+		{
+			name:    "invalid url rejected",
+			content: []byte("://not a url"),
+			want:    "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := waBinary.Node{
+				Tag: "business_profile",
+				Content: []waBinary.Node{{
+					Tag:   "profile",
+					Attrs: waBinary.Attrs{"jid": jid},
+					Content: []waBinary.Node{
+						{Tag: "cover_photo", Attrs: waBinary.Attrs{"id": "cover-100"}, Content: tc.content},
+					},
+				}},
+			}
+			profile, err := (&Client{}).parseBusinessProfile(&node)
+			if err != nil {
+				t.Fatalf("parseBusinessProfile failed: %v", err)
+			}
+			if profile.CoverPhotoID != "cover-100" {
+				t.Fatalf("CoverPhotoID = %q, want cover-100", profile.CoverPhotoID)
+			}
+			if profile.CoverPhotoURL != tc.want {
+				t.Fatalf("CoverPhotoURL = %q, want %q", profile.CoverPhotoURL, tc.want)
+			}
+		})
+	}
 }
 
 func TestUploadBusinessCoverPhotoUsesPlaintextPPSPath(t *testing.T) {
