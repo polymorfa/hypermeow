@@ -1452,20 +1452,36 @@ func (cli *Client) ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageIn
 }
 
 func (cli *Client) StoreLIDPNMapping(ctx context.Context, first, second types.JID) {
-	var lid, pn types.JID
-	if first.Server == types.HiddenUserServer && second.Server == types.DefaultUserServer {
-		lid = first
-		pn = second
-	} else if first.Server == types.DefaultUserServer && second.Server == types.HiddenUserServer {
-		lid = second
-		pn = first
-	} else {
+	mapping, ok := newLIDMapping(first, second)
+	if !ok {
 		return
 	}
-	err := cli.Store.LIDs.PutLIDMapping(ctx, lid, pn)
+	err := cli.Store.LIDs.PutLIDMapping(ctx, mapping.LID, mapping.PN)
 	if err != nil {
-		cli.Log.Errorf("Failed to store LID-PN mapping for %s -> %s: %v", lid, pn, err)
+		cli.Log.Errorf("Failed to store LID-PN mapping for %s -> %s: %v", mapping.LID, mapping.PN, err)
 	}
+}
+
+// storeMessageLIDMapping stores the pair in the attributes of a message. The
+// recipient attributes are only set on messages from the account's own devices.
+func (cli *Client) storeMessageLIDMapping(ctx context.Context, info *types.MessageInfo) {
+	if !info.SenderAlt.IsEmpty() {
+		cli.StoreLIDPNMapping(ctx, info.SenderAlt, info.Sender)
+	} else if mapping, ok := newLIDMapping(info.RecipientAlt, info.Chat); ok {
+		err := store.PutAccountLIDMappings(ctx, cli.Store.LIDs, []store.LIDMapping{mapping})
+		if err != nil {
+			cli.Log.Errorf("Failed to store LID-PN mapping for %s -> %s: %v", mapping.LID, mapping.PN, err)
+		}
+	}
+}
+
+func newLIDMapping(first, second types.JID) (mapping store.LIDMapping, ok bool) {
+	if first.Server == types.HiddenUserServer && second.Server == types.DefaultUserServer {
+		return store.LIDMapping{LID: first, PN: second}, true
+	} else if first.Server == types.DefaultUserServer && second.Server == types.HiddenUserServer {
+		return store.LIDMapping{LID: second, PN: first}, true
+	}
+	return store.LIDMapping{}, false
 }
 
 const unifiedOffset = 3 * 24 * time.Hour
