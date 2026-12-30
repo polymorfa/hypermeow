@@ -71,6 +71,7 @@ func TestRetiredQueueProcessesStreamErrorBeforeReconnect(t *testing.T) {
 	queue <- &waBinary.Node{Tag: "stream:error", Content: []waBinary.Node{{Tag: "conflict", Attrs: waBinary.Attrs{"type": "replaced"}}}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	cli.connection.Store(&connection{ctx: t.Context(), queue: queue})
 	cli.handlerQueueLoop(t.Context(), ctx, queue, wait)
 	select {
 	case <-finished:

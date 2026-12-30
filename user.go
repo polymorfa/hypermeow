@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -557,6 +558,7 @@ func (cli *Client) parseBusinessProfile(node *waBinary.Node) (*types.BusinessPro
 	}
 	coverPhoto := profileNode.GetChildByTag("cover_photo")
 	coverPhotoID := coverPhoto.AttrGetter().String("id")
+	coverPhotoURL := parseHTTPSContentURL(coverPhoto.Content)
 	businessHour := profileNode.GetChildByTag("business_hours")
 	businessHourTimezone := businessHour.AttrGetter().String("timezone")
 	businessHoursConfigs := businessHour.GetChildren()
@@ -604,11 +606,32 @@ func (cli *Client) parseBusinessProfile(node *waBinary.Node) (*types.BusinessPro
 		Description:           string(description),
 		Websites:              websites,
 		CoverPhotoID:          coverPhotoID,
+		CoverPhotoURL:         coverPhotoURL,
 		Categories:            categories,
 		ProfileOptions:        profileOptions,
 		BusinessHoursTimeZone: businessHourTimezone,
 		BusinessHours:         businessHours,
 	}, nil
+}
+
+func parseHTTPSContentURL(content any) string {
+	var raw string
+	switch v := content.(type) {
+	case []byte:
+		raw = strings.TrimSpace(string(v))
+	case string:
+		raw = strings.TrimSpace(v)
+	default:
+		return ""
+	}
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+		return ""
+	}
+	return raw
 }
 
 // GetBusinessProfile gets the profile info of a WhatsApp business account

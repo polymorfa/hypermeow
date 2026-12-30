@@ -384,6 +384,7 @@ type BusinessProfile struct {
 	Description           string
 	Websites              []string
 	CoverPhotoID          string
+	CoverPhotoURL         string
 	Categories            []Category
 	ProfileOptions        map[string]string
 	BusinessHoursTimeZone string
