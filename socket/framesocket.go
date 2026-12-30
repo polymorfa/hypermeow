@@ -170,6 +170,12 @@ func (fs *FrameSocket) startReadPump() {
 	}
 }
 
+// ParentContext returns the context the socket was opened with. Unlike Context,
+// it is not cancelled when the socket closes.
+func (fs *FrameSocket) ParentContext() context.Context {
+	return fs.parentCtx
+}
+
 func (fs *FrameSocket) Context() context.Context {
 	return fs.cancelCtx
 }

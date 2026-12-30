@@ -28,6 +28,8 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Handle a stream error that is decoded just after the server closed the socket. It could be lost, so the login after pairing (code 515) never reconnected and `events.ManualLoginReconnect` was not emitted. A stream error of an earlier connection no longer changes a newer connection or reconnects a client after `Client.Disconnect`.
+
 - Update newsletter follow, unfollow, create, update, and mute MEX operations to the current WhatsApp Web query IDs and schemas (`CreateNewsletter` now sends `input`, and `NewsletterToggleMute` routes through `UpdateNewsletterUserSetting` with `MUTE_ADMIN_ACTIVITY`).
 
 - Stop reading a media upload response after 64 KiB. `Upload`, `UploadReader` and the newsletter uploads return an error for a larger response instead of decoding a body of any size.

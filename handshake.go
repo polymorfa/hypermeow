@@ -511,6 +511,7 @@ func (cli *Client) finishXXServerHello(
 
 func (cli *Client) finalizeHandshakeSocket(nh *socket.NoiseHandshake, fs *socket.FrameSocket) (chan *waBinary.Node, error) {
 	queue := make(chan *waBinary.Node, handlerQueueSize)
+	cli.connection.Store(&connection{ctx: fs.ParentContext(), queue: queue})
 	ns, err := nh.Finish(fs, cli.makeFrameHandler(queue), cli.onDisconnect)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create noise socket: %w", err)
