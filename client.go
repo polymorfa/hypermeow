@@ -92,6 +92,14 @@ type deviceCache struct {
 	dhash   string
 }
 
+// connection identifies the client's latest connection. It stays set after the
+// server closes the socket, until Disconnect or the next connection attempt, so
+// that a stream error decoded late can be matched to the socket it came from.
+type connection struct {
+	ctx   context.Context
+	queue chan *waBinary.Node
+}
+
 // Client contains everything necessary to connect to and interact with the WhatsApp web API.
 type Client struct {
 	Store   *store.Device
@@ -103,6 +111,7 @@ type Client struct {
 	socketLock       sync.RWMutex
 	socketWait       chan struct{}
 	handlerQueueWait chan struct{}
+	connection       atomic.Pointer[connection]
 
 	isLoggedIn            atomic.Bool
 	paired                atomic.Bool
@@ -774,6 +783,7 @@ func (cli *Client) unlockedConnect(ctx context.Context) error {
 		}
 	}
 
+	cli.connection.Store(nil)
 	cli.resetExpectedDisconnect()
 	client := cli.websocketHTTP
 	if cli.Store.ID == nil {
@@ -936,6 +946,7 @@ func (cli *Client) Disconnect() {
 		return
 	}
 	cli.socketLock.Lock()
+	cli.connection.Store(nil)
 	cli.expectDisconnect()
 	cli.unlockedDisconnect()
 	cli.socketLock.Unlock()
@@ -1187,12 +1198,43 @@ func (cli *Client) handleOutOfBandNode(node *waBinary.Node) {
 func (cli *Client) enqueueNode(ctx context.Context, queue chan *waBinary.Node, node *waBinary.Node) {
 	select {
 	case queue <- node:
-	case <-ctx.Done():
+		// The server can close the socket right after its last stanza. The queue
+		// loop may be gone by now, so a stream error is handled here instead.
+		if ctx.Err() != nil {
+			cli.drainStreamErrors(queue)
+		}
 	default:
-		if cli.forceAutoReconnect.CompareAndSwap(false, true) {
+		if ctx.Err() == nil && cli.forceAutoReconnect.CompareAndSwap(false, true) {
 			cli.Log.Errorf("Handler queue is full, resetting connection")
 			go cli.ResetConnection()
 		}
+	}
+}
+
+// drainStreamErrors empties the queue of a closed socket. Each node is received once.
+func (cli *Client) drainStreamErrors(queue chan *waBinary.Node) {
+	for {
+		select {
+		case node := <-queue:
+			cli.handleNodeAfterClose(queue, node)
+		default:
+			return
+		}
+	}
+}
+
+// handleNodeAfterClose handles only stream errors, so the appropriate
+// auto-reconnect is done. An error of an older socket must not touch a newer
+// connection or reconnect a client that was disconnected on purpose.
+func (cli *Client) handleNodeAfterClose(queue chan *waBinary.Node, node *waBinary.Node) {
+	if node.Tag != "stream:error" {
+		return
+	}
+	if conn := cli.connection.Load(); conn != nil && conn.queue == queue {
+		cli.Log.Debugf("Handling stream:error node after the socket closed")
+		cli.handleStreamError(conn.ctx, node)
+	} else {
+		cli.Log.Debugf("Ignoring stream:error node of an earlier connection")
 	}
 }
 
@@ -1201,20 +1243,7 @@ func (cli *Client) handlerQueueLoop(evtCtx, connCtx context.Context, queue chan 
 	ticker.Stop()
 	cli.Log.Debugf("Starting handler queue loop")
 	defer func() {
-	Loop:
-		for {
-			select {
-			case node := <-queue:
-				// Make sure stream errors are handled even after disconnection so the appropriate auto-reconnect is done.
-				// Everything else
-				if node.Tag == "stream:error" {
-					cli.Log.Debugf("Handling stream:error node in handler queue loop after context cancellation")
-					cli.handleStreamError(evtCtx, node)
-				}
-			default:
-				break Loop
-			}
-		}
+		cli.drainStreamErrors(queue)
 		close(closeWait)
 	}()
 Loop:
@@ -1222,9 +1251,7 @@ Loop:
 		select {
 		case node := <-queue:
 			if connCtx.Err() != nil {
-				if node.Tag == "stream:error" {
-					cli.handleStreamError(evtCtx, node)
-				}
+				cli.handleNodeAfterClose(queue, node)
 				cli.Log.Debugf("Closing handler queue loop before node handling")
 				return
 			}
