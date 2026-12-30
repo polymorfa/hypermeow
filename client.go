@@ -266,6 +266,14 @@ type Client struct {
 	// PQ messages still decrypt when a local Kyber key exists.
 	GetPQSignalGates func() PQSignalGates
 
+	// GetTCTokenConfig supplies the served trusted-contact token lifetime AB
+	// props (tctoken_duration, tctoken_num_buckets, tctoken_duration_sender and
+	// tctoken_num_buckets_sender). Install before Connect; the callback may
+	// read a synchronized cache. A nil callback uses the WhatsApp Web defaults
+	// (604800s and 4 buckets). When non-nil and Known is false, database
+	// pruning of expired tokens is deferred until server values are known.
+	GetTCTokenConfig func() TCTokenConfig
+
 	// RawNodeHandler, if non-nil, is called for every inbound node
 	// after decoding but before standard dispatch. See [RawNodeHandler].
 	RawNodeHandler RawNodeHandler

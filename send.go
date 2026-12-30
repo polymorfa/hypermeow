@@ -965,7 +965,7 @@ func (cli *Client) sendDM(
 	}
 
 	storageJID := cli.resolveTCTokenStorageLID(ctx, to)
-	if shouldSendTCTokenInChatAction(to) && shouldSendNewTCToken(cli.getTCTokenSenderTS(storageJID)) {
+	if shouldSendTCTokenInChatAction(to) && cli.shouldSendNewTCToken(cli.getTCTokenSenderTS(storageJID)) {
 		go cli.issuePrivacyTokenAndSave(storageJID, time.Now())
 	}
 
