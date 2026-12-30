@@ -86,6 +86,24 @@ func (cli *Client) SendPresence(ctx context.Context, state types.Presence) error
 	})
 }
 
+func (cli *Client) resolvePresenceSubscriptionJID(ctx context.Context, jid types.JID) types.JID {
+	if cli.MessengerConfig != nil || jid.Server != types.DefaultUserServer {
+		return jid
+	}
+	if cli.Store == nil || cli.Store.LIDs == nil {
+		return jid
+	}
+	lid, err := cli.Store.LIDs.GetLIDForPN(ctx, jid.ToNonAD())
+	if err != nil {
+		cli.Log.Debugf("Failed to resolve LID for presence subscription %s: %v", jid, err)
+		return jid
+	}
+	if lid.IsEmpty() {
+		return jid
+	}
+	return lid.ToNonAD()
+}
+
 // SubscribePresence asks the WhatsApp servers to send presence updates of a specific user to this client.
 //
 // After subscribing to this event, you should start receiving *events.Presence for that user in normal event handlers.
@@ -98,21 +116,22 @@ func (cli *Client) SubscribePresence(ctx context.Context, jid types.JID) error {
 	if cli == nil {
 		return ErrClientIsNil
 	}
-	privacyToken, err := cli.ensureTCToken(ctx, jid)
+	target := cli.resolvePresenceSubscriptionJID(ctx, jid)
+	privacyToken, err := cli.ensureTCToken(ctx, target)
 	if err != nil {
 		return fmt.Errorf("failed to get privacy token: %w", err)
 	} else if privacyToken == nil {
 		if cli.ErrorOnSubscribePresenceWithoutToken {
 			return fmt.Errorf("%w for %v", ErrNoPrivacyToken, jid.ToNonAD())
 		} else {
-			cli.Log.Debugf("Trying to subscribe to presence of %s without privacy token", jid)
+			cli.Log.Debugf("Trying to subscribe to presence of %s without privacy token", target)
 		}
 	}
 	req := waBinary.Node{
 		Tag: "presence",
 		Attrs: waBinary.Attrs{
 			"type": "subscribe",
-			"to":   jid,
+			"to":   target,
 		},
 	}
 	if privacyToken != nil {
