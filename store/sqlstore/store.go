@@ -66,19 +66,12 @@ func isNativePostgresArrayDriver(db *dbutil.Database) bool {
 	return driverType.PkgPath() == "github.com/jackc/pgx/v5/stdlib"
 }
 
-// matchValues builds a WHERE clause matching column against values and returns
-// prefix followed by the wrapped PostgreSQL array or individual values.
 func matchValues[T any](db *dbutil.Database, column, pgCast string, prefix []any, values []T) (string, []any) {
 	if wrapped, ok := wrapPostgresArray(db, values); ok {
-		args := make([]any, len(prefix)+1)
-		copy(args, prefix)
-		args[len(prefix)] = wrapped
-		return fmt.Sprintf("%s=ANY($%d%s)", column, len(prefix)+1, pgCast), args
+		return fmt.Sprintf("%s=ANY($%d%s)", column, len(prefix)+1, pgCast), append(slices.Clip(prefix), wrapped)
 	}
-	args := make([]any, len(prefix), len(prefix)+len(values))
-	copy(args, prefix)
+	args := slices.Grow(slices.Clip(prefix), len(values))
 	var cond strings.Builder
-	cond.Grow(len(column) + 5 + len(values)*4)
 	cond.WriteString(column)
 	cond.WriteString(" IN (")
 	for i, value := range values {

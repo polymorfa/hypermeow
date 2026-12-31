@@ -67,7 +67,7 @@ func (emptyLIDMapRows) Next([]driver.Value) error { return io.EOF }
 func assertLIDCacheConsistent(t *testing.T, cache *CachedLIDMap) {
 	t.Helper()
 	for dir := range 2 {
-		fwd, rev := cache.cache.by[dir], cache.cache.by[1-dir]
+		fwd, rev := cache.cache[dir], cache.cache[1-dir]
 		if len(fwd) > maxLIDCacheEntries {
 			t.Fatalf("cache direction %d grew to %d entries", dir, len(fwd))
 		}
@@ -85,7 +85,7 @@ func TestLIDCacheIsBounded(t *testing.T) {
 		cache.cache.put(fmt.Sprintf("lid-%d", i), fmt.Sprintf("pn-%d", i))
 	}
 	assertLIDCacheConsistent(t, cache)
-	if got, _ := cache.cache.get(pnToLID, fmt.Sprintf("pn-%d", maxLIDCacheEntries)); got != fmt.Sprintf("lid-%d", maxLIDCacheEntries) {
+	if got := cache.cache[pnToLID][fmt.Sprintf("pn-%d", maxLIDCacheEntries)]; got != fmt.Sprintf("lid-%d", maxLIDCacheEntries) {
 		t.Fatal("new mapping was not cached")
 	}
 
@@ -209,13 +209,13 @@ func TestFailedCommitLeavesLIDCacheUnchanged(t *testing.T) {
 	if err != nil || gotLID != lid1 {
 		t.Fatalf("cached LID for %s = %s (%v), want %s", pn1, gotLID, err, lid1)
 	}
-	if _, ok := cache.cache.get(lidToPN, lid2.User); ok {
+	if _, ok := cache.cache[lidToPN][lid2.User]; ok {
 		t.Fatalf("uncommitted LID %s leaked into cache", lid2)
 	}
-	if _, ok := cache.cache.get(pnToLID, pn2.User); ok {
+	if _, ok := cache.cache[pnToLID][pn2.User]; ok {
 		t.Fatalf("uncommitted PN %s leaked into cache", pn2)
 	}
-	if _, ok := cache.cache.get(pnToLID, pn3.User); ok {
+	if _, ok := cache.cache[pnToLID][pn3.User]; ok {
 		t.Fatalf("uncommitted PN %s leaked into cache", pn3)
 	}
 }

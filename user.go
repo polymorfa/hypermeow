@@ -1252,10 +1252,8 @@ func (cli *Client) parseBlocklist(node *waBinary.Node) (*types.Blocklist, []stor
 			Active: ag.OptionalBool("active"),
 		}
 		output.Items = append(output.Items, item)
-		if item.Active {
-			if mapping, ok := lidPNMapping(item.LID, item.PN); ok {
-				lidMappings = append(lidMappings, mapping)
-			}
+		if mapping, ok := lidPNMapping(item.LID, item.PN); item.Active && ok {
+			lidMappings = append(lidMappings, mapping)
 		}
 	}
 	return output, lidMappings

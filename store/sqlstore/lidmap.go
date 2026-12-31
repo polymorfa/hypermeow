@@ -31,14 +31,13 @@ type CachedLIDMap struct {
 	lidCacheLock sync.Mutex
 }
 
-// maxLIDCacheEntries bounds each direction of one account's cache.
-const maxLIDCacheEntries = 2048
-
-const lidQueryBatchSize = 300
-
 const (
-	pnToLID = iota
-	lidToPN
+	// maxLIDCacheEntries bounds each direction of one account's cache.
+	maxLIDCacheEntries = 2048
+	lidQueryBatchSize  = 300
+
+	pnToLID = 0
+	lidToPN = 1
 )
 
 var lidDirections = [2]struct {
@@ -48,59 +47,35 @@ var lidDirections = [2]struct {
 	lidToPN: {"lid", types.HiddenUserServer, types.DefaultUserServer},
 }
 
-// lidPairCache holds bounded two-way mappings. An empty target remembers a miss.
-type lidPairCache struct {
-	by [2]map[string]string
-}
+// An empty target remembers that the account has no mapping.
+type lidPairCache [2]map[string]string
 
-func newLIDPairCache() lidPairCache {
-	return lidPairCache{by: [2]map[string]string{
-		make(map[string]string),
-		make(map[string]string),
-	}}
-}
-
-func (c *lidPairCache) get(dir int, key string) (string, bool) {
-	val, ok := c.by[dir][key]
-	return val, ok
-}
-
-func (c *lidPairCache) evict(dir int) {
-	fwd, rev := c.by[dir], c.by[1-dir]
-	for source, target := range fwd {
-		delete(fwd, source)
-		if target != "" && rev[target] == source {
-			delete(rev, target)
-		}
-		return
+func (c lidPairCache) set(dir int, source, target string) {
+	fwd, rev := c[dir], c[1-dir]
+	if old := fwd[source]; old != "" && old != target && rev[old] == source {
+		delete(rev, old)
 	}
-}
-
-func (c *lidPairCache) putMiss(dir int, source string) {
-	if _, exists := c.by[dir][source]; exists {
-		return
-	}
-	if len(c.by[dir]) >= maxLIDCacheEntries {
-		c.evict(dir)
-	}
-	c.by[dir][source] = ""
-}
-
-func (c *lidPairCache) put(lid, pn string) {
-	pair := [2]string{pn, lid}
-	for dir := range 2 {
-		src, dst := pair[dir], pair[1-dir]
-		if old := c.by[dir][src]; old != "" && old != dst && c.by[1-dir][old] == src {
-			delete(c.by[1-dir], old)
+	if _, exists := fwd[source]; !exists && len(fwd) >= maxLIDCacheEntries {
+		for k, v := range fwd {
+			delete(fwd, k)
+			if v != "" && rev[v] == k {
+				delete(rev, v)
+			}
+			break
 		}
 	}
-	for dir := range 2 {
-		if _, exists := c.by[dir][pair[dir]]; !exists && len(c.by[dir]) >= maxLIDCacheEntries {
-			c.evict(dir)
-		}
+	fwd[source] = target
+}
+
+func (c lidPairCache) put(lid, pn string) {
+	c.set(pnToLID, pn, lid)
+	c.set(lidToPN, lid, pn)
+}
+
+func (c lidPairCache) putMiss(dir int, source string) {
+	if _, exists := c[dir][source]; !exists {
+		c.set(dir, source, "")
 	}
-	c.by[pnToLID][pn] = lid
-	c.by[lidToPN][lid] = pn
 }
 
 var _ store.LIDStore = (*CachedLIDMap)(nil)
@@ -110,7 +85,7 @@ func NewCachedLIDMap(db *dbutil.Database, ourJID types.JID) *CachedLIDMap {
 	return &CachedLIDMap{
 		db:     db,
 		ourJID: ourJID.String(),
-		cache:  newLIDPairCache(),
+		cache:  lidPairCache{make(map[string]string), make(map[string]string)},
 	}
 }
 
@@ -122,6 +97,13 @@ const (
 )
 
 type lidRow struct{ lid, pn string }
+
+func (r lidRow) pair(dir int) (source, target string) {
+	if dir == lidToPN {
+		return r.lid, r.pn
+	}
+	return r.pn, r.lid
+}
 
 var convertLIDRow = dbutil.ConvertRowFn[lidRow](func(rows dbutil.Scannable) (row lidRow, err error) {
 	err = rows.Scan(&row.lid, &row.pn)
@@ -158,15 +140,15 @@ func (s *CachedLIDMap) getMany(ctx context.Context, jids []types.JID, dir int) (
 		if _, seen := others[jid.User]; seen || jid.Server != d.server {
 			continue
 		}
-		other, cached := s.cache.get(dir, jid.User)
+		other, cached := s.cache[dir][jid.User]
 		others[jid.User] = other
 		if !cached {
 			missing = append(missing, jid.User)
 		}
 	}
 	err := s.loadLocked(ctx, d.column, missing, func(row lidRow) {
-		pair := [2]string{row.pn, row.lid}
-		others[pair[dir]] = pair[1-dir]
+		source, target := row.pair(dir)
+		others[source] = target
 	})
 	if err != nil {
 		return nil, err
@@ -240,7 +222,7 @@ func (s *CachedLIDMap) PutManyLIDMappings(ctx context.Context, mappings []store.
 	return nil
 }
 
-// deduplicateLIDMappings keeps the last valid report for each LID and phone number.
+// Keep the last report for each LID and each phone number.
 func deduplicateLIDMappings(ctx context.Context, mappings []store.LIDMapping) map[string]string {
 	pns := make(map[string]string, len(mappings))
 	lids := make(map[string]string, len(mappings))
@@ -267,7 +249,7 @@ func deduplicateLIDMappings(ctx context.Context, mappings []store.LIDMapping) ma
 func (s *CachedLIDMap) dropUnchangedLocked(ctx context.Context, pns map[string]string) ([]string, error) {
 	var uncached []string
 	for lid, pn := range pns {
-		if cached, _ := s.cache.get(lidToPN, lid); cached == pn {
+		if cached := s.cache[lidToPN][lid]; cached == pn {
 			delete(pns, lid)
 		} else if cached == "" {
 			uncached = append(uncached, lid)
