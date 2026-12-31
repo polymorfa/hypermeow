@@ -27,9 +27,8 @@ import (
 
 // Container is a wrapper for a SQL database that can contain multiple whatsmeow sessions.
 type Container struct {
-	db     *dbutil.Database
-	log    waLog.Logger
-	LIDMap *CachedLIDMap
+	db  *dbutil.Database
+	log waLog.Logger
 }
 
 var _ store.DeviceContainer = (*Container)(nil)
@@ -91,9 +90,8 @@ func NewWithWrappedDB(wrapped *dbutil.Database, log waLog.Logger) *Container {
 		log = waLog.Noop
 	}
 	return &Container{
-		db:     wrapped,
-		log:    log,
-		LIDMap: NewCachedLIDMap(wrapped),
+		db:  wrapped,
+		log: log,
 	}
 }
 
@@ -266,7 +264,7 @@ func (c *Container) PutDevice(ctx context.Context, device *store.Device) error {
 func (c *Container) initializeDevice(device *store.Device) {
 	innerStore := NewSQLStore(c, *device.ID)
 	device.SetAllStores(innerStore)
-	device.LIDs = c.LIDMap
+	device.LIDs = NewCachedLIDMap(c.db, *device.ID)
 	device.Container = c
 	device.Initialized = true
 }

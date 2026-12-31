@@ -29,29 +29,18 @@ var (
 	pairLID    = types.NewJID("100000000000002", types.HiddenUserServer)
 )
 
-// plainLIDs implements only LIDStore.
-type plainLIDs struct {
+type recordedLIDs struct {
 	store.LIDStore
-	server []store.LIDMapping
+	pairs []store.LIDMapping
 }
 
-func (s *plainLIDs) PutLIDMapping(_ context.Context, lid, pn types.JID) error {
-	s.server = append(s.server, store.LIDMapping{LID: lid, PN: pn})
+func (s *recordedLIDs) PutLIDMapping(_ context.Context, lid, pn types.JID) error {
+	s.pairs = append(s.pairs, store.LIDMapping{LID: lid, PN: pn})
 	return nil
 }
 
-func (s *plainLIDs) PutManyLIDMappings(_ context.Context, mappings []store.LIDMapping) error {
-	s.server = append(s.server, mappings...)
-	return nil
-}
-
-type accountLIDs struct {
-	plainLIDs
-	account []store.LIDMapping
-}
-
-func (s *accountLIDs) PutAccountLIDMappings(_ context.Context, mappings []store.LIDMapping) error {
-	s.account = append(s.account, mappings...)
+func (s *recordedLIDs) PutManyLIDMappings(_ context.Context, mappings []store.LIDMapping) error {
+	s.pairs = append(s.pairs, mappings...)
 	return nil
 }
 
@@ -63,14 +52,9 @@ func pairTestClient(lids store.LIDStore) *Client {
 	}, waLog.Noop)
 }
 
-func storeRecipientOf(t *testing.T, cli *Client, attrs waBinary.Attrs) {
-	t.Helper()
+func receiveMessage(cli *Client, attrs waBinary.Attrs) {
 	attrs["id"], attrs["t"], attrs["type"] = "MSG", "1700000000", "text"
-	info, err := cli.parseMessageInfo(&waBinary.Node{Tag: "message", Attrs: attrs})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cli.storeMessageLIDMapping(context.Background(), info)
+	cli.handleEncryptedMessage(context.Background(), &waBinary.Node{Tag: "message", Attrs: attrs})
 }
 
 func historyWithPairs(t *testing.T) *waE2E.HistorySyncNotification {
@@ -94,7 +78,7 @@ func historyWithPairs(t *testing.T) *waE2E.HistorySyncNotification {
 	return &waE2E.HistorySyncNotification{InitialHistBootstrapInlinePayload: packed.Bytes()}
 }
 
-func TestAccountLIDStoreReceivesPairsFromOwnDevices(t *testing.T) {
+func TestEverySourceStoresItsLIDMappings(t *testing.T) {
 	want := store.LIDMapping{LID: pairLID, PN: pairPN}
 	ownDevice := types.NewADJID(pairOwnLID.User, types.LIDDomain, 2)
 	for name, run := range map[string]struct {
@@ -107,10 +91,10 @@ func TestAccountLIDStoreReceivesPairsFromOwnDevices(t *testing.T) {
 			}
 		}},
 		"message to a LID": {1, func(cli *Client) {
-			storeRecipientOf(t, cli, waBinary.Attrs{"from": ownDevice, "recipient": pairLID, "peer_recipient_pn": pairPN})
+			receiveMessage(cli, waBinary.Attrs{"from": ownDevice, "recipient": pairLID, "peer_recipient_pn": pairPN})
 		}},
 		"message to a phone number": {1, func(cli *Client) {
-			storeRecipientOf(t, cli, waBinary.Attrs{
+			receiveMessage(cli, waBinary.Attrs{
 				"from": types.NewADJID(pairOwnPN.User, types.WhatsAppDomain, 2), "recipient": pairPN, "peer_recipient_lid": pairLID,
 			})
 		}},
@@ -137,34 +121,17 @@ func TestAccountLIDStoreReceivesPairsFromOwnDevices(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		"shadow client": {1, func(cli *Client) {
-			shadow := &shadowLIDStore{inner: cli.Store.LIDs}
-			if err := store.PutAccountLIDMappings(context.Background(), shadow, []store.LIDMapping{want}); err != nil {
-				t.Fatal(err)
-			}
+		"incoming message": {1, func(cli *Client) {
+			receiveMessage(cli, waBinary.Attrs{"from": pairLID, "sender_pn": pairPN})
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			lids := &accountLIDs{}
+			lids := &recordedLIDs{}
 			run.do(pairTestClient(lids))
-			if len(lids.server) != 0 || !slices.Equal(lids.account, slices.Repeat([]store.LIDMapping{want}, run.pairs)) {
-				t.Fatalf("account pairs = %v, other pairs = %v", lids.account, lids.server)
-			}
-
-			plain := &plainLIDs{}
-			run.do(pairTestClient(plain))
-			if !slices.Equal(plain.server, slices.Repeat([]store.LIDMapping{want}, run.pairs)) {
-				t.Fatalf("store without the extension got %v", plain.server)
+			if !slices.Equal(lids.pairs, slices.Repeat([]store.LIDMapping{want}, run.pairs)) {
+				t.Fatalf("stored %v", lids.pairs)
 			}
 		})
-	}
-}
-
-func TestIncomingSenderPairGoesToTheLIDStore(t *testing.T) {
-	lids := &accountLIDs{}
-	storeRecipientOf(t, pairTestClient(lids), waBinary.Attrs{"from": pairLID, "sender_pn": pairPN})
-	if len(lids.account) != 0 || !slices.Equal(lids.server, []store.LIDMapping{{LID: pairLID, PN: pairPN}}) {
-		t.Fatalf("account pairs = %v, other pairs = %v", lids.account, lids.server)
 	}
 }
 
@@ -177,13 +144,29 @@ func TestLIDMigrationMappingMessageIsIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lids := &accountLIDs{}
+	lids := &recordedLIDs{}
 	cli := pairTestClient(lids)
 	info := &types.MessageInfo{MessageSource: types.MessageSource{Chat: pairOwnPN, Sender: pairOwnPN, IsFromMe: true}, ID: "PAIRS"}
 	cli.handleProtocolMessage(context.Background(), info, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 		LidMigrationMappingSyncMessage: &waE2E.LIDMigrationMappingSyncMessage{EncodedMappingPayload: payload},
 	}})
-	if len(lids.account) != 0 || len(lids.server) != 0 || cli.Store.LIDMigrationTimestamp != 0 {
-		t.Fatalf("stored %v and %v, timestamp %d", lids.account, lids.server, cli.Store.LIDMigrationTimestamp)
+	if len(lids.pairs) != 0 || cli.Store.LIDMigrationTimestamp != 0 {
+		t.Fatalf("stored %v, timestamp %d", lids.pairs, cli.Store.LIDMigrationTimestamp)
+	}
+}
+
+// A device stored before its account kept its own mappings has no own pair yet.
+func TestConnectStoresTheOwnLIDMapping(t *testing.T) {
+	lids := &recordedLIDs{LIDStore: &store.NoopStore{}}
+	device := pairTestClient(lids).Store
+	device.SetAllStores(&store.NoopStore{})
+	cli := NewClient(device, waLog.Noop)
+	cli.DisablePostConnectPassiveIQ = true
+	cli.paired.Store(true)
+	cli.handleConnectSuccess(context.Background(), &waBinary.Node{
+		Tag: "success", Attrs: waBinary.Attrs{"lid": device.LID, "t": "1700000000"},
+	})
+	if !slices.Equal(lids.pairs, []store.LIDMapping{{LID: device.GetLID(), PN: device.GetJID()}}) {
+		t.Fatalf("stored %v", lids.pairs)
 	}
 }
