@@ -15,6 +15,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 - `Client.ResolveUsername` accepts six-character keys (`^([0-9]{4}|[A-Z0-9]{6})$`, as in WhatsApp Web) and returns `ErrUsernameKeyRequestorRateLimited` or `ErrUsernameKeyRequesteeRateLimited` for usync errors 42901 and 42902.
 - Read usernames from messages (`username`, `participant_username`, `peer_recipient_username`, `recipient_username`), receipts and blocklist items, and store them by LID. They appear as `MessageSource.SenderUsername`, `MessageSource.RecipientUsername`, `BroadcastRecipient.Username`, `BlocklistItem.Username` and `BlocklistChange.Username`.
 - Handle the username `mex` notifications: `UsernameSetNotification` and `UsernameDeleteNotification` update the stored username and emit `events.UsernameSet` and `events.UsernameDelete`. `AccountSyncUsernameNotification` emits `events.OwnUsernameUpdate` (with `Revoked` for the `REVOKED` context) only when its LID is the account's own. `UsernameUpdateNotification` carries only a contact hash and is logged.
+- Add the optional `store.AccountLIDStore`. A `LIDStore` that implements it receives the phone number and LID pairs supplied by the account's own devices in `PutAccountLIDMappings`: history sync pairs, blocklist pairs and the recipient attributes of messages sent by another device of the account. A store without it receives them in `PutManyLIDMappings`, as before.
 - Add `CoverPhotoURL` on `types.BusinessProfile`, populated from the `<cover_photo>` text content in `Client.GetBusinessProfile` when it is a valid `https` URL (empty when missing or invalid).
 - Add `Client.UpdateNewsletter` and `Client.UpdateNewsletterUserSetting` using generated MEX bindings, and decode `NewsletterViewerMetadata.Settings`, `NewsletterThreadMetadata.PinnedMessages`, and uppercase `NewsletterReactionsMode` values while keeping `NewsletterViewerMetadata.Mute` populated from `MUTE_ADMIN_ACTIVITY`.
 - Add `Client.ConnectGate`, which decides whether an accepted login may start serving. While it runs, the read loop and keepalives continue and other nodes wait in wire order before any handler sees them. A refusal, more than 256 waiting nodes or `Client.ConnectGateTimeout` (five minutes unless set) closes the connection without an automatic reconnect.
@@ -32,6 +33,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Ignore the LID migration mapping message and only log it, as WhatsApp Web does. `DangerousInternalClient.StoreLIDSyncMessage` is removed.
 - Handle a stream error that is decoded just after the server closed the socket. It could be lost, so the login after pairing (code 515) never reconnected and `events.ManualLoginReconnect` was not emitted. A stream error of an earlier connection no longer changes a newer connection or reconnects a client after `Client.Disconnect`.
 
 - Update newsletter follow, unfollow, create, update, and mute MEX operations to the current WhatsApp Web query IDs and schemas (`CreateNewsletter` now sends `input`, and `NewsletterToggleMute` routes through `UpdateNewsletterUserSetting` with `MUTE_ADMIN_ACTIVITY`).

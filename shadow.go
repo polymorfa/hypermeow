@@ -283,6 +283,13 @@ func (s *shadowLIDStore) PutManyLIDMappings(ctx context.Context, mappings []stor
 	return nil
 }
 
+func (s *shadowLIDStore) PutAccountLIDMappings(ctx context.Context, mappings []store.LIDMapping) error {
+	if s.inner != nil {
+		return store.PutAccountLIDMappings(ctx, s.inner, mappings)
+	}
+	return nil
+}
+
 func (s *shadowLIDStore) PutLIDMapping(ctx context.Context, lid, jid types.JID) error {
 	if s.inner != nil {
 		return s.inner.PutLIDMapping(ctx, lid, jid)
