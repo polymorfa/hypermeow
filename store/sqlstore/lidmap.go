@@ -27,8 +27,11 @@ type CachedLIDMap struct {
 	db     *dbutil.Database
 	ourJID string
 
-	cache        lidPairCache
+	// writeLock serializes writers. lidCacheLock is never held during a query.
+	writeLock    sync.Mutex
 	lidCacheLock sync.Mutex
+	cache        lidPairCache
+	cacheVersion uint64 // counts writes, so that older query results aren't cached
 }
 
 const (
@@ -110,32 +113,28 @@ var convertLIDRow = dbutil.ConvertRowFn[lidRow](func(rows dbutil.Scannable) (row
 	return
 })
 
-func (s *CachedLIDMap) loadLocked(ctx context.Context, column string, users []string, found func(lidRow)) error {
+func (s *CachedLIDMap) load(ctx context.Context, column string, users []string) (rows []lidRow, err error) {
 	for chunk := range slices.Chunk(users, lidQueryBatchSize) {
 		condition, args := matchValues(s.db, column, "", []any{s.ourJID}, chunk)
-		res := convertLIDRow.NewRowIter(s.db.Query(ctx, getLIDMappingsQuery+condition, args...))
-		err := res.Iter(func(row lidRow) (bool, error) {
-			s.cache.put(row.lid, row.pn)
-			found(row)
-			return true, nil
-		})
+		found, err := convertLIDRow.NewRowIter(s.db.Query(ctx, getLIDMappingsQuery+condition, args...)).AsList()
 		if err != nil {
-			return err
+			return nil, err
 		}
+		rows = append(rows, found...)
 	}
-	return nil
+	return rows, nil
 }
 
 func (s *CachedLIDMap) getMany(ctx context.Context, jids []types.JID, dir int) (map[types.JID]types.JID, error) {
 	if len(jids) == 0 {
 		return nil, nil
 	}
-	s.lidCacheLock.Lock()
-	defer s.lidCacheLock.Unlock()
 	d := lidDirections[dir]
 
 	others := make(map[string]string, len(jids))
 	var missing []string
+	s.lidCacheLock.Lock()
+	version := s.cacheVersion
 	for _, jid := range jids {
 		if _, seen := others[jid.User]; seen || jid.Server != d.server {
 			continue
@@ -146,17 +145,28 @@ func (s *CachedLIDMap) getMany(ctx context.Context, jids []types.JID, dir int) (
 			missing = append(missing, jid.User)
 		}
 	}
-	err := s.loadLocked(ctx, d.column, missing, func(row lidRow) {
-		source, target := row.pair(dir)
-		others[source] = target
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, user := range missing {
-		if others[user] == "" {
-			s.cache.putMiss(dir, user)
+	s.lidCacheLock.Unlock()
+	if len(missing) > 0 {
+		rows, err := s.load(ctx, d.column, missing)
+		if err != nil {
+			return nil, err
 		}
+		for _, row := range rows {
+			source, target := row.pair(dir)
+			others[source] = target
+		}
+		s.lidCacheLock.Lock()
+		if s.cacheVersion == version {
+			for _, row := range rows {
+				s.cache.put(row.lid, row.pn)
+			}
+			for _, user := range missing {
+				if others[user] == "" {
+					s.cache.putMiss(dir, user)
+				}
+			}
+		}
+		s.lidCacheLock.Unlock()
 	}
 
 	result := make(map[types.JID]types.JID, len(jids))
@@ -202,20 +212,23 @@ func (s *CachedLIDMap) PutLIDMapping(ctx context.Context, lid, pn types.JID) err
 // PutManyLIDMappings writes only the mappings that are new or changed.
 func (s *CachedLIDMap) PutManyLIDMappings(ctx context.Context, mappings []store.LIDMapping) error {
 	pns := deduplicateLIDMappings(ctx, mappings)
-	if len(pns) == 0 {
+	if s.allCached(pns) {
 		return nil
 	}
 
-	s.lidCacheLock.Lock()
-	defer s.lidCacheLock.Unlock()
+	s.writeLock.Lock()
+	defer s.writeLock.Unlock()
 
-	changed, err := s.dropUnchangedLocked(ctx, pns)
+	changed, err := s.dropUnchanged(ctx, pns)
 	if err != nil || len(changed) == 0 {
 		return err
 	}
 	if err = s.writeMappings(ctx, changed, pns); err != nil {
 		return err
 	}
+	s.lidCacheLock.Lock()
+	defer s.lidCacheLock.Unlock()
+	s.cacheVersion++
 	for _, lid := range changed {
 		s.cache.put(lid, pns[lid])
 	}
@@ -246,8 +259,22 @@ func deduplicateLIDMappings(ctx context.Context, mappings []store.LIDMapping) ma
 	return pns
 }
 
-func (s *CachedLIDMap) dropUnchangedLocked(ctx context.Context, pns map[string]string) ([]string, error) {
+func (s *CachedLIDMap) allCached(pns map[string]string) bool {
+	s.lidCacheLock.Lock()
+	defer s.lidCacheLock.Unlock()
+	for lid, pn := range pns {
+		if s.cache[lidToPN][lid] != pn {
+			return false
+		}
+	}
+	return true
+}
+
+// dropUnchanged must be called with writeLock held, so that its answer stays
+// true until the mappings are written.
+func (s *CachedLIDMap) dropUnchanged(ctx context.Context, pns map[string]string) ([]string, error) {
 	var uncached []string
+	s.lidCacheLock.Lock()
 	for lid, pn := range pns {
 		if cached := s.cache[lidToPN][lid]; cached == pn {
 			delete(pns, lid)
@@ -255,14 +282,19 @@ func (s *CachedLIDMap) dropUnchangedLocked(ctx context.Context, pns map[string]s
 			uncached = append(uncached, lid)
 		}
 	}
-	err := s.loadLocked(ctx, "lid", uncached, func(row lidRow) {
+	s.lidCacheLock.Unlock()
+	rows, err := s.load(ctx, "lid", uncached)
+	if err != nil {
+		return nil, err
+	}
+	s.lidCacheLock.Lock()
+	for _, row := range rows {
+		s.cache.put(row.lid, row.pn)
 		if pns[row.lid] == row.pn {
 			delete(pns, row.lid)
 		}
-	})
-	if err != nil || len(pns) == 0 {
-		return nil, err
 	}
+	s.lidCacheLock.Unlock()
 	return slices.Sorted(maps.Keys(pns)), nil
 }
 

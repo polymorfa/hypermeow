@@ -29,6 +29,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- `sqlstore.CachedLIDMap` no longer holds its cache lock during database queries. Cached lookups and unchanged reports return at once while another call for the account waits for the database.
 - Ignore the LID migration mapping message and only log it, as WhatsApp Web does. `DangerousInternalClient.StoreLIDSyncMessage` is removed.
 - Handle a stream error that is decoded just after the server closed the socket. It could be lost, so the login after pairing (code 515) never reconnected and `events.ManualLoginReconnect` was not emitted. A stream error of an earlier connection no longer changes a newer connection or reconnects a client after `Client.Disconnect`.
 
