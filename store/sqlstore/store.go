@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,33 @@ func isNativePostgresArrayDriver(db *dbutil.Database) bool {
 		driverType = driverType.Elem()
 	}
 	return driverType.PkgPath() == "github.com/jackc/pgx/v5/stdlib"
+}
+
+// matchValues builds a WHERE clause matching column against values and returns
+// prefix followed by the wrapped PostgreSQL array or individual values.
+func matchValues[T any](db *dbutil.Database, column, pgCast string, prefix []any, values []T) (string, []any) {
+	if wrapped, ok := wrapPostgresArray(db, values); ok {
+		args := make([]any, len(prefix)+1)
+		copy(args, prefix)
+		args[len(prefix)] = wrapped
+		return fmt.Sprintf("%s=ANY($%d%s)", column, len(prefix)+1, pgCast), args
+	}
+	args := make([]any, len(prefix), len(prefix)+len(values))
+	copy(args, prefix)
+	var cond strings.Builder
+	cond.Grow(len(column) + 5 + len(values)*4)
+	cond.WriteString(column)
+	cond.WriteString(" IN (")
+	for i, value := range values {
+		if i > 0 {
+			cond.WriteByte(',')
+		}
+		cond.WriteByte('$')
+		cond.WriteString(strconv.Itoa(len(prefix) + i + 1))
+		args = append(args, value)
+	}
+	cond.WriteByte(')')
+	return cond.String(), args
 }
 
 type SQLStore struct {
@@ -141,11 +169,10 @@ const (
 		INSERT INTO whatsmeow_identity_keys (our_jid, their_id, identity) VALUES ($1, $2, $3)
 		ON CONFLICT (our_jid, their_id) DO NOTHING
 	`
-	deleteAllIdentitiesQuery     = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
-	deleteIdentityQuery          = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id=$2`
-	getIdentityQuery             = `SELECT identity FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id=$2`
-	getManyIdentityQueryPostgres = `SELECT their_id, identity FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id = ANY($2)`
-	getManyIdentityQueryGeneric  = `SELECT their_id, identity FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id IN (%s)`
+	deleteAllIdentitiesQuery = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
+	deleteIdentityQuery      = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id=$2`
+	getIdentityQuery         = `SELECT identity FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id=$2`
+	getManyIdentityQuery     = `SELECT their_id, identity FROM whatsmeow_identity_keys WHERE our_jid=$1 AND `
 )
 
 func (s *SQLStore) PutIdentity(ctx context.Context, address string, key [32]byte) error {
@@ -260,17 +287,8 @@ var identityScanner = dbutil.ConvertRowFn[addressIdentityTuple](func(row dbutil.
 })
 
 func (s *SQLStore) queryManyIdentities(ctx context.Context, addresses []string) (dbutil.Rows, error) {
-	if wrapped, ok := wrapPostgresArray(s.db, addresses); ok {
-		return s.db.Query(ctx, getManyIdentityQueryPostgres, s.JID, wrapped)
-	}
-	args := make([]any, len(addresses)+1)
-	placeholders := make([]string, len(addresses))
-	args[0] = s.JID
-	for i, address := range addresses {
-		args[i+1] = address
-		placeholders[i] = fmt.Sprintf("$%d", i+2)
-	}
-	return s.db.Query(ctx, fmt.Sprintf(getManyIdentityQueryGeneric, strings.Join(placeholders, ",")), args...)
+	cond, args := matchValues(s.db, "their_id", "", []any{s.JID}, addresses)
+	return s.db.Query(ctx, getManyIdentityQuery+cond, args...)
 }
 
 func (s *SQLStore) GetManyIdentities(ctx context.Context, addresses []string) (map[string][32]byte, uint64, error) {
@@ -345,11 +363,10 @@ func (s *SQLStore) cacheFetchedIdentitiesLocked(result map[string][32]byte, fetc
 }
 
 const (
-	getSessionQuery             = `SELECT session FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
-	hasSessionQuery             = `SELECT true FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
-	getManySessionQueryPostgres = `SELECT their_id, session FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id = ANY($2)`
-	getManySessionQueryGeneric  = `SELECT their_id, session FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id IN (%s)`
-	putSessionQuery             = `
+	getSessionQuery     = `SELECT session FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
+	hasSessionQuery     = `SELECT true FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
+	getManySessionQuery = `SELECT their_id, session FROM whatsmeow_sessions WHERE our_jid=$1 AND `
+	putSessionQuery     = `
 		INSERT INTO whatsmeow_sessions (our_jid, their_id, session) VALUES ($1, $2, $3)
 		ON CONFLICT (our_jid, their_id) DO UPDATE SET session=excluded.session
 	`
@@ -440,17 +457,8 @@ var sessionScanner = dbutil.ConvertRowFn[addressSessionTuple](func(row dbutil.Sc
 })
 
 func (s *SQLStore) queryManySessions(ctx context.Context, addresses []string) (dbutil.Rows, error) {
-	if wrapped, ok := wrapPostgresArray(s.db, addresses); ok {
-		return s.db.Query(ctx, getManySessionQueryPostgres, s.JID, wrapped)
-	}
-	args := make([]any, len(addresses)+1)
-	placeholders := make([]string, len(addresses))
-	args[0] = s.JID
-	for i, addr := range addresses {
-		args[i+1] = addr
-		placeholders[i] = fmt.Sprintf("$%d", i+2)
-	}
-	return s.db.Query(ctx, fmt.Sprintf(getManySessionQueryGeneric, strings.Join(placeholders, ",")), args...)
+	cond, args := matchValues(s.db, "their_id", "", []any{s.JID}, addresses)
+	return s.db.Query(ctx, getManySessionQuery+cond, args...)
 }
 
 func (s *SQLStore) GetManySessions(ctx context.Context, addresses []string) (map[string][]byte, error) {
@@ -881,12 +889,11 @@ const (
 		INSERT INTO whatsmeow_app_state_version (jid, name, version, hash) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (jid, name) DO UPDATE SET version=excluded.version, hash=excluded.hash
 	`
-	getAppStateVersionQuery                 = `SELECT version, hash FROM whatsmeow_app_state_version WHERE jid=$1 AND name=$2`
-	deleteAppStateVersionQuery              = `DELETE FROM whatsmeow_app_state_version WHERE jid=$1 AND name=$2`
-	putAppStateMutationMACsQuery            = `INSERT INTO whatsmeow_app_state_mutation_macs (jid, name, version, index_mac, value_mac) VALUES `
-	deleteAppStateMutationMACsQueryPostgres = `DELETE FROM whatsmeow_app_state_mutation_macs WHERE jid=$1 AND name=$2 AND index_mac=ANY($3::bytea[])`
-	deleteAppStateMutationMACsQueryGeneric  = `DELETE FROM whatsmeow_app_state_mutation_macs WHERE jid=$1 AND name=$2 AND index_mac IN `
-	getAppStateMutationMACQuery             = `SELECT value_mac FROM whatsmeow_app_state_mutation_macs WHERE jid=$1 AND name=$2 AND index_mac=$3 ORDER BY version DESC LIMIT 1`
+	getAppStateVersionQuery         = `SELECT version, hash FROM whatsmeow_app_state_version WHERE jid=$1 AND name=$2`
+	deleteAppStateVersionQuery      = `DELETE FROM whatsmeow_app_state_version WHERE jid=$1 AND name=$2`
+	putAppStateMutationMACsQuery    = `INSERT INTO whatsmeow_app_state_mutation_macs (jid, name, version, index_mac, value_mac) VALUES `
+	deleteAppStateMutationMACsQuery = `DELETE FROM whatsmeow_app_state_mutation_macs WHERE jid=$1 AND name=$2 AND `
+	getAppStateMutationMACQuery     = `SELECT value_mac FROM whatsmeow_app_state_mutation_macs WHERE jid=$1 AND name=$2 AND index_mac=$3 ORDER BY version DESC LIMIT 1`
 )
 
 func (s *SQLStore) PutAppStateVersion(ctx context.Context, name string, version uint64, hash [128]byte) error {
@@ -956,24 +963,13 @@ func (s *SQLStore) PutAppStateMutationMACs(ctx context.Context, name string, ver
 	})
 }
 
-func (s *SQLStore) DeleteAppStateMutationMACs(ctx context.Context, name string, indexMACs [][]byte) (err error) {
+func (s *SQLStore) DeleteAppStateMutationMACs(ctx context.Context, name string, indexMACs [][]byte) error {
 	if len(indexMACs) == 0 {
-		return
+		return nil
 	}
-	if wrapped, ok := wrapPostgresArray(s.db, indexMACs); ok {
-		_, err = s.db.Exec(ctx, deleteAppStateMutationMACsQueryPostgres, s.JID, name, wrapped)
-	} else {
-		args := make([]any, 2+len(indexMACs))
-		args[0] = s.JID
-		args[1] = name
-		queryParts := make([]string, len(indexMACs))
-		for i, item := range indexMACs {
-			args[2+i] = item
-			queryParts[i] = fmt.Sprintf("$%d", i+3)
-		}
-		_, err = s.db.Exec(ctx, deleteAppStateMutationMACsQueryGeneric+"("+strings.Join(queryParts, ",")+")", args...)
-	}
-	return
+	cond, args := matchValues(s.db, "index_mac", "::bytea[]", []any{s.JID, name}, indexMACs)
+	_, err := s.db.Exec(ctx, deleteAppStateMutationMACsQuery+cond, args...)
+	return err
 }
 
 func (s *SQLStore) GetAppStateMutationMAC(ctx context.Context, name string, indexMAC []byte) (valueMAC []byte, err error) {

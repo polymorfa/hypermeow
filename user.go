@@ -207,11 +207,8 @@ func (cli *Client) IsOnWhatsApp(ctx context.Context, phones []string) ([]types.I
 			info.JID = pnJID
 		}
 		info.PhoneNumber = pnJID
-		if info.JID.Server == types.HiddenUserServer && info.PhoneNumber.Server == types.DefaultUserServer {
-			lidEntries = append(lidEntries, store.LIDMapping{
-				LID: info.JID,
-				PN:  info.PhoneNumber,
-			})
+		if mapping, ok := lidPNMapping(info.JID, info.PhoneNumber); ok {
+			lidEntries = append(lidEntries, mapping)
 		}
 		info.VerifiedName, err = parseVerifiedName(child.GetChildByTag("business"))
 		if err != nil {
@@ -1255,8 +1252,10 @@ func (cli *Client) parseBlocklist(node *waBinary.Node) (*types.Blocklist, []stor
 			Active: ag.OptionalBool("active"),
 		}
 		output.Items = append(output.Items, item)
-		if item.Active && item.LID.Server == types.HiddenUserServer && item.PN.Server == types.DefaultUserServer {
-			lidMappings = append(lidMappings, store.LIDMapping{PN: item.PN, LID: item.LID})
+		if item.Active {
+			if mapping, ok := lidPNMapping(item.LID, item.PN); ok {
+				lidMappings = append(lidMappings, mapping)
+			}
 		}
 	}
 	return output, lidMappings

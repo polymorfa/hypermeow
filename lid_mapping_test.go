@@ -170,3 +170,20 @@ func TestConnectStoresTheOwnLIDMapping(t *testing.T) {
 		t.Fatalf("stored %v", lids.pairs)
 	}
 }
+
+func TestStoreLIDPNMappingAcceptsEitherOrderAndIgnoresInvalid(t *testing.T) {
+	lids := &recordedLIDs{}
+	cli := pairTestClient(lids)
+	cli.StoreLIDPNMapping(context.Background(), pairLID, pairPN)
+	cli.StoreLIDPNMapping(context.Background(), pairPN, pairLID)
+	cli.StoreLIDPNMapping(context.Background(), pairPN, pairPN)
+	cli.StoreLIDPNMapping(context.Background(), pairLID, pairLID)
+	cli.StoreLIDPNMapping(context.Background(), pairLID, types.EmptyJID)
+	want := []store.LIDMapping{
+		{LID: pairLID, PN: pairPN},
+		{LID: pairLID, PN: pairPN},
+	}
+	if !slices.Equal(lids.pairs, want) {
+		t.Fatalf("stored %v, want %v", lids.pairs, want)
+	}
+}
