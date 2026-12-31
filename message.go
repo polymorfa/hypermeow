@@ -47,7 +47,11 @@ func (cli *Client) handleEncryptedMessage(ctx context.Context, node *waBinary.No
 		cli.sendAck(ctx, node, NackParsingError)
 		return
 	}
-	cli.storeMessageLIDMapping(ctx, info)
+	if !info.SenderAlt.IsEmpty() {
+		cli.StoreLIDPNMapping(ctx, info.SenderAlt, info.Sender)
+	} else if !info.RecipientAlt.IsEmpty() {
+		cli.StoreLIDPNMapping(ctx, info.RecipientAlt, info.Chat)
+	}
 	cli.storeContactUsernamesBestEffort(ctx, messageSourceUsernames(&info.MessageSource))
 	cli.updateMessageContactNames(ctx, info)
 	if info.Sender.Server == types.NewsletterServer {
@@ -1045,7 +1049,7 @@ func historicalInlineContactEntries(contacts []*waHistorySync.InlineContact) ([]
 func (cli *Client) storeHistoricalInlineContacts(ctx context.Context, contacts []*waHistorySync.InlineContact) {
 	entries, mappings := historicalInlineContactEntries(contacts)
 	if len(mappings) > 0 {
-		if err := store.PutAccountLIDMappings(ctx, cli.Store.LIDs, mappings); err != nil {
+		if err := cli.Store.LIDs.PutManyLIDMappings(ctx, mappings); err != nil {
 			cli.Log.Warnf("Failed to store LID mappings from inline contacts: %v", err)
 		}
 	}
@@ -1410,7 +1414,7 @@ func (cli *Client) storeHistoricalPNLIDMappings(ctx context.Context, mappings []
 			PN:  pn,
 		})
 	}
-	err := store.PutAccountLIDMappings(ctx, cli.Store.LIDs, lidPairs)
+	err := cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).
 			Int("pair_count", len(lidPairs)).

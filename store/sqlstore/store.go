@@ -1404,16 +1404,16 @@ const (
 		WHERE our_jid=$1 AND (chat_jid=$2 OR chat_jid=(
 			CASE
 				WHEN $2 LIKE '%@lid'
-					THEN (SELECT pn || '@s.whatsapp.net' FROM whatsmeow_lid_map WHERE lid=replace($2, '@lid', ''))
+					THEN (SELECT pn || '@s.whatsapp.net' FROM whatsmeow_account_lid_map WHERE our_jid=$1 AND lid=replace($2, '@lid', ''))
 				WHEN $2 LIKE '%@s.whatsapp.net'
-					THEN (SELECT lid || '@lid' FROM whatsmeow_lid_map WHERE pn=replace($2, '@s.whatsapp.net', ''))
+					THEN (SELECT lid || '@lid' FROM whatsmeow_account_lid_map WHERE our_jid=$1 AND pn=replace($2, '@s.whatsapp.net', ''))
 			END
 		)) AND message_id=$4 AND (sender_jid=$3 OR sender_jid=(
 			CASE
 				WHEN $3 LIKE '%@lid'
-					THEN (SELECT pn || '@s.whatsapp.net' FROM whatsmeow_lid_map WHERE lid=replace($3, '@lid', ''))
+					THEN (SELECT pn || '@s.whatsapp.net' FROM whatsmeow_account_lid_map WHERE our_jid=$1 AND lid=replace($3, '@lid', ''))
 				WHEN $3 LIKE '%@s.whatsapp.net'
-					THEN (SELECT lid || '@lid' FROM whatsmeow_lid_map WHERE pn=replace($3, '@s.whatsapp.net', ''))
+					THEN (SELECT lid || '@lid' FROM whatsmeow_account_lid_map WHERE our_jid=$1 AND pn=replace($3, '@s.whatsapp.net', ''))
 			END
 		))
 	`
@@ -1478,9 +1478,9 @@ const (
 		SELECT token, timestamp, sender_timestamp FROM whatsmeow_privacy_tokens WHERE our_jid=$1 AND (their_jid=$2 OR their_jid=(
 			CASE
 				WHEN $2 LIKE '%@lid'
-					THEN (SELECT pn || '@s.whatsapp.net' FROM whatsmeow_lid_map WHERE lid=replace($2, '@lid', ''))
+					THEN (SELECT pn || '@s.whatsapp.net' FROM whatsmeow_account_lid_map WHERE our_jid=$1 AND lid=replace($2, '@lid', ''))
 				WHEN $2 LIKE '%@s.whatsapp.net'
-					THEN (SELECT lid || '@lid' FROM whatsmeow_lid_map WHERE pn=replace($2, '@s.whatsapp.net', ''))
+					THEN (SELECT lid || '@lid' FROM whatsmeow_account_lid_map WHERE our_jid=$1 AND pn=replace($2, '@s.whatsapp.net', ''))
 				ELSE $2
 			END
 		))
