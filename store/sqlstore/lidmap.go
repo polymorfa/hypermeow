@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -28,16 +27,56 @@ type CachedLIDMap struct {
 	db     *dbutil.Database
 	ourJID string
 
-	// An empty target remembers that the account has no mapping.
-	pnToLIDCache map[string]string
-	lidToPNCache map[string]string
+	cache        lidPairCache
 	lidCacheLock sync.Mutex
 }
 
-// maxLIDCacheEntries bounds each direction of one account's cache.
-const maxLIDCacheEntries = 2048
+const (
+	// maxLIDCacheEntries bounds each direction of one account's cache.
+	maxLIDCacheEntries = 2048
+	lidQueryBatchSize  = 300
 
-const lidQueryBatchSize = 300
+	pnToLID = 0
+	lidToPN = 1
+)
+
+var lidDirections = [2]struct {
+	column, server, otherServer string
+}{
+	pnToLID: {"pn", types.DefaultUserServer, types.HiddenUserServer},
+	lidToPN: {"lid", types.HiddenUserServer, types.DefaultUserServer},
+}
+
+// An empty target remembers that the account has no mapping.
+type lidPairCache [2]map[string]string
+
+func (c lidPairCache) set(dir int, source, target string) {
+	fwd, rev := c[dir], c[1-dir]
+	if old := fwd[source]; old != "" && old != target && rev[old] == source {
+		delete(rev, old)
+	}
+	if _, exists := fwd[source]; !exists && len(fwd) >= maxLIDCacheEntries {
+		for k, v := range fwd {
+			delete(fwd, k)
+			if v != "" && rev[v] == k {
+				delete(rev, v)
+			}
+			break
+		}
+	}
+	fwd[source] = target
+}
+
+func (c lidPairCache) put(lid, pn string) {
+	c.set(pnToLID, pn, lid)
+	c.set(lidToPN, lid, pn)
+}
+
+func (c lidPairCache) putMiss(dir int, source string) {
+	if _, exists := c[dir][source]; !exists {
+		c.set(dir, source, "")
+	}
+}
 
 var _ store.LIDStore = (*CachedLIDMap)(nil)
 var _ store.LIDBatchReverseStore = (*CachedLIDMap)(nil)
@@ -46,9 +85,7 @@ func NewCachedLIDMap(db *dbutil.Database, ourJID types.JID) *CachedLIDMap {
 	return &CachedLIDMap{
 		db:     db,
 		ourJID: ourJID.String(),
-
-		pnToLIDCache: make(map[string]string),
-		lidToPNCache: make(map[string]string),
+		cache:  lidPairCache{make(map[string]string), make(map[string]string)},
 	}
 }
 
@@ -61,69 +98,24 @@ const (
 
 type lidRow struct{ lid, pn string }
 
+func (r lidRow) pair(dir int) (source, target string) {
+	if dir == lidToPN {
+		return r.lid, r.pn
+	}
+	return r.pn, r.lid
+}
+
 var convertLIDRow = dbutil.ConvertRowFn[lidRow](func(rows dbutil.Scannable) (row lidRow, err error) {
 	err = rows.Scan(&row.lid, &row.pn)
 	return
 })
 
-func evictLIDCacheEntry(cache, reverse map[string]string) {
-	for source, target := range cache {
-		delete(cache, source)
-		if target != "" && reverse[target] == source {
-			delete(reverse, target)
-		}
-		return
-	}
-}
-
-func (s *CachedLIDMap) cacheMissLocked(cache, reverse map[string]string, source string) {
-	if _, exists := cache[source]; exists {
-		return
-	}
-	if len(cache) >= maxLIDCacheEntries {
-		evictLIDCacheEntry(cache, reverse)
-	}
-	cache[source] = ""
-}
-
-func (s *CachedLIDMap) cacheMappingLocked(lid, pn string) {
-	if oldLID := s.pnToLIDCache[pn]; oldLID != "" && oldLID != lid && s.lidToPNCache[oldLID] == pn {
-		delete(s.lidToPNCache, oldLID)
-	}
-	if oldPN := s.lidToPNCache[lid]; oldPN != "" && oldPN != pn && s.pnToLIDCache[oldPN] == lid {
-		delete(s.pnToLIDCache, oldPN)
-	}
-	if _, exists := s.pnToLIDCache[pn]; !exists && len(s.pnToLIDCache) >= maxLIDCacheEntries {
-		evictLIDCacheEntry(s.pnToLIDCache, s.lidToPNCache)
-	}
-	if _, exists := s.lidToPNCache[lid]; !exists && len(s.lidToPNCache) >= maxLIDCacheEntries {
-		evictLIDCacheEntry(s.lidToPNCache, s.pnToLIDCache)
-	}
-	s.pnToLIDCache[pn] = lid
-	s.lidToPNCache[lid] = pn
-}
-
-// matchUsers returns the end of a query on this account's rows and its arguments.
-func (s *CachedLIDMap) matchUsers(column string, users []string) (string, []any) {
-	if wrapped, ok := wrapPostgresArray(s.db, users); ok {
-		return column + "=ANY($2)", []any{s.ourJID, wrapped}
-	}
-	args := make([]any, 1, 1+len(users))
-	args[0] = s.ourJID
-	placeholders := make([]string, len(users))
-	for i, user := range users {
-		placeholders[i] = fmt.Sprintf("$%d", i+2)
-		args = append(args, user)
-	}
-	return column + " IN (" + strings.Join(placeholders, ",") + ")", args
-}
-
 func (s *CachedLIDMap) loadLocked(ctx context.Context, column string, users []string, found func(lidRow)) error {
 	for chunk := range slices.Chunk(users, lidQueryBatchSize) {
-		condition, args := s.matchUsers(column, chunk)
+		condition, args := matchValues(s.db, column, "", []any{s.ourJID}, chunk)
 		res := convertLIDRow.NewRowIter(s.db.Query(ctx, getLIDMappingsQuery+condition, args...))
 		err := res.Iter(func(row lidRow) (bool, error) {
-			s.cacheMappingLocked(row.lid, row.pn)
+			s.cache.put(row.lid, row.pn)
 			found(row)
 			return true, nil
 		})
@@ -134,50 +126,43 @@ func (s *CachedLIDMap) loadLocked(ctx context.Context, column string, users []st
 	return nil
 }
 
-// getMany returns the other address of each JID on the given server.
-func (s *CachedLIDMap) getMany(ctx context.Context, jids []types.JID, server string) (map[types.JID]types.JID, error) {
+func (s *CachedLIDMap) getMany(ctx context.Context, jids []types.JID, dir int) (map[types.JID]types.JID, error) {
 	if len(jids) == 0 {
 		return nil, nil
 	}
 	s.lidCacheLock.Lock()
 	defer s.lidCacheLock.Unlock()
-	column, otherServer, cache, reverse := "pn", types.HiddenUserServer, s.pnToLIDCache, s.lidToPNCache
-	if server == types.HiddenUserServer {
-		column, otherServer, cache, reverse = "lid", types.DefaultUserServer, s.lidToPNCache, s.pnToLIDCache
-	}
+	d := lidDirections[dir]
 
 	others := make(map[string]string, len(jids))
 	var missing []string
 	for _, jid := range jids {
-		if _, seen := others[jid.User]; seen || jid.Server != server {
+		if _, seen := others[jid.User]; seen || jid.Server != d.server {
 			continue
 		}
-		other, cached := cache[jid.User]
+		other, cached := s.cache[dir][jid.User]
 		others[jid.User] = other
 		if !cached {
 			missing = append(missing, jid.User)
 		}
 	}
-	err := s.loadLocked(ctx, column, missing, func(row lidRow) {
-		if server == types.HiddenUserServer {
-			others[row.lid] = row.pn
-		} else {
-			others[row.pn] = row.lid
-		}
+	err := s.loadLocked(ctx, d.column, missing, func(row lidRow) {
+		source, target := row.pair(dir)
+		others[source] = target
 	})
 	if err != nil {
 		return nil, err
 	}
 	for _, user := range missing {
 		if others[user] == "" {
-			s.cacheMissLocked(cache, reverse, user)
+			s.cache.putMiss(dir, user)
 		}
 	}
 
 	result := make(map[types.JID]types.JID, len(jids))
 	for _, jid := range jids {
-		if other := others[jid.User]; other != "" && jid.Server == server {
-			result[jid] = types.JID{User: other, Device: jid.Device, Server: otherServer}
+		if other := others[jid.User]; other != "" && jid.Server == d.server {
+			result[jid] = types.JID{User: other, Device: jid.Device, Server: d.otherServer}
 		}
 	}
 	return result, nil
@@ -200,11 +185,11 @@ func (s *CachedLIDMap) GetPNForLID(ctx context.Context, lid types.JID) (types.JI
 }
 
 func (s *CachedLIDMap) GetManyLIDsForPNs(ctx context.Context, pns []types.JID) (map[types.JID]types.JID, error) {
-	return s.getMany(ctx, pns, types.DefaultUserServer)
+	return s.getMany(ctx, pns, pnToLID)
 }
 
 func (s *CachedLIDMap) GetManyPNsForLIDs(ctx context.Context, lids []types.JID) (map[types.JID]types.JID, error) {
-	return s.getMany(ctx, lids, types.HiddenUserServer)
+	return s.getMany(ctx, lids, lidToPN)
 }
 
 func (s *CachedLIDMap) PutLIDMapping(ctx context.Context, lid, pn types.JID) error {
@@ -216,8 +201,31 @@ func (s *CachedLIDMap) PutLIDMapping(ctx context.Context, lid, pn types.JID) err
 
 // PutManyLIDMappings writes only the mappings that are new or changed.
 func (s *CachedLIDMap) PutManyLIDMappings(ctx context.Context, mappings []store.LIDMapping) error {
-	// Keep the last report for each LID and each phone number.
-	pns, lids := make(map[string]string, len(mappings)), make(map[string]string, len(mappings))
+	pns := deduplicateLIDMappings(ctx, mappings)
+	if len(pns) == 0 {
+		return nil
+	}
+
+	s.lidCacheLock.Lock()
+	defer s.lidCacheLock.Unlock()
+
+	changed, err := s.dropUnchangedLocked(ctx, pns)
+	if err != nil || len(changed) == 0 {
+		return err
+	}
+	if err = s.writeMappings(ctx, changed, pns); err != nil {
+		return err
+	}
+	for _, lid := range changed {
+		s.cache.put(lid, pns[lid])
+	}
+	return nil
+}
+
+// Keep the last report for each LID and each phone number.
+func deduplicateLIDMappings(ctx context.Context, mappings []store.LIDMapping) map[string]string {
+	pns := make(map[string]string, len(mappings))
+	lids := make(map[string]string, len(mappings))
 	for _, mapping := range mappings {
 		if mapping.LID.Server != types.HiddenUserServer || mapping.PN.Server != types.DefaultUserServer {
 			zerolog.Ctx(ctx).Debug().
@@ -235,12 +243,13 @@ func (s *CachedLIDMap) PutManyLIDMappings(ctx context.Context, mappings []store.
 		}
 		pns[lid], lids[pn] = pn, lid
 	}
+	return pns
+}
 
-	s.lidCacheLock.Lock()
-	defer s.lidCacheLock.Unlock()
+func (s *CachedLIDMap) dropUnchangedLocked(ctx context.Context, pns map[string]string) ([]string, error) {
 	var uncached []string
 	for lid, pn := range pns {
-		if cached := s.lidToPNCache[lid]; cached == pn {
+		if cached := s.cache[lidToPN][lid]; cached == pn {
 			delete(pns, lid)
 		} else if cached == "" {
 			uncached = append(uncached, lid)
@@ -252,10 +261,13 @@ func (s *CachedLIDMap) PutManyLIDMappings(ctx context.Context, mappings []store.
 		}
 	})
 	if err != nil || len(pns) == 0 {
-		return err
+		return nil, err
 	}
-	changed := slices.Sorted(maps.Keys(pns))
-	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+	return slices.Sorted(maps.Keys(pns)), nil
+}
+
+func (s *CachedLIDMap) writeMappings(ctx context.Context, changed []string, pns map[string]string) error {
+	return s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		for chunk := range slices.Chunk(changed, lidQueryBatchSize) {
 			taken := make([]string, len(chunk))
 			values := make([]any, 1, 1+2*len(chunk))
@@ -264,7 +276,7 @@ func (s *CachedLIDMap) PutManyLIDMappings(ctx context.Context, mappings []store.
 				taken[i] = pns[lid]
 				values = append(values, lid, pns[lid])
 			}
-			condition, args := s.matchUsers("pn", taken)
+			condition, args := matchValues(s.db, "pn", "", []any{s.ourJID}, taken)
 			if _, err := s.db.Exec(ctx, deleteLIDMappingsQuery+condition, args...); err != nil {
 				return err
 			}
@@ -275,11 +287,4 @@ func (s *CachedLIDMap) PutManyLIDMappings(ctx context.Context, mappings []store.
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	for _, lid := range changed {
-		s.cacheMappingLocked(lid, pns[lid])
-	}
-	return nil
 }

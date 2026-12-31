@@ -1018,8 +1018,8 @@ func historicalInlineContactEntries(contacts []*waHistorySync.InlineContact) ([]
 		}
 		pn, _ := types.ParseJID(contact.GetPnJID())
 		lid, _ := types.ParseJID(contact.GetLidJID())
-		if pn.Server == types.DefaultUserServer && lid.Server == types.HiddenUserServer {
-			mappings = append(mappings, store.LIDMapping{PN: pn.ToNonAD(), LID: lid.ToNonAD()})
+		if mapping, ok := lidPNMapping(lid.ToNonAD(), pn.ToNonAD()); ok {
+			mappings = append(mappings, mapping)
 		}
 		jid := lid.ToNonAD()
 		if jid.Server != types.HiddenUserServer {

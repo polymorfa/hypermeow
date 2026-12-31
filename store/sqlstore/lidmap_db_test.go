@@ -9,11 +9,13 @@ package sqlstore
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/lib/pq"
 	"go.mau.fi/util/dbutil"
 
 	"github.com/polymorfa/hypermeow/proto/waAdv"
@@ -139,6 +141,7 @@ func TestPutManyLIDMappingsKeepsTheLastReport(t *testing.T) {
 			}
 			fresh := reload(t, c, a)
 			for i := range pairs {
+				checkPair(t, writer, testLID(i), testPN((i+1)%n))
 				checkPair(t, fresh, testLID(i), testPN((i+1)%n))
 			}
 			for i := range pairs {
@@ -146,6 +149,9 @@ func TestPutManyLIDMappingsKeepsTheLastReport(t *testing.T) {
 			}
 			if err := writer.LIDs.PutManyLIDMappings(ctx, pairs); err != nil {
 				t.Fatal(err)
+			}
+			for i := range pairs {
+				checkPair(t, writer, testLID(i), testPN(i))
 			}
 		}
 		// One number and one LID named twice.
@@ -164,7 +170,13 @@ func TestPutManyLIDMappingsKeepsTheLastReport(t *testing.T) {
 		want := testPN(9003)
 		want.Device = 7
 		if err != nil || len(many) != 2 || many[device] != want || many[testLID(9002)] != testPN(9003) {
-			t.Fatalf("many = %v (%v)", many, err)
+			t.Fatalf("many PNs = %v (%v)", many, err)
+		}
+		pnDevice := testPN(9003)
+		pnDevice.Device = 7
+		manyLIDs, err := fresh.LIDs.GetManyLIDsForPNs(ctx, []types.JID{pnDevice, testPN(9003), testPN(9001), testLID(9002)})
+		if err != nil || len(manyLIDs) != 2 || manyLIDs[pnDevice] != device || manyLIDs[testPN(9003)] != testLID(9002) {
+			t.Fatalf("many LIDs = %v (%v)", manyLIDs, err)
 		}
 	})
 }
@@ -307,16 +319,179 @@ func TestAccountLIDMapUpgradeWithAnOlderVersionRunning(t *testing.T) {
 	})
 }
 
+func TestLIDAndNumberChangingHands(t *testing.T) {
+	eachDialect(t, func(t *testing.T, c *Container) {
+		ctx := t.Context()
+		if err := c.Upgrade(ctx); err != nil {
+			t.Fatal(err)
+		}
+		a := saveAccount(t, c, "15551000001")
+
+		// Cache misses in both directions, then populate the mapping.
+		checkNoPair(t, a, testLID(1), testPN(1))
+		if err := a.LIDs.PutLIDMapping(ctx, testLID(1), testPN(1)); err != nil {
+			t.Fatal(err)
+		}
+		checkPair(t, a, testLID(1), testPN(1))
+		checkPair(t, reload(t, c, a), testLID(1), testPN(1))
+
+		// Phone number changes hands: lid1 loses pn1 in both cache and DB.
+		if err := a.LIDs.PutLIDMapping(ctx, testLID(2), testPN(1)); err != nil {
+			t.Fatal(err)
+		}
+		for _, dev := range []*store.Device{a, reload(t, c, a)} {
+			checkPair(t, dev, testLID(2), testPN(1))
+			if got, err := dev.LIDs.GetPNForLID(ctx, testLID(1)); err != nil || !got.IsEmpty() {
+				t.Fatalf("displaced LID %s still mapped to %s (%v)", testLID(1), got, err)
+			}
+		}
+
+		// LID changes hands: pn1 loses lid2 in both cache and DB.
+		if err := a.LIDs.PutLIDMapping(ctx, testLID(2), testPN(2)); err != nil {
+			t.Fatal(err)
+		}
+		for _, dev := range []*store.Device{a, reload(t, c, a)} {
+			checkPair(t, dev, testLID(2), testPN(2))
+			if got, err := dev.LIDs.GetLIDForPN(ctx, testPN(1)); err != nil || !got.IsEmpty() {
+				t.Fatalf("displaced PN %s still mapped to %s (%v)", testPN(1), got, err)
+			}
+		}
+	})
+}
+
 func TestFailedLIDMappingIsNotCached(t *testing.T) {
-	c := migrationDB(t, dbutil.SQLite)
-	if err := c.Upgrade(t.Context()); err != nil {
-		t.Fatal(err)
+	eachDialect(t, func(t *testing.T, c *Container) {
+		ctx := t.Context()
+		if err := c.Upgrade(ctx); err != nil {
+			t.Fatal(err)
+		}
+		a := saveAccount(t, c, "15551000001")
+		if err := a.LIDs.PutLIDMapping(ctx, testLID(1), testPN(1)); err != nil {
+			t.Fatal(err)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := a.LIDs.PutManyLIDMappings(cancelled, []store.LIDMapping{
+			{LID: testLID(1), PN: testPN(2)},
+			{LID: testLID(2), PN: testPN(3)},
+		}); err == nil {
+			t.Fatal("write succeeded with a cancelled context")
+		}
+		checkPair(t, a, testLID(1), testPN(1))
+		checkNoPair(t, a, testLID(2), testPN(2))
+		checkNoPair(t, a, testLID(2), testPN(3))
+	})
+}
+
+func TestBatchLookupAndDeleteQueries(t *testing.T) {
+	eachDialect(t, func(t *testing.T, c *Container) {
+		if c.db.Dialect == dbutil.Postgres {
+			prev := PostgresArrayWrapper
+			PostgresArrayWrapper = pq.Array
+			t.Cleanup(func() { PostgresArrayWrapper = prev })
+		}
+		ctx := t.Context()
+		if err := c.Upgrade(ctx); err != nil {
+			t.Fatal(err)
+		}
+		a := saveAccount(t, c, "15551000001")
+		sqlStore := NewSQLStore(c, *a.ID)
+
+		if err := a.LIDs.PutManyLIDMappings(ctx, []store.LIDMapping{
+			{LID: testLID(1), PN: testPN(1)},
+			{LID: testLID(2), PN: testPN(2)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reloaded := reload(t, c, a)
+		checkPair(t, reloaded, testLID(1), testPN(1))
+		checkPair(t, reloaded, testLID(2), testPN(2))
+
+		var k1, k2 [32]byte
+		k1[0], k2[0] = 1, 2
+		if err := sqlStore.PutIdentity(ctx, "peer1:1", k1); err != nil {
+			t.Fatal(err)
+		}
+		if err := sqlStore.PutIdentity(ctx, "peer2:1", k2); err != nil {
+			t.Fatal(err)
+		}
+		fresh := NewSQLStore(c, *a.ID)
+		ids, _, err := fresh.GetManyIdentities(ctx, []string{"peer1:1", "peer2:1", "missing:1"})
+		if err != nil || len(ids) != 2 || ids["peer1:1"] != k1 || ids["peer2:1"] != k2 {
+			t.Fatalf("GetManyIdentities = %v (%v)", ids, err)
+		}
+
+		if err := sqlStore.PutManySessions(ctx, map[string][]byte{"peer1:1": {1, 2}, "peer2:1": {3, 4}}); err != nil {
+			t.Fatal(err)
+		}
+		sess, err := fresh.GetManySessions(ctx, []string{"peer1:1", "peer2:1", "missing:1"})
+		if err != nil || !bytes.Equal(sess["peer1:1"], []byte{1, 2}) || !bytes.Equal(sess["peer2:1"], []byte{3, 4}) || sess["missing:1"] != nil {
+			t.Fatalf("GetManySessions = %v (%v)", sess, err)
+		}
+
+		if err := sqlStore.PutAppStateVersion(ctx, "regular", 1, [128]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		mac1, mac2, mac3 := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+		val1, val2, val3 := bytes.Repeat([]byte{10}, 32), bytes.Repeat([]byte{20}, 32), bytes.Repeat([]byte{30}, 32)
+		if err := sqlStore.PutAppStateMutationMACs(ctx, "regular", 1, []store.AppStateMutationMAC{
+			{IndexMAC: mac1, ValueMAC: val1},
+			{IndexMAC: mac2, ValueMAC: val2},
+			{IndexMAC: mac3, ValueMAC: val3},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := sqlStore.DeleteAppStateMutationMACs(ctx, "regular", [][]byte{mac1, mac2}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := sqlStore.GetAppStateMutationMAC(ctx, "regular", mac1); err != nil || got != nil {
+			t.Fatalf("deleted mac1 = %v (%v)", got, err)
+		}
+		if got, err := sqlStore.GetAppStateMutationMAC(ctx, "regular", mac2); err != nil || got != nil {
+			t.Fatalf("deleted mac2 = %v (%v)", got, err)
+		}
+		if got, err := sqlStore.GetAppStateMutationMAC(ctx, "regular", mac3); err != nil || !bytes.Equal(got, val3) {
+			t.Fatalf("retained mac3 = %v (%v)", got, err)
+		}
+	})
+}
+
+func BenchmarkPutManyLIDMappings5000(b *testing.B) {
+	ctx := b.Context()
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		b.Fatal(err)
 	}
-	a := saveAccount(t, c, "15551000001")
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := a.LIDs.PutLIDMapping(cancelled, testLID(1), testPN(1)); err == nil {
-		t.Fatal("write succeeded with a cancelled context")
+	b.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	c := NewWithDB(db, "sqlite3", nil)
+	if err := c.Upgrade(ctx); err != nil {
+		b.Fatal(err)
 	}
-	checkNoPair(t, a, testLID(1), testPN(1))
+	jid := types.NewADJID("15551000001", types.WhatsAppDomain, 1)
+	device := c.NewDevice()
+	device.ID = &jid
+	device.Account = &waAdv.ADVSignedDeviceIdentity{
+		Details: []byte{1}, AccountSignature: make([]byte, 64), AccountSignatureKey: make([]byte, 32), DeviceSignature: make([]byte, 64),
+	}
+	if err := device.Save(ctx); err != nil {
+		b.Fatal(err)
+	}
+	pairs := make([]store.LIDMapping, 5000)
+	for i := range pairs {
+		pairs[i] = store.LIDMapping{LID: testLID(i + 1), PN: testPN(i + 1)}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		b.StopTimer()
+		if _, err := c.db.Exec(ctx, "DELETE FROM whatsmeow_account_lid_map"); err != nil {
+			b.Fatal(err)
+		}
+		lids := NewCachedLIDMap(c.db, *device.ID)
+		b.StartTimer()
+		if err := lids.PutManyLIDMappings(ctx, pairs); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

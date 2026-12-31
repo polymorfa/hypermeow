@@ -903,22 +903,8 @@ func parseParticipantList(node *waBinary.Node) (participants []types.JID, lidPai
 		participants = append(participants, jid)
 		participant := parseParticipant(child.AttrGetter(), &child)
 		usernames = append(usernames, groupParticipantUsernames([]types.GroupParticipant{participant})...)
-		if jid.Server == types.HiddenUserServer {
-			phoneNumber, ok := child.Attrs["phone_number"].(types.JID)
-			if ok && !phoneNumber.IsEmpty() {
-				lidPairs = append(lidPairs, store.LIDMapping{
-					LID: jid,
-					PN:  phoneNumber,
-				})
-			}
-		} else if jid.Server == types.DefaultUserServer {
-			lid, ok := child.Attrs["lid"].(types.JID)
-			if ok && !lid.IsEmpty() {
-				lidPairs = append(lidPairs, store.LIDMapping{
-					LID: lid,
-					PN:  jid,
-				})
-			}
+		if mapping, ok := lidPNMapping(participant.LID, participant.PhoneNumber); ok {
+			lidPairs = append(lidPairs, mapping)
 		}
 	}
 	return

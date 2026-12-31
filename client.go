@@ -1451,20 +1451,24 @@ func (cli *Client) ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageIn
 	return evt, nil
 }
 
-func (cli *Client) StoreLIDPNMapping(ctx context.Context, first, second types.JID) {
-	var lid, pn types.JID
+func lidPNMapping(first, second types.JID) (store.LIDMapping, bool) {
 	if first.Server == types.HiddenUserServer && second.Server == types.DefaultUserServer {
-		lid = first
-		pn = second
-	} else if first.Server == types.DefaultUserServer && second.Server == types.HiddenUserServer {
-		lid = second
-		pn = first
-	} else {
+		return store.LIDMapping{LID: first, PN: second}, true
+	}
+	if first.Server == types.DefaultUserServer && second.Server == types.HiddenUserServer {
+		return store.LIDMapping{LID: second, PN: first}, true
+	}
+	return store.LIDMapping{}, false
+}
+
+func (cli *Client) StoreLIDPNMapping(ctx context.Context, first, second types.JID) {
+	mapping, ok := lidPNMapping(first, second)
+	if !ok {
 		return
 	}
-	err := cli.Store.LIDs.PutLIDMapping(ctx, lid, pn)
+	err := cli.Store.LIDs.PutLIDMapping(ctx, mapping.LID, mapping.PN)
 	if err != nil {
-		cli.Log.Errorf("Failed to store LID-PN mapping for %s -> %s: %v", lid, pn, err)
+		cli.Log.Errorf("Failed to store LID-PN mapping for %s -> %s: %v", mapping.LID, mapping.PN, err)
 	}
 }
 
