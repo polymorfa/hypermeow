@@ -47,6 +47,8 @@ const (
 	MediaHistory  MediaType = "WhatsApp History Keys"
 	MediaAppState MediaType = "WhatsApp App State Keys"
 
+	MediaGroupHistory MediaType = "Group History"
+
 	MediaStickerPackThumbnail MediaType = "WhatsApp Sticker Pack Thumbnail Keys"
 	MediaStickerPack          MediaType = "WhatsApp Sticker Pack Keys"
 	MediaLinkThumbnail        MediaType = "WhatsApp Link Thumbnail Keys"
@@ -88,6 +90,7 @@ var (
 	_ DownloadableMessage   = (*waE2E.StickerPackMessage)(nil)
 	_ DownloadableMessage   = (*waHistorySync.StickerMetadata)(nil)
 	_ DownloadableMessage   = (*waE2E.HistorySyncNotification)(nil)
+	_ DownloadableMessage   = (*waE2E.MessageHistoryBundle)(nil)
 	_ DownloadableMessage   = (*waServerSync.ExternalBlobReference)(nil)
 	_ DownloadableThumbnail = (*waE2E.ExtendedTextMessage)(nil)
 	_ DownloadableThumbnail = (*waE2E.StickerPackMessage)(nil)
@@ -104,6 +107,7 @@ var classToMediaType = map[protoreflect.Name]MediaType{
 
 	"StickerPackMessage":      MediaStickerPack,
 	"HistorySyncNotification": MediaHistory,
+	"MessageHistoryBundle":    MediaGroupHistory,
 	"ExternalBlobReference":   MediaAppState,
 }
 
@@ -113,12 +117,13 @@ var classToThumbnailMediaType = map[protoreflect.Name]MediaType{
 }
 
 var mediaTypeToMMSType = map[MediaType]string{
-	MediaImage:    "image",
-	MediaAudio:    "audio",
-	MediaVideo:    "video",
-	MediaDocument: "document",
-	MediaHistory:  "md-msg-hist",
-	MediaAppState: "md-app-state",
+	MediaImage:        "image",
+	MediaAudio:        "audio",
+	MediaVideo:        "video",
+	MediaDocument:     "document",
+	MediaHistory:      "md-msg-hist",
+	MediaAppState:     "md-app-state",
+	MediaGroupHistory: "group-history",
 
 	MediaStickerPack:          "sticker-pack",
 	MediaLinkThumbnail:        "thumbnail-link",
