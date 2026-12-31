@@ -191,7 +191,7 @@ func (s *SQLStore) DeleteAllIdentities(ctx context.Context, phone string) error 
 	}
 	defer unlock()
 	lower, upper := signalAddressRange(phone)
-	_, err = s.db.Exec(ctx, deleteAllIdentitiesQuery, s.JID, lower, upper)
+	_, err = s.db.Exec(ctx, s.addressRangeQuery(deleteAllIdentitiesQuery), s.JID, lower, upper)
 	if err == nil {
 		s.identityDeleteGen++
 		for address := range s.identityCache {
@@ -374,20 +374,63 @@ const (
 	deleteAllSessionsQuery = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
 	deleteSessionQuery     = `DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id=$2`
 
+	// PutManySessions locks its rows in the order of their bytes, so whatever else locks several sessions has to
+	// do the same.
+	deleteAllSessionsQueryPostgres = `
+		DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id = ANY(ARRAY(
+			SELECT their_id FROM whatsmeow_sessions
+			WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3
+			ORDER BY their_id FOR UPDATE
+		))
+	`
+	deleteEmptySessionsQuery = `
+		DELETE FROM whatsmeow_sessions
+		WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3 AND COALESCE(length(session), 0) = 0
+	`
+	deleteEmptySessionsQueryPostgres = `
+		DELETE FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id = ANY(ARRAY(
+			SELECT their_id FROM whatsmeow_sessions
+			WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3 AND COALESCE(length(session), 0) = 0
+			ORDER BY their_id FOR UPDATE
+		))
+	`
+
+	// Rows under the LID win, because they are normally the ones in use. A session only moves if both addresses
+	// then have the same identity, or none.
 	migratePNToLIDSessionsQuery = `
 		INSERT INTO whatsmeow_sessions (our_jid, their_id, session)
 		SELECT our_jid, replace(their_id, $2, $3), session
 		FROM whatsmeow_sessions
 		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5
-		ON CONFLICT (our_jid, their_id) DO UPDATE SET session=excluded.session
+			AND length(session) > 0
+			AND COALESCE((
+				SELECT identity FROM whatsmeow_identity_keys pn WHERE pn.our_jid=whatsmeow_sessions.our_jid
+					AND pn.their_id=replace(replace(whatsmeow_sessions.their_id, '_status', ''), '_pq', '')
+			), '') = COALESCE((
+				SELECT identity FROM whatsmeow_identity_keys lid WHERE lid.our_jid=whatsmeow_sessions.our_jid
+					AND lid.their_id=replace(replace(replace(whatsmeow_sessions.their_id, '_status', ''), '_pq', ''), $2, $3)
+			), '')
+		ORDER BY their_id
+		ON CONFLICT (our_jid, their_id) DO NOTHING
 	`
-	deleteAllIdentityKeysQuery      = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
+	deleteAllIdentityKeysQuery = `DELETE FROM whatsmeow_identity_keys WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3`
+	// Runs before the sessions move. An identity doesn't move next to a session that is there without one.
 	migratePNToLIDIdentityKeysQuery = `
 		INSERT INTO whatsmeow_identity_keys (our_jid, their_id, identity)
 		SELECT our_jid, replace(their_id, $2, $3), identity
 		FROM whatsmeow_identity_keys
 		WHERE our_jid=$1 AND their_id >= $4 AND their_id < $5
-		ON CONFLICT (our_jid, their_id) DO UPDATE SET identity=excluded.identity
+			AND NOT EXISTS(
+				SELECT 1 FROM whatsmeow_sessions lid
+				WHERE lid.our_jid=whatsmeow_identity_keys.our_jid AND length(lid.session) > 0
+					AND lid.their_id IN (
+						replace(whatsmeow_identity_keys.their_id, $2, $3),
+						replace(whatsmeow_identity_keys.their_id, $2, $3) || '_status',
+						replace(whatsmeow_identity_keys.their_id, $2, $3) || '_pq'
+					)
+			)
+		ORDER BY their_id
+		ON CONFLICT (our_jid, their_id) DO NOTHING
 	`
 	deleteAllSenderKeysQuery      = `DELETE FROM whatsmeow_sender_keys WHERE our_jid=$1 AND sender_id >= $2 AND sender_id < $3`
 	migratePNToLIDSenderKeysQuery = `
@@ -395,7 +438,8 @@ const (
 		SELECT our_jid, chat_id, replace(sender_id, $2, $3), sender_key
 		FROM whatsmeow_sender_keys
 		WHERE our_jid=$1 AND sender_id >= $4 AND sender_id < $5
-		ON CONFLICT (our_jid, chat_id, sender_id) DO UPDATE SET sender_key=excluded.sender_key
+		ORDER BY chat_id, sender_id
+		ON CONFLICT (our_jid, chat_id, sender_id) DO NOTHING
 	`
 	hasPNRowsToMigrateQuery = `
 		SELECT EXISTS(SELECT 1 FROM whatsmeow_sessions WHERE our_jid=$1 AND their_id >= $2 AND their_id < $3)
@@ -569,8 +613,22 @@ func (s *SQLStore) DeleteAllSessions(ctx context.Context, phone string) error {
 }
 
 func (s *SQLStore) deleteAllSessions(ctx context.Context, phone string) error {
+	query := deleteAllSessionsQuery
+	if s.db.Dialect == dbutil.Postgres {
+		query = deleteAllSessionsQueryPostgres
+	}
 	lower, upper := signalAddressRange(phone)
-	_, err := s.db.Exec(ctx, deleteAllSessionsQuery, s.JID, lower, upper)
+	_, err := s.db.Exec(ctx, s.addressRangeQuery(query), s.JID, lower, upper)
+	return err
+}
+
+func (s *SQLStore) deleteEmptySessions(ctx context.Context, phone string) error {
+	query := deleteEmptySessionsQuery
+	if s.db.Dialect == dbutil.Postgres {
+		query = deleteEmptySessionsQueryPostgres
+	}
+	lower, upper := signalAddressRange(phone)
+	_, err := s.db.Exec(ctx, s.addressRangeQuery(query), s.JID, lower, upper)
 	return err
 }
 
@@ -578,13 +636,25 @@ func signalAddressRange(user string) (string, string) {
 	return user + ":", user + ";"
 }
 
+// These compare bytes, and use the text_pattern_ops indexes. The plain operators follow the collation
+// of the database, and in en_US "222:7" sorts after "222;".
+var postgresRangeOperators = strings.NewReplacer(" >= $", " ~>=~ $", " < $", " ~<~ $", "ORDER BY their_id", "ORDER BY their_id USING ~<~")
+
+// addressRangeQuery makes a query with a signalAddressRange compare bytes, as SQLite does by default.
+func (s *SQLStore) addressRangeQuery(query string) string {
+	if s.db.Dialect == dbutil.Postgres {
+		return postgresRangeOperators.Replace(query)
+	}
+	return query
+}
+
 func (s *SQLStore) deleteAllSenderKeys(ctx context.Context, phone string) error {
-	_, err := s.db.Exec(ctx, deleteAllSenderKeysQuery, s.JID, phone+":", phone+";")
+	_, err := s.db.Exec(ctx, s.addressRangeQuery(deleteAllSenderKeysQuery), s.JID, phone+":", phone+";")
 	return err
 }
 
 func (s *SQLStore) deleteAllIdentityKeys(ctx context.Context, phone string) error {
-	_, err := s.db.Exec(ctx, deleteAllIdentityKeysQuery, s.JID, phone+":", phone+";")
+	_, err := s.db.Exec(ctx, s.addressRangeQuery(deleteAllIdentityKeysQuery), s.JID, phone+":", phone+";")
 	return err
 }
 
@@ -624,7 +694,7 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 	var hasPNRows bool
 	var err error
 	lower, upper := signalAddressRange(pnSignal)
-	err = s.db.QueryRow(ctx, hasPNRowsToMigrateQuery, s.JID, lower, upper).Scan(&hasPNRows)
+	err = s.db.QueryRow(ctx, s.addressRangeQuery(hasPNRowsToMigrateQuery), s.JID, lower, upper).Scan(&hasPNRows)
 	if err != nil {
 		s.log.Warnf("Failed to check for PN rows to migrate from %s: %v", pnSignal, err)
 	} else if !hasPNRows {
@@ -633,8 +703,23 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 	}
 	var sessionsUpdated, identityKeysUpdated, senderKeysUpdated int64
 	lidSignal := lid.SignalAddressUser()
+	// An empty session is of no use, but would keep its place. This is not part of the transaction, because that would
+	// hold these rows while it waits for others that come before them.
+	if err = s.deleteEmptySessions(ctx, lidSignal); err != nil {
+		s.finishPNMigration(pnSignal, false)
+		return fmt.Errorf("failed to delete empty sessions: %w", err)
+	}
 	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
-		res, err := s.db.Exec(ctx, migratePNToLIDSessionsQuery, s.JID, pnSignal, lidSignal, lower, upper)
+		res, err := s.db.Exec(ctx, s.addressRangeQuery(migratePNToLIDIdentityKeysQuery), s.JID, pnSignal, lidSignal, lower, upper)
+		if err != nil {
+			return fmt.Errorf("failed to migrate identity keys: %w", err)
+		}
+		identityKeysUpdated, err = res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("failed to get rows affected for identity keys: %w", err)
+		}
+
+		res, err = s.db.Exec(ctx, s.addressRangeQuery(migratePNToLIDSessionsQuery), s.JID, pnSignal, lidSignal, lower, upper)
 		if err != nil {
 			return fmt.Errorf("failed to migrate sessions: %w", err)
 		}
@@ -647,20 +732,12 @@ func (s *SQLStore) MigratePNToLID(ctx context.Context, pn, lid types.JID) error 
 			return fmt.Errorf("failed to delete extra sessions: %w", err)
 		}
 
-		res, err = s.db.Exec(ctx, migratePNToLIDIdentityKeysQuery, s.JID, pnSignal, lidSignal, lower, upper)
-		if err != nil {
-			return fmt.Errorf("failed to migrate identity keys: %w", err)
-		}
-		identityKeysUpdated, err = res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("failed to get rows affected for identity keys: %w", err)
-		}
 		err = s.deleteAllIdentityKeys(ctx, pnSignal)
 		if err != nil {
 			return fmt.Errorf("failed to delete extra identity keys: %w", err)
 		}
 
-		res, err = s.db.Exec(ctx, migratePNToLIDSenderKeysQuery, s.JID, pnSignal, lidSignal, lower, upper)
+		res, err = s.db.Exec(ctx, s.addressRangeQuery(migratePNToLIDSenderKeysQuery), s.JID, pnSignal, lidSignal, lower, upper)
 		if err != nil {
 			return fmt.Errorf("failed to migrate sender keys: %w", err)
 		}
