@@ -11,6 +11,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
+- Add the optional `store.AccountLIDStore`. A `LIDStore` that implements it receives the phone number and LID pairs supplied by the account's own devices in `PutAccountLIDMappings`: history sync pairs, blocklist pairs and the recipient attributes of messages sent by another device of the account. A store without it receives them in `PutManyLIDMappings`, as before.
 - Add `CoverPhotoURL` on `types.BusinessProfile`, populated from the `<cover_photo>` text content in `Client.GetBusinessProfile` when it is a valid `https` URL (empty when missing or invalid).
 - Add `Client.UpdateNewsletter` and `Client.UpdateNewsletterUserSetting` using generated MEX bindings, and decode `NewsletterViewerMetadata.Settings`, `NewsletterThreadMetadata.PinnedMessages`, and uppercase `NewsletterReactionsMode` values while keeping `NewsletterViewerMetadata.Mute` populated from `MUTE_ADMIN_ACTIVITY`.
 
@@ -29,6 +30,7 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Fixed
 
+- Ignore the LID migration mapping message and only log it, as WhatsApp Web does. `DangerousInternalClient.StoreLIDSyncMessage` is removed.
 - Handle a stream error that is decoded just after the server closed the socket. It could be lost, so the login after pairing (code 515) never reconnected and `events.ManualLoginReconnect` was not emitted. A stream error of an earlier connection no longer changes a newer connection or reconnects a client after `Client.Disconnect`.
 
 - Update newsletter follow, unfollow, create, update, and mute MEX operations to the current WhatsApp Web query IDs and schemas (`CreateNewsletter` now sends `input`, and `NewsletterToggleMute` routes through `UpdateNewsletterUserSetting` with `MUTE_ADMIN_ACTIVITY`).

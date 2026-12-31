@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
-	"strconv"
 	"time"
 
 	"github.com/polymorfa/libsignal-protocol-go/groups"
@@ -32,7 +31,6 @@ import (
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waHistorySync"
-	"github.com/polymorfa/hypermeow/proto/waLidMigrationSyncPayload"
 	"github.com/polymorfa/hypermeow/proto/waWeb"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
@@ -48,11 +46,7 @@ func (cli *Client) handleEncryptedMessage(ctx context.Context, node *waBinary.No
 		cli.sendAck(ctx, node, NackParsingError)
 		return
 	}
-	if !info.SenderAlt.IsEmpty() {
-		cli.StoreLIDPNMapping(ctx, info.SenderAlt, info.Sender)
-	} else if !info.RecipientAlt.IsEmpty() {
-		cli.StoreLIDPNMapping(ctx, info.RecipientAlt, info.Chat)
-	}
+	cli.storeMessageLIDMapping(ctx, info)
 	cli.updateMessageContactNames(ctx, info)
 	if info.Sender.Server == types.NewsletterServer {
 		var cancelled bool
@@ -1044,7 +1038,7 @@ func historicalInlineContactEntries(contacts []*waHistorySync.InlineContact) ([]
 func (cli *Client) storeHistoricalInlineContacts(ctx context.Context, contacts []*waHistorySync.InlineContact) {
 	entries, mappings := historicalInlineContactEntries(contacts)
 	if len(mappings) > 0 {
-		if err := cli.Store.LIDs.PutManyLIDMappings(ctx, mappings); err != nil {
+		if err := store.PutAccountLIDMappings(ctx, cli.Store.LIDs, mappings); err != nil {
 			cli.Log.Warnf("Failed to store LID mappings from inline contacts: %v", err)
 		}
 	}
@@ -1154,7 +1148,8 @@ func handleProtocolMessageResult(cli *Client, ctx context.Context, info *types.M
 	}
 
 	if protoMsg.GetLidMigrationMappingSyncMessage() != nil {
-		cli.storeLIDSyncMessage(ctx, protoMsg.GetLidMigrationMappingSyncMessage().GetEncodedMappingPayload())
+		// WhatsApp Web (WAWebHandleMsgProcess) also only logs this message.
+		cli.Log.Warnf("Ignoring LID migration mapping message %s: client-to-LID migration is no longer supported", info.ID)
 	}
 
 	if peerResp := protoMsg.GetPeerDataOperationRequestResponseMessage(); info.Sender.Device == 0 && peerResp != nil {
@@ -1333,45 +1328,6 @@ func (cli *Client) storeHistoricalMessageSecrets(ctx context.Context, conversati
 	}
 }
 
-func (cli *Client) storeLIDSyncMessage(ctx context.Context, msg []byte) {
-	var decoded waLidMigrationSyncPayload.LIDMigrationMappingSyncPayload
-	err := proto.Unmarshal(msg, &decoded)
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to unmarshal LID migration mapping sync payload")
-		return
-	}
-	if cli.Store.LIDMigrationTimestamp == 0 && decoded.GetChatDbMigrationTimestamp() > 0 {
-		cli.Store.LIDMigrationTimestamp = int64(decoded.GetChatDbMigrationTimestamp())
-		err = cli.Store.Save(ctx)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).
-				Int64("lid_migration_timestamp", cli.Store.LIDMigrationTimestamp).
-				Msg("Failed to save chat DB LID migration timestamp")
-		} else {
-			zerolog.Ctx(ctx).Debug().
-				Int64("lid_migration_timestamp", cli.Store.LIDMigrationTimestamp).
-				Msg("Saved chat DB LID migration timestamp")
-		}
-	}
-	lidPairs := make([]store.LIDMapping, len(decoded.PnToLidMappings))
-	for i, mapping := range decoded.PnToLidMappings {
-		lidPairs[i] = store.LIDMapping{
-			LID: types.JID{User: strconv.FormatUint(mapping.GetAssignedLid(), 10), Server: types.HiddenUserServer},
-			PN:  types.JID{User: strconv.FormatUint(mapping.GetPn(), 10), Server: types.DefaultUserServer},
-		}
-	}
-	err = cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).
-			Int("pair_count", len(lidPairs)).
-			Msg("Failed to store phone number to LID mappings from sync message")
-	} else {
-		zerolog.Ctx(ctx).Debug().
-			Int("pair_count", len(lidPairs)).
-			Msg("Stored PN-LID mappings from sync message")
-	}
-}
-
 func (cli *Client) storeGlobalSettings(ctx context.Context, settings *waHistorySync.GlobalSettings) {
 	if cli.Store.LIDMigrationTimestamp == 0 && settings.GetChatDbLidMigrationTimestamp() > 0 {
 		cli.Store.LIDMigrationTimestamp = settings.GetChatDbLidMigrationTimestamp()
@@ -1447,7 +1403,7 @@ func (cli *Client) storeHistoricalPNLIDMappings(ctx context.Context, mappings []
 			PN:  pn,
 		})
 	}
-	err := cli.Store.LIDs.PutManyLIDMappings(ctx, lidPairs)
+	err := store.PutAccountLIDMappings(ctx, cli.Store.LIDs, lidPairs)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).
 			Int("pair_count", len(lidPairs)).
