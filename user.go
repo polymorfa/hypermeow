@@ -1293,7 +1293,7 @@ func (cli *Client) GetBlocklist(ctx context.Context, dhash string) (*types.Block
 	}
 	blocklist, mappings := cli.parseBlocklist(&list)
 	if len(mappings) > 0 {
-		err = store.PutAccountLIDMappings(ctx, cli.Store.LIDs, mappings)
+		err = cli.Store.LIDs.PutManyLIDMappings(ctx, mappings)
 		if err != nil {
 			cli.Log.Errorf("Failed to store LID mappings from blocklist query: %v", err)
 		}

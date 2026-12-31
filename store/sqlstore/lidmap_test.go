@@ -50,7 +50,7 @@ func (emptyLIDMapRows) Close() error              { return nil }
 func (emptyLIDMapRows) Next([]driver.Value) error { return io.EOF }
 
 func TestLIDCacheIsBounded(t *testing.T) {
-	cache := NewCachedLIDMap(nil)
+	cache := NewCachedLIDMap(nil, types.EmptyJID)
 	for i := 0; i <= maxLIDCacheEntries; i++ {
 		cache.cacheMappingLocked(fmt.Sprintf("lid-%d", i), fmt.Sprintf("pn-%d", i))
 	}
@@ -72,8 +72,7 @@ func TestLIDCacheIsBounded(t *testing.T) {
 }
 
 func TestGetManyPNsForLIDsUsesReverseCache(t *testing.T) {
-	cache := NewCachedLIDMap(nil)
-	cache.cacheFilled = true
+	cache := NewCachedLIDMap(nil, types.EmptyJID)
 	cache.cacheMappingLocked("100000000000001", "15550000001")
 	cache.cacheMappingLocked("100000000000002", "15550000002")
 
@@ -97,7 +96,7 @@ func TestGetManyPNsForLIDsCachesMissingMappings(t *testing.T) {
 	state := &emptyLIDMapDB{}
 	db := sql.OpenDB(&emptyLIDMapConnector{state: state})
 	t.Cleanup(func() { _ = db.Close() })
-	cache := NewWithDB(db, "sqlite3", nil).LIDMap
+	cache := NewCachedLIDMap(NewWithDB(db, "sqlite3", nil).db, types.NewADJID("15550000009", types.WhatsAppDomain, 1))
 	lid := types.NewJID("100000000000001", types.HiddenUserServer)
 
 	for range 2 {
@@ -118,7 +117,7 @@ func TestGetManyPNsForLIDsChunksFallbackQueries(t *testing.T) {
 	state := &emptyLIDMapDB{}
 	db := sql.OpenDB(&emptyLIDMapConnector{state: state})
 	t.Cleanup(func() { _ = db.Close() })
-	cache := NewWithDB(db, "sqlite3", nil).LIDMap
+	cache := NewCachedLIDMap(NewWithDB(db, "sqlite3", nil).db, types.NewADJID("15550000009", types.WhatsAppDomain, 1))
 	lids := make([]types.JID, lidQueryBatchSize*2+1)
 	for i := range lids {
 		lids[i] = types.NewJID(fmt.Sprintf("%d", 100000000000000+i), types.HiddenUserServer)
@@ -130,7 +129,7 @@ func TestGetManyPNsForLIDsChunksFallbackQueries(t *testing.T) {
 	if state.queries != 3 {
 		t.Fatalf("fallback issued %d queries, want 3", state.queries)
 	}
-	if state.maxArgs > lidQueryBatchSize {
-		t.Fatalf("fallback query used %d arguments, limit %d", state.maxArgs, lidQueryBatchSize)
+	if state.maxArgs > lidQueryBatchSize+1 {
+		t.Fatalf("fallback query used %d arguments, limit %d", state.maxArgs, lidQueryBatchSize+1)
 	}
 }

@@ -236,24 +236,6 @@ type LIDBatchReverseStore interface {
 	GetManyPNsForLIDs(ctx context.Context, lids []types.JID) (map[types.JID]types.JID, error)
 }
 
-// AccountLIDStore is an optional extension of LIDStore. A store that implements
-// it receives the pairs supplied by the account's own devices here: those in
-// history sync, in the blocklist and in the recipient attributes of messages
-// that another device of the account sent. All other pairs still go to
-// PutLIDMapping and PutManyLIDMappings.
-type AccountLIDStore interface {
-	PutAccountLIDMappings(ctx context.Context, mappings []LIDMapping) error
-}
-
-// PutAccountLIDMappings passes pairs supplied by the account's own devices to
-// lids, through PutManyLIDMappings if it does not implement AccountLIDStore.
-func PutAccountLIDMappings(ctx context.Context, lids LIDStore, mappings []LIDMapping) error {
-	if own, ok := lids.(AccountLIDStore); ok {
-		return own.PutAccountLIDMappings(ctx, mappings)
-	}
-	return lids.PutManyLIDMappings(ctx, mappings)
-}
-
 type AllSessionSpecificStores interface {
 	IdentityStore
 	SessionStore

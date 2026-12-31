@@ -11,7 +11,6 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Added
 
-- Add the optional `store.AccountLIDStore`. A `LIDStore` that implements it receives the phone number and LID pairs supplied by the account's own devices in `PutAccountLIDMappings`: history sync pairs, blocklist pairs and the recipient attributes of messages sent by another device of the account. A store without it receives them in `PutManyLIDMappings`, as before.
 - Add `CoverPhotoURL` on `types.BusinessProfile`, populated from the `<cover_photo>` text content in `Client.GetBusinessProfile` when it is a valid `https` URL (empty when missing or invalid).
 - Add `Client.UpdateNewsletter` and `Client.UpdateNewsletterUserSetting` using generated MEX bindings, and decode `NewsletterViewerMetadata.Settings`, `NewsletterThreadMetadata.PinnedMessages`, and uppercase `NewsletterReactionsMode` values while keeping `NewsletterViewerMetadata.Mute` populated from `MUTE_ADMIN_ACTIVITY`.
 
@@ -65,6 +64,9 @@ All notable HyperMeow changes are documented here. HyperMeow uses commit pseudo-
 
 ### Changed
 
+- Keep phone number and LID mappings per account. SQL-backed stores upgrade to schema version 23, which adds `whatsmeow_account_lid_map` with the account in its key and copies the known mappings of the people each account has an identity key or privacy token for. Deleting a device deletes its mappings. An unchanged mapping is not written again, and each account caches at most 2,048 mappings. `whatsmeow_lid_map` is no longer used but stays, so older versions can run on the same database.
+- Remove `sqlstore.Container.LIDMap` and `CachedLIDMap.FillCache`; use `Device.LIDs`. `sqlstore.NewCachedLIDMap` takes the account's JID. Remove `store.AccountLIDStore` and `store.PutAccountLIDMappings`.
+- Store the account's own mapping at every connect if it is missing.
 - `SendMessage` refuses an outgoing `buttonsMessage`, plain or inside a view-once or ephemeral wrapper, with `ErrButtonsMessageUnsupported`. WhatsApp Web drops a `buttonsMessage` that carries native flow business metadata, and the phone apps don't render one from a non-hosted sender. Send buttons as an `interactiveMessage` with native flow buttons, for example with `BuildBusinessNativeFlowButtonsMessage`. Receiving `buttonsMessage` and `buttonsResponseMessage` is unchanged.
 - Interactive native flow and carousel messages always send `<native_flow name="mixed">` in their `<biz>` node. WhatsApp Web accepts `mixed` for any button set and still checks each flow from the buttons. The button name copied before was not always the flow name WhatsApp Web derives, for example `review_and_pay` is `order_details`.
 
