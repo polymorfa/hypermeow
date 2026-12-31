@@ -708,8 +708,9 @@ const (
 )
 
 type BlocklistChange struct {
-	JID    types.JID
-	Action BlocklistChangeAction
+	JID      types.JID
+	Username string
+	Action   BlocklistChangeAction
 }
 
 type MexNotificationData struct {
@@ -754,4 +755,28 @@ type NotifyAccountReachoutTimelock struct {
 	EnforcementType     string              `json:"enforcement_type,omitempty"`
 	IsActive            bool                `json:"is_active,omitzero"`
 	TimeEnforcementEnds jsontime.UnixString `json:"time_enforcement_ends,omitzero"`
+}
+
+// UsernameSet is emitted when another user sets or changes their username.
+type UsernameSet struct {
+	Mex      MexNotificationData
+	LID      types.JID
+	Username string
+}
+
+// UsernameDelete is emitted when another user removes their username.
+type UsernameDelete struct {
+	Mex         MexNotificationData
+	LID         types.JID
+	DisplayName string // The name WhatsApp shows for the user without a username, if any.
+}
+
+// OwnUsernameUpdate is emitted when the current user's username settings change, e.g. from another device.
+type OwnUsernameUpdate struct {
+	Mex MexNotificationData
+	LID types.JID
+	// The new username settings. If nil, the server didn't include them and they can be fetched with Client.GetOwnUsername.
+	Info *types.OwnUsernameInfo
+	// Revoked is true if WhatsApp revoked the username.
+	Revoked bool
 }

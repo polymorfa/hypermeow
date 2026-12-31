@@ -194,6 +194,27 @@ type UsernameResolution struct {
 	KeyRequired bool
 }
 
+// UsernameState is the state of the current user's username.
+type UsernameState string
+
+const (
+	UsernameStateActive   UsernameState = "ACTIVE"
+	UsernameStateReserved UsernameState = "RESERVED"
+)
+
+// OwnUsernameInfo contains the username settings of the current user.
+type OwnUsernameInfo struct {
+	Username string        `json:"username"`
+	State    UsernameState `json:"state"`
+	PIN      string        `json:"pin"` // The username key that others need to find the user by username.
+}
+
+// UsernameAvailability is the result of checking whether the current user can claim a username.
+type UsernameAvailability struct {
+	Available   bool
+	Suggestions []string
+}
+
 // BusinessMessageLinkTarget contains the info that is found using a business message link (see Client.ResolveBusinessMessageLink)
 type BusinessMessageLinkTarget struct {
 	JID JID // The JID of the business.
@@ -291,9 +312,10 @@ type SetStatusInput struct {
 }
 
 type BlocklistItem struct {
-	LID    JID
-	PN     JID
-	Active bool
+	LID      JID
+	PN       JID
+	Username string
+	Active   bool
 }
 
 // Blocklist contains the user's current list of blocked users.

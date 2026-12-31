@@ -314,18 +314,22 @@ func (cli *Client) handleBlocklist(ctx context.Context, node *waBinary.Node) {
 		DHash:     ag.String("dhash"),
 		PrevDHash: ag.OptionalString("prev_dhash"),
 	}
+	var usernames []store.ContactUsernameEntry
 	for _, child := range node.GetChildren() {
 		ag := child.AttrGetter()
 		change := events.BlocklistChange{
-			JID:    ag.JID("jid"),
-			Action: events.BlocklistChangeAction(ag.String("action")),
+			JID:      ag.JID("jid"),
+			Username: ag.OptionalString("username"),
+			Action:   events.BlocklistChangeAction(ag.String("action")),
 		}
 		if !ag.OK() {
 			cli.Log.Warnf("Unexpected data in blocklist event child %s: %v", &child, ag.Error())
 			continue
 		}
 		evt.Changes = append(evt.Changes, change)
+		usernames = usernameEntryForLID(usernames, []types.JID{change.JID}, change.Username)
 	}
+	cli.storeContactUsernamesBestEffort(ctx, usernames)
 	cli.dispatchEvent(&evt)
 }
 
@@ -480,6 +484,9 @@ func (cli *Client) handleMexNotification(ctx context.Context, node *waBinary.Nod
 		}
 		childData, ok := child.Content.([]byte)
 		if !ok {
+			continue
+		}
+		if cli.handleUsernameMexNotification(ctx, mnd, childData) {
 			continue
 		}
 		var wrapper newsLetterEventWrapper

@@ -22,8 +22,10 @@ const WebVersion = "2.3000.1044776264"
 const (
 	BizCreateOrder               OperationName = "BizCreateOrder"
 	BizQueryOrder                OperationName = "BizQueryOrder"
+	CheckUsernameAvailability    OperationName = "CheckUsernameAvailability"
 	CreateNewsletter             OperationName = "CreateNewsletter"
 	DeleteNewsletter             OperationName = "DeleteNewsletter"
+	GetUsername                  OperationName = "GetUsername"
 	JoinNewsletter               OperationName = "JoinNewsletter"
 	LeaveNewsletter              OperationName = "LeaveNewsletter"
 	QueryCatalog                 OperationName = "QueryCatalog"
@@ -31,6 +33,8 @@ const (
 	QueryProductCollections      OperationName = "QueryProductCollections"
 	QueryProductListCatalog      OperationName = "QueryProductListCatalog"
 	QueryProductSingleCollection OperationName = "QueryProductSingleCollection"
+	SetUsername                  OperationName = "SetUsername"
+	SetUsernamePIN               OperationName = "SetUsernamePIN"
 	UpdateNewsletter             OperationName = "UpdateNewsletter"
 	UpdateNewsletterUserSetting  OperationName = "UpdateNewsletterUserSetting"
 )
@@ -45,8 +49,10 @@ type Operation struct {
 var operations = map[OperationName]Operation{
 	BizCreateOrder:               {Name: BizCreateOrder, DocumentID: "26486627094287046", Kind: KindMutation, ResponseDiscriminator: "xwa_checkout_place_order"},
 	BizQueryOrder:                {Name: BizQueryOrder, DocumentID: "26593811266898374", Kind: KindQuery, ResponseDiscriminator: "xwa_checkout_get_order_info"},
+	CheckUsernameAvailability:    {Name: CheckUsernameAvailability, DocumentID: "26122779627399568", Kind: KindQuery, ResponseDiscriminator: "xwa2_username_check"},
 	CreateNewsletter:             {Name: CreateNewsletter, DocumentID: "25149874324715067", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_create"},
 	DeleteNewsletter:             {Name: DeleteNewsletter, DocumentID: "30062808666639665", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_delete_v2"},
+	GetUsername:                  {Name: GetUsername, DocumentID: "25347099718279209", Kind: KindQuery, ResponseDiscriminator: "xwa2_username_get"},
 	JoinNewsletter:               {Name: JoinNewsletter, DocumentID: "24404358912487870", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_join_v2"},
 	LeaveNewsletter:              {Name: LeaveNewsletter, DocumentID: "9767147403369991", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_leave_v2"},
 	QueryCatalog:                 {Name: QueryCatalog, DocumentID: "30445081048424116", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_catalog"},
@@ -54,6 +60,8 @@ var operations = map[OperationName]Operation{
 	QueryProductCollections:      {Name: QueryProductCollections, DocumentID: "9430970660362540", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_collections"},
 	QueryProductListCatalog:      {Name: QueryProductListCatalog, DocumentID: "30125049463760630", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_product_list"},
 	QueryProductSingleCollection: {Name: QueryProductSingleCollection, DocumentID: "9546992575408789", Kind: KindQuery, ResponseDiscriminator: "xwa_product_catalog_get_single_collection"},
+	SetUsername:                  {Name: SetUsername, DocumentID: "25757341163897635", Kind: KindMutation, ResponseDiscriminator: "xwa2_username_set"},
+	SetUsernamePIN:               {Name: SetUsernamePIN, DocumentID: "9749436995157074", Kind: KindMutation, ResponseDiscriminator: "xwa2_username_pin_set"},
 	UpdateNewsletter:             {Name: UpdateNewsletter, DocumentID: "24250201037901610", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update"},
 	UpdateNewsletterUserSetting:  {Name: UpdateNewsletterUserSetting, DocumentID: "31938993655691868", Kind: KindMutation, ResponseDiscriminator: "xwa2_newsletter_update_user_setting"},
 }
